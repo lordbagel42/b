@@ -45,7 +45,7 @@ The card appears as its own message. If the tool returns issues, fix the spec an
   label: { start: () => "Drawing a card" },
   async execute({ elements }, ctx) {
     const { slackBot, slackThreadId } = await import("../lib/slack-bot.js");
-    const threadId = slackThreadId(ctx.channel?.metadata);
+    const threadId = await slackThreadId(ctx.channel?.metadata);
     if (!threadId) {
       return { posted: false, issues: ["Cards only work in chat threads; answer with text here."] };
     }

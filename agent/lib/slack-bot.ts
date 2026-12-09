@@ -25,8 +25,26 @@ export async function slackBot(): Promise<Chat> {
   return bot;
 }
 
-/** The Chat SDK thread ID of the Slack thread a session runs in, from eve's Slack channel metadata. */
-export function slackThreadId(metadata: unknown): string | null {
-  const { channelId, threadTs } = (metadata ?? {}) as { channelId?: string | null; threadTs?: string | null };
-  return channelId ? `slack:${channelId}:${threadTs ?? ""}` : null;
+/**
+ * The Chat SDK thread ID of the Slack thread b is answering in, from eve's Slack channel metadata.
+ * A DM is one session (see patches/eve.patch) with no fixed thread, so there it's the thread of the
+ * message b is answering: "" (top level) for a plain DM message.
+ */
+export async function slackThreadId(metadata: unknown): Promise<string | null> {
+  const { channelId, threadTs, codeChannel, triggeringMessageTs } = (metadata ?? {}) as {
+    channelId?: string | null;
+    threadTs?: string | null;
+    codeChannel?: boolean;
+    triggeringMessageTs?: string | null;
+  };
+  if (!channelId) return null;
+  if (!codeChannel || !triggeringMessageTs) return `slack:${channelId}:${threadTs ?? ""}`;
+  const { getToken } = await import("@vercel/connect");
+  const token = await getToken("slack/b", { subject: { type: "app" } });
+  const url = `https://slack.com/api/conversations.replies?${new URLSearchParams({ channel: channelId, ts: triggeringMessageTs, limit: "1" })}`;
+  const data = (await (await fetch(url, { headers: { authorization: `Bearer ${token}` } })).json()) as {
+    messages?: { ts?: string; thread_ts?: string }[];
+  };
+  const message = data.messages?.find((m) => m.ts === triggeringMessageTs) ?? data.messages?.[0];
+  return `slack:${channelId}:${message?.thread_ts ?? ""}`;
 }

@@ -16,7 +16,7 @@ const post_file = defineTool({
   label: { start: () => "Uploading a file" },
   async execute({ satellite, path, url, filename, comment }, ctx) {
     const { slackBot, slackThreadId } = await import("../lib/slack-bot.js");
-    const threadId = slackThreadId(ctx.channel?.metadata);
+    const threadId = await slackThreadId(ctx.channel?.metadata);
     if (!threadId) return { posted: false, error: "Files only post into chat threads." };
 
     let bytes: Buffer;
