@@ -1,7 +1,7 @@
 // Photon 2.0's REST API for what the chat adapter doesn't cover: typing, read receipts, and email.
 
 export async function photon(method: "GET" | "POST", path: string, body?: object): Promise<Response> {
-  return fetch(`https://api.photon.codes/v1/projects/${process.env.PHOTON_PROJECT_ID}${path}`, {
+  return fetch(`${process.env.PHOTON_API_URL ?? "https://api.photon.codes"}/v1/projects/${process.env.PHOTON_PROJECT_ID}${path}`, {
     method,
     headers: {
       authorization: `Bearer ${process.env.PHOTON_API_KEY}`,

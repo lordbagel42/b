@@ -20,25 +20,34 @@ function photonAdapter() {
     if ((await platformOfAgent(adapter.decodeThreadId(threadId).agentUserId)) === "email") {
       throw new Error("b doesn't post into email threads; it replies with send_email");
     }
-    return postMessage(
+    const sent = await postMessage(
       threadId,
       typeof message === "object" && "card" in message && message.fallbackText
         ? { markdown: message.fallbackText }
         : message,
     );
+    // Photon keeps the typing bubble up until told otherwise; a tool call that follows starts it again.
+    await setTyping(threadId, false);
+    return sent;
   };
   // Adapter 0.3.0 calls typing and read routes Photon has since removed; both are now message content.
-  adapter.startTyping = async (threadId) => {
-    const { spaceId, agentUserId } = adapter.decodeThreadId(threadId);
-    if ((await platformOfAgent(agentUserId).catch(() => null)) === "email") return;
-    await sendContent(spaceId, agentUserId, { type: "typing", active: true });
-  };
+  adapter.startTyping = (threadId) => setTyping(threadId, true);
   adapter.markAsRead = async (threadId, messageId) => {
     const { spaceId, agentUserId } = adapter.decodeThreadId(threadId);
     await sendContent(spaceId, agentUserId, { type: "message.read" }, messageId);
   };
-  return adapter;
+  async function setTyping(threadId: string, active: boolean) {
+    const { spaceId, agentUserId } = adapter.decodeThreadId(threadId);
+    if ((await platformOfAgent(agentUserId).catch(() => null)) === "email") return;
+    await sendContent(spaceId, agentUserId, { type: "typing", active });
+  }
+  return Object.assign(adapter, { stopTyping: (threadId: string) => setTyping(threadId, false) });
 }
+
+const adapter = photonAdapter();
+
+// What b says when a turn turns into real work before it has said anything itself.
+const HEADS_UP = ["on it", "on it, one sec", "doing that now", "working on it", "one sec"];
 
 // Sends typing or a read receipt. Neither is worth retrying or failing a turn over.
 async function sendContent(spaceId: string, senderId: string, content: object, parentMessageId?: string) {
@@ -70,7 +79,7 @@ export const { bot, channel, send } = chatSdkChannel({
   userName: "b",
   // Photon 2.0, for personal WhatsApp and iMessage despite this file's name, which keeps existing
   // sessions. Served at /eve/v1/photon; reads PHOTON_PROJECT_ID, PHOTON_API_KEY, and PHOTON_WEBHOOK_SECRET.
-  adapters: { photon: photonAdapter() },
+  adapters: { photon: adapter },
   // Its own key prefix, so Photon threads never collide with Slack's in the shared table.
   state: createPostgresState({ keyPrefix: "photon" }),
   // WhatsApp and iMessage can't edit a sent message, so each text posts once it's complete.
@@ -82,11 +91,12 @@ export const { bot, channel, send } = chatSdkChannel({
       if (data.kind !== "text" || typeof data.value !== "string" || !channel.thread) return;
       // An email session is an event: b's text is for its own record, and it replies with send_email.
       if (session.auth.current?.attributes.via === "events") return;
-      // Keeps typing showing while the tool that follows runs.
       const reply = data.phase === "reply";
-      channel.state.pendingToolCallMessage = reply ? null : data.value.trim() || null;
       try {
-        for (const text of texts(data.value)) await channel.thread.post({ markdown: text });
+        for (const text of texts(data.value)) {
+          await channel.thread.post({ markdown: text });
+          channel.state.saidSomething = true;
+        }
       } catch (error) {
         // Throwing would retry the step and resend the texts that did go out, which WhatsApp can't
         // take back. Instead, like eve's default: log it, and for an answer say so here and tell b
@@ -100,9 +110,30 @@ export const { bot, channel, send } = chatSdkChannel({
           .catch(() => undefined);
       }
     },
+    // Replace eve's defaults, which show typing but never ask Photon to stop it.
+    async "turn.started"(_event, { channel }) {
+      channel.state.saidSomething = false;
+      channel.state.workCalls = 0;
+      await channel.thread?.startTyping().catch(() => undefined);
+    },
+    // b is told to send a heads-up before slow work but often doesn't, so once a turn reaches its
+    // second real tool call in silence, say it for b. One-tool lookups stay quiet.
+    async "call.requested"({ data }, { channel, session }) {
+      const thread = channel.thread;
+      if ("callId" in data.owner || !thread) return;
+      const { capability } = data;
+      if (capability.kind === "control" || capability.hidden || capability.name === "think") return;
+      channel.state.workCalls = Number(channel.state.workCalls ?? 0) + 1;
+      if (channel.state.workCalls === 2 && !channel.state.saidSomething && session.auth.current?.attributes.via !== "events") {
+        channel.state.saidSomething = true;
+        await thread.post(HEADS_UP[Math.floor(Math.random() * HEADS_UP.length)]!).catch(() => undefined);
+      }
+      await thread.startTyping().catch(() => undefined);
+    },
     // eve's defaults post failure notices into the thread, which for an email would mail the
     // sender; the same notices, except in email sessions.
     async "turn.settled"({ data }, { channel, session }) {
+      if (channel.thread) await adapter.stopTyping(channel.thread.id);
       if (data.outcome !== "failed" || session.auth.current?.attributes.via === "events") return;
       await channel.thread?.post(`I hit an error handling that (error id \`${data.error?.id ?? "unknown"}\`). Try again?`);
     },
