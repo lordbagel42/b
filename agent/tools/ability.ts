@@ -1,5 +1,6 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
+import type { Ability } from "../lib/abilities.js";
 
 // Learned abilities: procedures b grew onto itself, each one tested before it counts and replayed
 // by plain code afterwards. Stored as Markdown in the memory repo; run history in Postgres.
@@ -84,7 +85,7 @@ it through again. Use this instead of re-deriving something you already know how
       const existing = await repo.readFile(path);
       const now = new Date().toISOString();
       const before = existing ? lib.parse(slug, existing.content) : undefined;
-      const ability: lib.Ability = {
+      const entry: Ability = {
         slug,
         name: input.name ?? before?.name ?? slug,
         when: input.when!,
@@ -98,11 +99,11 @@ it through again. Use this instead of re-deriving something you already know how
       };
       const result = await repo.writeFile(
         path,
-        lib.render(ability),
-        `${existing ? "Update" : "Add"} ability: ${ability.name}`,
+        lib.render(entry),
+        `${existing ? "Update" : "Add"} ability: ${entry.name}`,
         existing?.sha,
       );
-      return { committed: result.commit, ability, replaced: !!existing };
+      return { committed: result.commit, ability: entry, replaced: !!existing };
     }
 
     if (input.action === "run") {
@@ -112,15 +113,12 @@ it through again. Use this instead of re-deriving something you already know how
       await lib.recordRun(slug, input.ok, input.note);
       // Confirmed only counts verified successes; a failure resets the streak so the number means something.
       const parsed = lib.parse(slug, file.content);
-      if (input.ok) {
-        parsed.confirmed += 1;
-        parsed.updated = new Date().toISOString();
-        await repo.writeFile(path, lib.render(parsed), `Ability ${slug}: replay confirmed (${parsed.confirmed})`, file.sha);
-      } else {
-        parsed.confirmed = 0;
-        parsed.updated = new Date().toISOString();
-        await repo.writeFile(path, lib.render(parsed), `Ability ${slug}: replay failed, confirmations reset`, file.sha);
-      }
+      parsed.confirmed = input.ok ? parsed.confirmed + 1 : 0;
+      parsed.updated = new Date().toISOString();
+      const message = input.ok
+        ? `Ability ${slug}: replay confirmed (${parsed.confirmed})`
+        : `Ability ${slug}: replay failed, confirmations reset`;
+      await repo.writeFile(path, lib.render(parsed), message, file.sha);
       const [history] = await lib.stats(slug);
       return { recorded: input.ok, ability: { slug, confirmed: parsed.confirmed }, runs: history ?? null };
     }
