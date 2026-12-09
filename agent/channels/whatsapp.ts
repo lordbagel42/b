@@ -3,7 +3,7 @@ import { createPhotonAdapter, type PhotonMessage } from "@photon-ai/chat-adapter
 import type { Message, Thread } from "chat";
 import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
 
-import { ownerWhatsApp, whatsappAuth } from "../lib/owner";
+import { isPhotonOwner, photonAuth, type PhotonPlatform } from "../lib/owner";
 
 // Like Slack, only the owner gets a session; anyone else costs model tokens and adds nothing.
 const GATED_REPLY = "hey! b only replies to his owner these days. nothing personal, he's just expensive to poke 👋";
@@ -49,39 +49,43 @@ async function sendContent(spaceId: string, senderId: string, content: object, p
 
 export const { bot, channel, send } = chatSdkChannel({
   userName: "b",
-  // Photon 2.0. Served at /eve/v1/photon; reads PHOTON_PROJECT_ID, PHOTON_API_KEY, and PHOTON_WEBHOOK_SECRET.
+  // Photon 2.0, for personal WhatsApp and iMessage despite this file's name, which keeps existing
+  // sessions. Served at /eve/v1/photon; reads PHOTON_PROJECT_ID, PHOTON_API_KEY, and PHOTON_WEBHOOK_SECRET.
   adapters: { photon: photonAdapter() },
   // Its own key prefix, so Photon threads never collide with Slack's in the shared table.
   state: createPostgresState({ keyPrefix: "photon" }),
-  // WhatsApp can't edit a sent message, so each reply posts once when the turn ends.
+  // WhatsApp and iMessage can't edit a sent message, so each reply posts once when the turn ends.
   streaming: false,
 });
 
-// Personal WhatsApp only, on the owner's shared line: it has typing and read receipts, which
-// WhatsApp Business on Photon lacks. Photon names senders by their E.164 phone number.
-function fromWhatsApp(message: Message) {
-  if (message.author.isMe || message.author.isBot === true) return false;
-  return (message.raw as PhotonMessage).platform === "whatsapp";
+// Personal WhatsApp and iMessage, the two Photon platforms with typing and read receipts.
+// WhatsApp Business on Photon lacks both, and SMS is spoofable. Photon names senders by their
+// handle: an E.164 number, or an email on iMessage.
+function platformOf(message: Message): PhotonPlatform | null {
+  if (message.author.isMe || message.author.isBot === true) return null;
+  const { platform } = message.raw as PhotonMessage;
+  return platform === "whatsapp" || platform === "imessage" ? platform : null;
 }
 
-function fromOwner(message: Message) {
-  return !!ownerWhatsApp && message.author.userName === ownerWhatsApp;
+function fromOwner(platform: PhotonPlatform, message: Message) {
+  return isPhotonOwner(platform, message.author.userName);
 }
 
-async function handle(thread: Thread, message: Message) {
+async function handle(platform: PhotonPlatform, thread: Thread, message: Message) {
   await send(messageContentOf(message), {
     thread,
-    auth: whatsappAuth(message.author.userName),
+    auth: photonAuth(platform, message.author.userName),
     idempotencyKey: message.id,
   });
-  // Blue ticks once b has taken the message; a chat that doesn't support them just refuses.
+  // Read receipts once b has taken the message; a chat that doesn't support them just refuses.
   await thread.adapter.markAsRead?.(thread.id, message.id).catch(() => undefined);
 }
 
 // A first DM counts as a mention; subscribing sends the owner's later messages to b too.
 bot.onNewMention(async (thread: Thread<{ gated?: boolean }>, message) => {
-  if (!fromWhatsApp(message)) return;
-  if (!fromOwner(message)) {
+  const platform = platformOf(message);
+  if (!platform) return;
+  if (!fromOwner(platform, message)) {
     // Once per chat, so b can't ping-pong with another auto-responder.
     if ((await thread.state)?.gated) return;
     await thread.setState({ gated: true });
@@ -89,12 +93,13 @@ bot.onNewMention(async (thread: Thread<{ gated?: boolean }>, message) => {
     return;
   }
   await thread.subscribe();
-  await handle(thread, message);
+  await handle(platform, thread, message);
 });
 
 // In a group the owner brought b into, everyone else's messages stay out of the owner's session.
 bot.onSubscribedMessage(async (thread, message) => {
-  if (fromWhatsApp(message) && fromOwner(message)) await handle(thread, message);
+  const platform = platformOf(message);
+  if (platform && fromOwner(platform, message)) await handle(platform, thread, message);
 });
 
 export default channel;

@@ -27,21 +27,34 @@ export function slackAuth(userId: string | undefined) {
   };
 }
 
-// The owner's WhatsApp number in E.164, such as +12085550123.
-export const ownerWhatsApp = process.env.B_OWNER_WHATSAPP;
+// The owner's own handle on each Photon platform: their WhatsApp number in E.164, such as
+// +12085550123, and the Apple ID email their Mac's Messages app uses for iMessage.
+const ownerPhotonHandles: Record<string, string | undefined> = {
+  whatsapp: process.env.B_OWNER_WHATSAPP,
+  imessage: process.env.B_OWNER_IMESSAGE?.toLowerCase(),
+};
 
-export function whatsappAuth(phone: string) {
+export type PhotonPlatform = "whatsapp" | "imessage";
+
+export function isPhotonOwner(platform: PhotonPlatform, handle: string): boolean {
+  const owner = ownerPhotonHandles[platform];
+  return !!owner && handle.toLowerCase() === owner;
+}
+
+export function photonAuth(platform: PhotonPlatform, handle: string) {
   return {
-    authenticator: "whatsapp",
+    authenticator: platform,
     principalType: "user" as const,
-    principalId: phone,
-    attributes: { role: ownerWhatsApp && phone === ownerWhatsApp ? "owner" : "guest" },
+    principalId: handle,
+    attributes: { role: isPhotonOwner(platform, handle) ? "owner" : "guest" },
   };
 }
 
 export function isOwner(principal: Principal): boolean {
   if (principal?.authenticator === "slack") return !!ownerSlackId && principal.principalId === ownerSlackId;
-  if (principal?.authenticator === "whatsapp") return !!ownerWhatsApp && principal.principalId === ownerWhatsApp;
+  if (principal?.authenticator === "whatsapp" || principal?.authenticator === "imessage") {
+    return !!principal.principalId && isPhotonOwner(principal.authenticator, principal.principalId);
+  }
   return false;
 }
 
