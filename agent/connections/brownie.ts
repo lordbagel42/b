@@ -18,7 +18,7 @@ export default defineMcpClientConnection({
   instanceKey: "brownie",
   protocolVersionDiscovery: false,
   auth: connect({
-    connector: "brownie/b",
+    connector: "mcp.brownie.sh/brownie",
     instructions:
       "Authorize Brownie in your browser (brownie.sh, made by Indices). It only reads public web pages, and b uses it instead of its slower built-in browsing.",
   }),
