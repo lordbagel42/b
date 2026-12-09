@@ -37,7 +37,8 @@ export async function slackThreadId(metadata: unknown): Promise<string | null> {
     codeChannel?: boolean;
     triggeringMessageTs?: string | null;
   };
-  if (!channelId) return null;
+  // Slack channel IDs never hold a colon; other channels' metadata, such as WhatsApp's "photon:…", do.
+  if (!channelId || channelId.includes(":")) return null;
   if (!codeChannel || !triggeringMessageTs) return `slack:${channelId}:${threadTs ?? ""}`;
   const { getToken } = await import("@vercel/connect");
   const token = await getToken("slack/b", { subject: { type: "app" } });

@@ -38,6 +38,8 @@ type Caller = Parameters<typeof isScheduleAuth>[0];
 function who(auth: { current: Caller | null }) {
   const caller = auth.current;
   if (!caller || isScheduleAuth(caller)) return undefined;
+  // Keep the owner's phone number out of transcripts and the people notes the dream builds from them.
+  if (caller.authenticator === "whatsapp") return "whatsapp:owner (owner)";
   return `${caller.authenticator}:${caller.principalId} (${String(caller.attributes.role ?? "guest")})`;
 }
 

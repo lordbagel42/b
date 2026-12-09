@@ -1,6 +1,6 @@
 import type { ApprovalContext } from "eve/tools/approval";
 
-// The Slack user who owns b. Everyone else is a guest.
+// The Slack user who owns b. Everyone else is a guest, except the owner's own WhatsApp number below.
 export const ownerSlackId = process.env.B_OWNER_SLACK_ID;
 
 // Extra Slack users b talks to, from B_REPLY_ALLOWLIST (comma- or space-separated user IDs).
@@ -27,8 +27,22 @@ export function slackAuth(userId: string | undefined) {
   };
 }
 
+// The owner's WhatsApp number in E.164, such as +12085550123.
+export const ownerWhatsApp = process.env.B_OWNER_WHATSAPP;
+
+export function whatsappAuth(phone: string) {
+  return {
+    authenticator: "whatsapp",
+    principalType: "user" as const,
+    principalId: phone,
+    attributes: { role: ownerWhatsApp && phone === ownerWhatsApp ? "owner" : "guest" },
+  };
+}
+
 export function isOwner(principal: Principal): boolean {
-  return principal?.authenticator === "slack" && !!ownerSlackId && principal.principalId === ownerSlackId;
+  if (principal?.authenticator === "slack") return !!ownerSlackId && principal.principalId === ownerSlackId;
+  if (principal?.authenticator === "whatsapp") return !!ownerWhatsApp && principal.principalId === ownerWhatsApp;
+  return false;
 }
 
 // Approval for the owner's infrastructure connections: tools the server marks read-only or
