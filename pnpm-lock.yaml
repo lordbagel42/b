@@ -23,6 +23,9 @@ importers:
       '@vercel/connect':
         specifier: 2.9.2
         version: 2.9.2(@chat-adapter/slack@4.45.0(ai@7.1.1(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.1(zod@4.6.7))(eve@1.10.0(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2))
+      '@vercel/oidc':
+        specifier: 4.0.9
+        version: 4.0.9
       ai:
         specifier: ^7.0.172
         version: 7.1.1(zod@4.6.7)
