@@ -31,6 +31,13 @@ async function db() {
       );
       CREATE INDEX IF NOT EXISTS b_transcript_search ON b_transcript USING gin (search);
       CREATE INDEX IF NOT EXISTS b_transcript_created ON b_transcript (created_at);
+      -- Which app a line came from (slack, imessage, whatsapp, voice, ...), so b can find
+      -- "our iMessage conversation". Older rows take it from the session's speaker.
+      ALTER TABLE b_transcript ADD COLUMN IF NOT EXISTS app text;
+      UPDATE b_transcript t SET app = s.app
+        FROM (SELECT session_id, min(split_part(author, ':', 1)) AS app FROM b_transcript
+              WHERE role = 'user' AND author LIKE '%:%' GROUP BY session_id) s
+        WHERE t.app IS NULL AND t.session_id = s.session_id;
     `).catch(async (error) => {
       await client.end().catch(() => {});
       throw error;
@@ -47,7 +54,7 @@ export type TranscriptLine = { role: string; text: string; author?: string };
 
 // operationId makes a retried capture a no-op instead of a duplicate.
 export async function saveTurn(
-  turn: { operationId: string; sessionId: string; place?: string; lines: TranscriptLine[] },
+  turn: { operationId: string; sessionId: string; place?: string; app?: string; lines: TranscriptLine[] },
   signal?: AbortSignal,
 ) {
   if (!turn.lines.length) return;
@@ -55,12 +62,12 @@ export async function saveTurn(
   const client = await db();
   const values: unknown[] = [];
   const rows = turn.lines.map((line, position) => {
-    values.push(turn.operationId, position, turn.sessionId, turn.place ?? null, line.author ?? null, line.role, line.text);
+    values.push(turn.operationId, position, turn.sessionId, turn.place ?? null, turn.app ?? null, line.author ?? null, line.role, line.text);
     const n = values.length;
-    return `($${n - 6}, $${n - 5}, $${n - 4}, $${n - 3}, $${n - 2}, $${n - 1}, $${n})`;
+    return `(${Array.from({ length: 8 }, (_, i) => `$${n - 7 + i}`).join(", ")})`;
   });
   await client.query(
-    `INSERT INTO b_transcript (operation_id, position, session_id, place, author, role, text)
+    `INSERT INTO b_transcript (operation_id, position, session_id, place, app, author, role, text)
      VALUES ${rows.join(", ")} ON CONFLICT (operation_id, position) DO NOTHING`,
     values,
   );
@@ -70,6 +77,7 @@ export type TranscriptHit = {
   at: string;
   sessionId: string;
   place: string | null;
+  app: string | null;
   author: string | null;
   role: string;
   text: string;
@@ -80,6 +88,7 @@ function hit(row: Record<string, unknown>): TranscriptHit {
     at: (row.created_at as Date).toISOString(),
     sessionId: row.session_id as string,
     place: row.place as string | null,
+    app: row.app as string | null,
     author: row.author as string | null,
     role: row.role as string,
     text: row.text as string,
@@ -87,23 +96,58 @@ function hit(row: Record<string, unknown>): TranscriptHit {
 }
 
 // Keyword search ranked by relevance, newest first on ties. Accepts web-style queries: "exact phrase", or, -word.
+// When no line has every word, it falls back to lines with any of them, so a long query still finds something.
 export async function search(
-  query: { text: string; since?: string; until?: string; limit: number },
+  query: { text: string; app?: string; since?: string; until?: string; limit: number },
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
   const client = await db();
+  const run = async (text: string) =>
+    (
+      await client.query(
+        `SELECT created_at, session_id, place, app, author, role, text
+         FROM b_transcript, websearch_to_tsquery('english', $1) q
+         WHERE search @@ q
+           AND ($2::timestamptz IS NULL OR created_at >= $2)
+           AND ($3::timestamptz IS NULL OR created_at < $3)
+           AND ($5::text IS NULL OR app = $5)
+         ORDER BY ts_rank(search, q) DESC, created_at DESC
+         LIMIT $4`,
+        [text, query.since ?? null, query.until ?? null, query.limit, query.app ?? null],
+      )
+    ).rows.map(hit);
+  const hits = await run(query.text);
+  const words = query.text.match(/"[^"]+"|-?\S+/g) ?? [];
+  const anyOf = words.filter((w) => !w.startsWith("-") && w.toLowerCase() !== "or");
+  if (hits.length || anyOf.length < 2) return { hits, matched: "all words" };
+  return { hits: await run(anyOf.join(" or ")), matched: "any word" };
+}
+
+// The most recent conversations, newest first, with who spoke and how each ended, so b can pick
+// up "our iMessage conversation" from another app.
+export async function recent(query: { app?: string; hours: number; limit: number }, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const client = await db();
   const { rows } = await client.query(
-    `SELECT created_at, session_id, place, author, role, text
-     FROM b_transcript, websearch_to_tsquery('english', $1) q
-     WHERE search @@ q
-       AND ($2::timestamptz IS NULL OR created_at >= $2)
-       AND ($3::timestamptz IS NULL OR created_at < $3)
-     ORDER BY ts_rank(search, q) DESC, created_at DESC
-     LIMIT $4`,
-    [query.text, query.since ?? null, query.until ?? null, query.limit],
+    `SELECT session_id, max(app) AS app, max(place) AS place, min(created_at) AS started, max(created_at) AS last, count(*) AS lines,
+            (array_agg(left(text, 240) ORDER BY created_at DESC, id DESC))[1] AS last_line,
+            (array_agg(left(text, 240) ORDER BY created_at DESC, id DESC) FILTER (WHERE role = 'user'))[1] AS last_from_them
+     FROM b_transcript
+     WHERE created_at >= now() - make_interval(hours => $1) AND ($2::text IS NULL OR app = $2)
+     GROUP BY session_id ORDER BY last DESC LIMIT $3`,
+    [query.hours, query.app ?? null, query.limit],
   );
-  return rows.map(hit);
+  return rows.map((r) => ({
+    sessionId: r.session_id as string,
+    app: r.app as string | null,
+    place: r.place as string | null,
+    started: (r.started as Date).toISOString(),
+    last: (r.last as Date).toISOString(),
+    lines: Number(r.lines),
+    lastFromThem: r.last_from_them as string | null,
+    lastLine: r.last_line as string | null,
+  }));
 }
 
 // Everything said in a time window, oldest first, for reading whole conversations back.
@@ -111,7 +155,7 @@ export async function between(query: { since: string; until?: string; sessionId?
   signal?.throwIfAborted();
   const client = await db();
   const { rows } = await client.query(
-    `SELECT created_at, session_id, place, author, role, text
+    `SELECT created_at, session_id, place, app, author, role, text
      FROM b_transcript
      WHERE created_at >= $1
        AND ($2::timestamptz IS NULL OR created_at < $2)

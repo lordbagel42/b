@@ -35,6 +35,12 @@ function turnLines(messages: readonly Message[], turn: { id: string; input: read
 
 type Caller = Parameters<typeof isScheduleAuth>[0];
 
+// The app a conversation is on: slack, imessage, whatsapp, voice, or how a delegate reached b (events, mcp).
+function appOf(caller: Caller | null) {
+  if (!caller || isScheduleAuth(caller)) return undefined;
+  return typeof caller.attributes.via === "string" ? caller.attributes.via : caller.authenticator;
+}
+
 function who(auth: { current: Caller | null }) {
   const caller = auth.current;
   if (!caller || isScheduleAuth(caller)) return undefined;
@@ -101,6 +107,7 @@ const provider = defineMemoryProvider({
           operationId: ctx.operationId,
           sessionId: ctx.session.id,
           place: ctx.conversation?.space?.id ?? ctx.conversation?.channel.kind,
+          app: appOf(ctx.session.auth.current),
           // When someone else joined the turn, the user lines can't be attributed to one person.
           lines: turnLines(ctx.messages as Message[], ctx.turn, ctx.session.auth.steeredBy?.length ? undefined : who(ctx.session.auth)),
         },
@@ -186,21 +193,37 @@ const provider = defineMemoryProvider({
       search_conversations: defineTool({
         description:
           "Search everything ever said to you and by you, across all conversations. This is the raw record, so use it to check or recover details your notes lack. " +
-          'Query syntax is like a web search: words, "exact phrase", or, -excluded. Results are ranked by relevance.',
+          'Query syntax is like a web search: words, "exact phrase", or, -excluded. Results are ranked by relevance. ' +
+          "Each hit names its app (slack, imessage, whatsapp, voice, ...). Search for what was said, not the app's name; filter by app with `app`.",
         inputSchema: z.object({
           query: z.string().min(1),
+          app: z.string().optional().describe("Only this app, such as imessage, whatsapp, slack, or voice."),
           since: z.string().datetime({ offset: true }).optional().describe("ISO time, inclusive"),
           until: z.string().datetime({ offset: true }).optional().describe("ISO time, exclusive"),
           limit: z.number().int().min(1).max(50).default(15),
         }),
         async execute(input, call) {
-          return { hits: await transcripts.search({ text: input.query, since: input.since, until: input.until, limit: input.limit }, call.abortSignal) };
+          return await transcripts.search({ text: input.query, app: input.app, since: input.since, until: input.until, limit: input.limit }, call.abortSignal);
+        },
+      }),
+
+      recent_conversations: defineTool({
+        description:
+          "List your most recent conversations across every app (Slack, iMessage, WhatsApp, voice, ...), newest first, with the last thing said in each. " +
+          'Use it when someone says "continue our iMessage conversation here" or "what were we just talking about": find the conversation, then read it with read_conversations by its sessionId.',
+        // Required arguments: DeepSeek drops optional ones.
+        inputSchema: z.object({
+          app: z.string().describe('An app such as imessage, whatsapp, slack, or voice, or "" for all.'),
+          hours: z.number().int().min(1).max(24 * 30).describe("How far back, such as 24."),
+        }),
+        async execute({ app, hours }, call) {
+          return { conversations: await transcripts.recent({ app: app.trim().toLowerCase() || undefined, hours, limit: 15 }, call.abortSignal) };
         },
       }),
 
       read_conversations: defineTool({
         description:
-          "Read conversations in order for a time window, or one whole conversation by its sessionId from a search hit. Use it to see the context around a search hit or to review a day.",
+          "Read conversations in order for a time window, or one whole conversation by its sessionId from a search hit or recent_conversations (pass an early `since` to get all of it). Use it to see the context around a search hit or to review a day.",
         inputSchema: z.object({
           since: z.string().datetime({ offset: true }),
           until: z.string().datetime({ offset: true }).optional(),
