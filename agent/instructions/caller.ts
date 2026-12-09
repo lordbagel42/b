@@ -30,6 +30,16 @@ export default defineDynamic((ctx) => {
         "needs his approval, say so and it'll ask him.",
     });
   }
+  if (caller.attributes.via === "voice") {
+    return defineInstructions({
+      content:
+        "You're on a phone call with your owner, and everything you write is spoken aloud. Talk like a person on the phone: " +
+        "short, plain sentences, no markdown, lists, links, emoji, or code, and spell out anything that reads oddly aloud. " +
+        "You have all your usual tools and memory. Before anything slower than a quick lookup, say a short heads-up " +
+        '("one sec, checking"), then do the work. Anything that needs his approval is refused here, so tell him to approve ' +
+        "it on Slack or iMessage.",
+    });
+  }
   if (caller.authenticator === "whatsapp" || caller.authenticator === "imessage") {
     const app = caller.authenticator === "whatsapp" ? "WhatsApp" : "iMessage";
     return defineInstructions({

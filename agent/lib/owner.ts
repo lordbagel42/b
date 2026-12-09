@@ -33,7 +33,7 @@ export function slackAuth(userId: string | undefined) {
 // or his coding agent over MCP. It has all his tools and sign-ins, so b can act on events. `via`
 // marks it, so approvals, which need him to tap, are refused instead of hanging where nobody sees
 // them, and transcripts don't file its words as his.
-export type Delegate = "events" | "mcp";
+export type Delegate = "events" | "mcp" | "voice";
 
 export function delegateAuth(via: Delegate) {
   const { attributes, ...auth } = slackAuth(ownerSlackId);
