@@ -19,6 +19,7 @@
     "@chat-adapter/state-pg": "^4.45.0",
     "@json-render/chat": "^0.23.2",
     "@json-render/core": "^0.23.2",
+    "@modelcontextprotocol/client": "2.5.0",
     "@photon-ai/chat-adapter": "~0.3.0",
     "@vercel/blob": "2.9.0",
     "@vercel/connect": "2.9.2",

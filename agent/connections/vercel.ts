@@ -1,7 +1,7 @@
-import { connect } from "@vercel/connect/eve";
 import { defineDynamic, defineMcpClientConnection } from "eve/connections";
 import { offloadContent } from "eve/tools";
 
+import { mcpServers } from "../lib/mcp-servers";
 import { isOwner, ownerApproval } from "../lib/owner";
 
 // Vercel hosts b, so this is where b reads its own logs, traces, and Agent Runs.
@@ -10,16 +10,11 @@ export default defineDynamic((ctx) => {
   const caller = ctx.session.auth.current;
   if (!isOwner(caller)) return null;
   return defineMcpClientConnection({
-    url: "https://mcp.vercel.com",
+    ...mcpServers.vercel,
     description:
       "Vercel, where you run: your own runtime logs and errors, traces and span queries, Agent Runs with per-turn model " +
       "calls and token usage, deployments and build logs, plus your owner's other Vercel projects and the Vercel docs.",
     instanceKey: caller!.principalId,
-    auth: connect({
-      connector: "vercel/b-vercel",
-      instructions:
-        "Authorize Vercel in your browser. Pick the raygen team and grant access to the b project (and any others b should read).",
-    }),
     // Read-only: Vercel marks many write tools non-destructive, which ownerApproval would let run freely.
     tools: {
       allow: [
