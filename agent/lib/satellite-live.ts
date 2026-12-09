@@ -1,6 +1,7 @@
-// A live log of each Satellite helper, posted in the Slack thread that started it: what the helper
-// is thinking and which commands it runs, updated as it works. eve's task card shows nothing from
-// inside a task, so without this a helper is a black box until it finishes.
+// A live log of each Satellite helper, posted in the Slack thread that started it as Slack's native
+// plan card, the one eve uses for tasks: one row per command the helper runs, with its result, and
+// what it's thinking while it works. eve's task card shows nothing from inside a task, so without
+// this a helper is a black box until it finishes.
 import { db } from "./db.js";
 
 type Job = "working" | "completed" | "failed" | "cancelled";
@@ -25,6 +26,7 @@ interface Entry {
   started_at: Date;
   finished_at: Date | null;
   failed: boolean | null;
+  output: string | null;
 }
 
 const pool = () =>
@@ -54,7 +56,8 @@ const pool = () =>
       finished_at timestamptz,
       failed boolean
     );
-    create unique index if not exists satellite_trace_key on satellite_trace (call_id, key);`,
+    create unique index if not exists satellite_trace_key on satellite_trace (call_id, key);
+    alter table satellite_trace add column if not exists output text;`,
   );
 
 /**
@@ -86,7 +89,7 @@ export async function openLive(
     const posted = await slack("chat.postMessage", {
       channel: helper.slack_channel,
       ...(threadTs && { thread_ts: threadTs }),
-      text: render(helper, []),
+      ...render(helper, []),
       unfurl_links: false,
       unfurl_media: false,
     });
@@ -154,15 +157,17 @@ export async function toolStartedLive(sessionId: string, toolCallId: string, tex
   });
 }
 
-export async function toolSettledLive(sessionId: string, toolCallId: string, failed: boolean) {
+/** `output` is a one-line result, such as a command's last line of output. */
+export async function toolSettledLive(sessionId: string, toolCallId: string, failed: boolean, output: string | null) {
   await safely(async () => {
     const callId = await helperFor(sessionId);
     if (!callId) return;
     const db = await pool();
-    await db.query(`update satellite_trace set finished_at = now(), failed = $3 where call_id = $1 and key = $2`, [
+    await db.query(`update satellite_trace set finished_at = now(), failed = $3, output = $4 where call_id = $1 and key = $2`, [
       callId,
       toolCallId,
       failed,
+      output,
     ]);
     refreshSoon(callId);
   });
@@ -242,45 +247,52 @@ async function refresh(callId: string) {
     callId,
     helper.trace_from,
   ]);
-  await slack("chat.update", { channel: helper.slack_channel, ts: helper.slack_ts, text: render(helper, r.rows) });
+  await slack("chat.update", { channel: helper.slack_channel, ts: helper.slack_ts, ...render(helper, r.rows) });
   return helper.job;
 }
 
-const SHOWN = 8;
+// Slack's plan block takes up to 50 rows.
+const SHOWN = 30;
 
+/** The message: a plan card with one row per step, and plain text for notifications. */
 export function render(helper: Helper, entries: Entry[], now = Date.now()) {
   const started = new Date(helper.job_started_at).getTime();
   const ended = helper.job_ended_at ? new Date(helper.job_ended_at).getTime() : now;
   const took = duration(ended - started);
-  const commands = entries.filter((e) => e.kind === "tool").length;
-  const counted = `${commands} ${commands === 1 ? "step" : "steps"}`;
+  const steps = entries.filter((e) => e.kind !== "thought");
   const status = {
     working: `working · ${took}`,
-    completed: `finished in ${took} · ${counted}`,
-    failed: `failed after ${took} · ${counted}`,
-    cancelled: `stopped after ${took} · ${counted}`,
+    completed: `done in ${took}`,
+    failed: `failed after ${took}`,
+    cancelled: `stopped after ${took}`,
   }[helper.job];
-  const lines = [`:satellite_antenna: *${escape(helper.satellite)}* · ${escape(helper.title)}`, `_${status}_`];
-  const hidden = entries.length - SHOWN;
-  if (hidden > 0) lines.push(`_… ${hidden} earlier_`);
-  for (const entry of entries.slice(-SHOWN)) lines.push(line(entry, now));
-  if (helper.job === "working" && entries.at(-1)?.kind !== "tool") lines.push("_thinking…_");
-  return lines.join("\n");
+  const title = clip(`${helper.satellite}: ${helper.title} · ${status}`, 150);
+  const tasks = steps.slice(-SHOWN).map((entry) => row(entry, now));
+  const hidden = steps.length - tasks.length;
+  if (hidden > 0) tasks.unshift({ task_id: "earlier", title: `${hidden} earlier steps`, status: "complete" });
+  // While the helper decides its next step, a row says what it's thinking, as eve's status line does.
+  const last = entries.at(-1);
+  if (helper.job === "working" && last?.kind !== "tool") {
+    const thought = last?.kind === "thought" ? last.text : null;
+    tasks.push({ task_id: "thinking", title: "Thinking", status: "in_progress", ...(thought && { details: richText(lastSentence(thought)) }) });
+  }
+  if (tasks.length === 0) tasks.push({ task_id: "starting", title: "Starting", status: helper.job === "working" ? "in_progress" : "complete" });
+  return { text: title, blocks: [{ type: "plan", title, tasks }] };
 }
 
-// Slack mrkdwn, one line per entry.
-function line(entry: Entry, now: number) {
-  const text = escape(entry.text.replace(/\s*\n+\s*/g, " "));
-  if (entry.kind === "thought") return `> _${text.replace(/_/g, "")}_`;
-  if (entry.kind === "note") return `↪ ${text}`;
+function row(entry: Entry, now: number) {
+  const id = `s${entry.id}`;
+  if (entry.kind === "note") return { task_id: id, title: clip(entry.text, 80), status: "complete" };
   const ms = (entry.finished_at ? new Date(entry.finished_at).getTime() : now) - new Date(entry.started_at).getTime();
-  const time = ms >= 2000 ? ` · ${duration(ms)}` : "";
-  const mark = entry.finished_at === null ? "⏳" : entry.failed ? "✗" : "✓";
-  return `${mark} ${text}${time}`;
+  const status = entry.finished_at === null ? "in_progress" : entry.failed ? "error" : "complete";
+  const took = ms >= 1000 ? duration(ms) : null;
+  const head = entry.finished_at === null ? null : entry.failed ? (took ? `Failed after ${took}` : "Failed") : took ? `Done in ${took}` : null;
+  const result = [head, entry.output].filter(Boolean).join(": ");
+  return { task_id: id, title: clip(entry.text, 80), status, ...(result && { output: richText(result) }) };
 }
 
-function escape(text: string) {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+function richText(text: string) {
+  return { type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: clip(text, 100) }] }] };
 }
 
 function duration(ms: number) {
@@ -294,13 +306,10 @@ export function headline(task: string) {
   return clip(first, 120);
 }
 
-/** The end of a long thought, which says what the helper is about to do, from a sentence start. */
-export function thoughtTail(text: string, max = 280) {
-  const flat = text.trim().replace(/\s+/g, " ");
-  if (flat.length <= max) return flat;
-  const tail = flat.slice(-max);
-  const start = tail.search(/(?<=[.!?]) [A-Z]/);
-  return `…${start > 0 && start < max / 2 ? tail.slice(start + 1) : tail}`;
+/** The last sentence of a thought: what the helper is about to do. */
+export function lastSentence(text: string) {
+  const sentences = text.trim().replace(/\s+/g, " ").split(/(?<=[.!?])\s+/).filter((part) => part.length > 3);
+  return sentences.at(-1) ?? text;
 }
 
 export function clip(text: string, max: number) {
