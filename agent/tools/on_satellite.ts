@@ -2,22 +2,46 @@ import { defineDynamic, defineWorkflowTool } from "eve/tools";
 import { z } from "zod";
 
 const on_satellite = defineWorkflowTool({
-  description: `Start a background helper that works on one of your Satellites as root, with its shell, files, and network. Use it to run commands, install or debug things, inspect the local network, or do any job that needs a real machine. Give it the full task, since it can't see this conversation. Start several at once for parallel work. The result arrives when the helper finishes.`,
+  description: `Start a background helper that works on one of your Satellites as root, with its shell, files, and network. Use it to run commands, install or debug things, inspect the local network, or do any job that needs a real machine. Give it the full task, since it can't see this conversation. Start several at once for parallel work. The result arrives when the helper finishes.
+
+While it works, check what it's doing with satellite_activity. To steer a running helper, such as "skip that step" or an answer to something it needs, call on_satellite again with its taskId and put the guidance in task; it joins the helper's current work. After a helper finishes, calling with its taskId sends it a follow-up job with everything it already knows.`,
   inputSchema: z.object({
-    satellite: z.string().describe("The Satellite's name."),
-    task: z.string().min(1).describe("Everything the helper needs to do the job."),
+    satellite: z.string().describe("The Satellite's name. Ignored when you pass a taskId."),
+    task: z.string().min(1).describe("The full job for a new helper, or guidance or a follow-up for an existing one."),
   }),
   availableInSubagents: false,
-  async task({ satellite, task }, ctx) {
+  async serve(receive, ctx) {
     "use workflow";
-    const sat = await bindSatellite(satellite, ctx.callId);
+    const first = await receive();
+    const sat = await bindSatellite(first.input.satellite, first.callId);
     if ("error" in sat) return sat;
     const helper = ctx.agent("satellite");
-    const response = await helper.send(`Satellite: ${sat.name} (${sat.summary})\n\n${task}`, {
-      signal: ctx.abortSignal,
+    let response = await helper.send(`Satellite: ${sat.name} (${sat.summary})\n\n${first.input.task}`, {
+      signal: first.abortSignal,
     });
-    const { status, reply } = await response.result();
-    return { satellite: sat.name, status, reply };
+    let next = receive();
+    for (;;) {
+      // Whichever comes first: the helper finishes its turn, or b sends more by taskId.
+      const event = await Promise.race([
+        response.result().then((result) => ({ kind: "done" as const, result })),
+        next.then((call) => ({ kind: "call" as const, call })),
+      ]);
+      if (event.kind === "call") {
+        // Steers the running turn, so guidance lands mid-work instead of after it.
+        response = await helper.send(`Guidance from b while you work: ${event.call.input.task}`, {
+          signal: event.call.abortSignal,
+        });
+        next = receive();
+        continue;
+      }
+      const { status, reply } = event.result;
+      ctx.reply({ satellite: sat.name, status, reply });
+      if (status === "cancelled") return { satellite: sat.name, status, reply };
+      // Idle until b sends a follow-up job to the same helper.
+      const call = await next;
+      response = await helper.send(`Follow-up from b: ${call.input.task}`, { signal: call.abortSignal });
+      next = receive();
+    }
   },
 });
 

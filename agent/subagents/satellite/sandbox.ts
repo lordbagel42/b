@@ -10,5 +10,5 @@ export default defineSandbox(async ({ session }) => {
   const callId = session.parent?.callId;
   const sat = callId ? await boundSatellite(callId) : null;
   if (!sat) throw new Error("This helper was started without a Satellite.");
-  return environment.open({ satelliteId: sat.id });
+  return environment.open({ satelliteId: sat.id, callId });
 });

@@ -53,7 +53,18 @@ async function db() {
         call_id text primary key,
         satellite_id text not null references satellite (id),
         created_at timestamptz not null default now()
-      );`,
+      );
+      create table if not exists satellite_activity (
+        id bigserial primary key,
+        satellite_id text not null,
+        call_id text,
+        command text not null,
+        started_at timestamptz not null default now(),
+        finished_at timestamptz,
+        exit_code int,
+        output_tail text
+      );
+      create index if not exists satellite_activity_recent on satellite_activity (satellite_id, id desc);`,
     )
     .then(() => undefined);
   await ready;
@@ -279,4 +290,48 @@ export async function pingSatellite(sat: Satellite) {
   } catch {
     return null;
   }
+}
+
+/** Records a helper command as it starts. Best-effort: logging never blocks or fails the command. */
+export async function logCommandStart(satelliteId: string, callId: string | undefined, command: string) {
+  try {
+    const pool = await db();
+    const r = await pool.query(
+      `insert into satellite_activity (satellite_id, call_id, command) values ($1, $2, $3) returning id`,
+      [satelliteId, callId ?? null, command.slice(0, 2000)],
+    );
+    return String(r.rows[0].id);
+  } catch {
+    return null;
+  }
+}
+
+export async function logCommandEnd(id: string | null, exitCode: number, outputTail: string) {
+  if (!id) return;
+  try {
+    const pool = await db();
+    await pool.query(`update satellite_activity set finished_at = now(), exit_code = $2, output_tail = $3 where id = $1`, [
+      id,
+      exitCode,
+      outputTail.slice(-1000),
+    ]);
+  } catch {}
+}
+
+/** The newest helper commands on a Satellite, newest first. */
+export async function recentActivity(satelliteId: string, limit: number) {
+  const pool = await db();
+  const r = await pool.query(
+    `select call_id, command, started_at, finished_at, exit_code, output_tail
+       from satellite_activity where satellite_id = $1 order by id desc limit $2`,
+    [satelliteId, limit],
+  );
+  return r.rows as {
+    call_id: string | null;
+    command: string;
+    started_at: Date;
+    finished_at: Date | null;
+    exit_code: number | null;
+    output_tail: string | null;
+  }[];
 }

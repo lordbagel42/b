@@ -1,7 +1,7 @@
 // An eve sandbox provider that runs a session's commands and file operations on a Satellite.
 import { createHash } from "node:crypto";
 import { defineSandboxProvider, SandboxSessionGoneError, type SandboxConnection } from "eve/sandbox/provider";
-import { callSatellite, getSatellite, type Satellite } from "./satellites.js";
+import { callSatellite, getSatellite, logCommandEnd, logCommandStart, type Satellite } from "./satellites.js";
 
 const WORKSPACES = "/var/lib/b-satellite/workspaces";
 
@@ -13,17 +13,18 @@ export const SatelliteSandbox = defineSandboxProvider({
       async prepare() {
         return {};
       },
-      async start(ctx, open: { readonly satelliteId: string }) {
+      async start(ctx, open: { readonly satelliteId: string; readonly callId?: string }) {
         const sat = await paired(open.satelliteId);
         // Each helper session gets its own working directory, so parallel helpers don't collide.
         const workspace = `${WORKSPACES}/${createHash("sha256").update(ctx.session.id).digest("hex").slice(0, 24)}`;
         const res = await ok(await callSatellite(sat, "/v1/exec", { body: { command: `mkdir -p ${workspace}` } }));
         const exit = (await res.text()).trim().split("\n").map((l) => JSON.parse(l) as { x?: number }).find((e) => e.x !== undefined);
         if (exit?.x !== 0) throw new Error(`Couldn't create a workspace on Satellite ${sat.name}; is the Satellite running as root?`);
-        return { connection: connect(sat, workspace), state: { satelliteId: sat.id, workspace } };
+        return { connection: connect(sat, workspace, open.callId), state: { satelliteId: sat.id, workspace, callId: open.callId ?? null } };
       },
-      async resume(_ctx, _artifact, state) {
-        return connect(await paired(state.satelliteId), state.workspace);
+      async resume(_ctx, _artifact, saved) {
+        const state = saved as { satelliteId: string; workspace: string; callId?: string | null };
+        return connect(await paired(state.satelliteId), state.workspace, state.callId ?? undefined);
       },
       // Workspaces stay on the Satellite after a session ends; the machine is b's to manage.
       async onSessionEnd() {},
@@ -43,13 +44,16 @@ async function ok(res: Response) {
   throw new Error(`Satellite request failed (${res.status}): ${body.slice(0, 500)}`);
 }
 
-function connect(sat: Satellite, workspace: string): SandboxConnection {
+// Every command is also logged, so the conversation can see what a helper is doing while it works.
+function connect(sat: Satellite, workspace: string, callId?: string): SandboxConnection {
   return {
     workspaceRoot: workspace,
     async spawn({ command, env, workingDirectory, signal, stdin }) {
       if (stdin) throw new Error("Satellites don't support stdin yet.");
       const abort = new AbortController();
       signal?.addEventListener("abort", () => abort.abort());
+      const logId = await logCommandStart(sat.id, callId, command);
+      let tail = "";
       const res = await ok(
         await callSatellite(sat, "/v1/exec", {
           body: { command, cwd: workingDirectory, env },
@@ -72,8 +76,16 @@ function connect(sat: Satellite, workspace: string): SandboxConnection {
             for (const line of lines) {
               if (!line) continue;
               const event = JSON.parse(line) as { o?: string; e?: string; x?: number };
-              if (event.o) out.enqueue(Buffer.from(event.o, "base64"));
-              if (event.e) err.enqueue(Buffer.from(event.e, "base64"));
+              if (event.o) {
+                const bytes = Buffer.from(event.o, "base64");
+                out.enqueue(bytes);
+                tail = (tail + bytes.toString()).slice(-1000);
+              }
+              if (event.e) {
+                const bytes = Buffer.from(event.e, "base64");
+                err.enqueue(bytes);
+                tail = (tail + bytes.toString()).slice(-1000);
+              }
               if (event.x !== undefined) code = event.x;
             }
           }
@@ -83,6 +95,7 @@ function connect(sat: Satellite, workspace: string): SandboxConnection {
         } finally {
           out.close();
           err.close();
+          await logCommandEnd(logId, code, tail);
         }
         return { exitCode: code };
       })();
