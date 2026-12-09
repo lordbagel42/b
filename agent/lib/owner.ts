@@ -50,18 +50,19 @@ export function bearerMatches(request: Request, secret: string | undefined, fall
 }
 
 
-// The owner's own handle on each Photon platform: their WhatsApp number in E.164, such as
-// +12085550123, and the Apple ID email their Mac's Messages app uses for iMessage.
-const ownerPhotonHandles: Record<string, string | undefined> = {
-  whatsapp: process.env.B_OWNER_WHATSAPP,
-  imessage: process.env.B_OWNER_IMESSAGE?.toLowerCase(),
+// The owner's own handles on each Photon platform: their WhatsApp number in E.164, such as
+// +12085550123, and on iMessage both the Apple ID email their Mac's Messages app uses and their
+// phone number, which RCS texts from their Android phone arrive from.
+const ownerPhone = process.env.B_OWNER_SMS ?? process.env.B_OWNER_WHATSAPP;
+const ownerPhotonHandles: Record<string, (string | undefined)[]> = {
+  whatsapp: [process.env.B_OWNER_WHATSAPP],
+  imessage: [process.env.B_OWNER_IMESSAGE?.toLowerCase(), ownerPhone],
 };
 
 export type PhotonPlatform = "whatsapp" | "imessage";
 
 export function isPhotonOwner(platform: PhotonPlatform, handle: string): boolean {
-  const owner = ownerPhotonHandles[platform];
-  return !!owner && handle.toLowerCase() === owner;
+  return !!handle && ownerPhotonHandles[platform].includes(handle.toLowerCase());
 }
 
 export function photonAuth(platform: PhotonPlatform, handle: string) {
@@ -74,7 +75,7 @@ export function photonAuth(platform: PhotonPlatform, handle: string) {
 }
 
 // The owner's phone number for SMS through Telnyx, in E.164. Usually the same phone as WhatsApp.
-export const ownerSmsNumber = process.env.B_OWNER_SMS ?? process.env.B_OWNER_WHATSAPP;
+export const ownerSmsNumber = ownerPhone;
 
 // A text's sender number can be forged, so SMS is the owner with `via: "sms"`: like a delegate, it
 // can't approve anything (see ownerApproval) and can only text the owner (see outbound.resolve).
