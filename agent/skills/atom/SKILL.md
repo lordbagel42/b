@@ -67,7 +67,7 @@ When your owner asks you to watch something, such as "tell me when the argon goe
 - The scope is `{}` for every occurrence, or exactly one of `{ device: "<numeric id>" }`, `{ fleet: "<fleet name>" }`, or, for `device.event` only, `{ name: "<exact event name>" }`.
 - Pick a `ttlMs` that fits the request, or `null` to keep watching until he stops it. Stop it with `eve__subscription_stop`.
 
-Events that no conversation subscribed to start a new DM thread with your owner. Routine connection changes reach only subscriptions: every `device.online`, and `device.offline` with reason `sleep`, `ota`, `reset`, or `user`.
+Only subscribed conversations get events; anything nobody subscribed to is dropped. So the webhook can stay enabled for every event type, and subscribing is how your owner chooses what reaches him. Don't disable or narrow the webhook to cut noise.
 
 Atom decides which events it sends at all. To change that, use `atom__list_webhooks` and `atom__update_webhook`: event types, event-name prefixes, device IDs, fleets, and whether the webhook is enabled. `atom__test_webhook` sends a `webhook.test` event to check delivery. You can't create webhook endpoints or see their secrets; your owner does that in Atom's settings.
 

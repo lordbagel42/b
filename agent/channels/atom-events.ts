@@ -3,10 +3,10 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { defineChannel, POST } from "eve/channels";
 import { z } from "zod";
 
-import { isOwner, ownerSlackId, slackAuth } from "../lib/owner";
+import { isOwner } from "../lib/owner";
 
-// Signed webhooks from Atom and Observe. Conversations can subscribe to them; anything
-// nobody subscribed to starts a thread in the owner's Slack DMs.
+// Signed webhooks from Atom and Observe. Only conversations subscribed with eve__subscribe get them;
+// events nobody subscribed to are dropped, so Atom can keep sending everything.
 
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_SKEW_SECONDS = 5 * 60;
@@ -42,9 +42,6 @@ const eventSchema = z.object({
   data: z.record(z.string(), z.unknown()).default({}),
 });
 type AtomEvent = z.infer<typeof eventSchema>;
-
-// Offline reasons that are expected, so they only reach conversations that asked for them.
-const QUIET_OFFLINE_REASONS = new Set(["sleep", "ota", "reset", "user"]);
 
 function verify(rawBody: string, header: string | null): boolean {
   const secret = process.env.ATOM_WEBHOOK_SECRET;
@@ -92,7 +89,7 @@ export default defineChannel({
     },
   },
   routes: [
-    POST("/eve/v1/atom/events", async (request, { experimental, to }) => {
+    POST("/eve/v1/atom/events", async (request, { experimental }) => {
       const rawBody = await request.text();
       if (Buffer.byteLength(rawBody) > MAX_BODY_BYTES) return new Response("too large", { status: 413 });
       if (!verify(rawBody, request.headers.get("atom-signature"))) return new Response("unauthorized", { status: 401 });
@@ -113,29 +110,7 @@ export default defineChannel({
           experimental.subscriptions.emit(event.type as EventType, scope, { id: event.id, data: body as never }),
         ),
       );
-      if (matched.some(Boolean)) return Response.json({ ok: true, delivered: "subscriptions" });
-      if (
-        event.type === "device.online" ||
-        (event.type === "device.offline" && QUIET_OFFLINE_REASONS.has(String(event.data.reason)))
-      ) {
-        return Response.json({ ok: true, ignored: "routine connection change" });
-      }
-      if (!ownerSlackId) return new Response("owner not configured", { status: 500 });
-
-      // Nobody subscribed: open a DM thread for the owner and let b explain the event there.
-      const { bot, channel } = await import("./slack");
-      // Connects Chat SDK state, which thread.subscribe() needs; Slack webhooks do this, but this route may run cold.
-      await bot.initialize();
-      const dm = await bot.openDM(ownerSlackId);
-      const root = await dm.post({ markdown: `atom: \`${event.type}\`${event.subject?.name ? ` on *${event.subject.name}*` : ""}` });
-      const thread = bot.thread(`${dm.id.replace(/:[^:]*$/, "")}:${root.id}`);
-      await thread.subscribe();
-      await to(channel, { adapterName: "slack", threadId: thread.id }).send(
-        `${describe(event)}\n\nNobody asked to watch this, so tell your owner about it here in a sentence or two. ` +
-          "If it looks like a problem, look into it with Atom and Observe first, but don't change anything unless he asks.",
-        { auth: slackAuth(ownerSlackId), idempotencyKey: `atom:${event.id}` },
-      );
-      return Response.json({ ok: true, delivered: "owner" });
+      return Response.json({ ok: true, delivered: matched.some(Boolean) ? "subscriptions" : "none" });
     }),
   ],
 });
