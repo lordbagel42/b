@@ -6,7 +6,9 @@ export async function collectAll() {
   const jobs: [string, () => Promise<Found[]>][] = [
     ["cloudflare", async () => (await import("./cloudflare.js")).collect()],
     ["github", async () => (await import("./github.js")).collect()],
+    ["atom", async () => (await import("./atom.js")).collect()],
   ];
+  if (process.env.VERCEL_ATLAS_TOKEN) jobs.push(["vercel", async () => (await import("./vercel.js")).collect()]);
   for (const sat of await listSatellites()) {
     jobs.push([
       `satellite:${sat.name}`,
