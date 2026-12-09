@@ -12,9 +12,67 @@ type SlackActionPayload = {
   message?: { thread_ts?: string };
 };
 
+// Slack messages carry only a bare user ID — no name, no pronouns — and with two humans in
+// one thread that gets us into trouble (see the multi-participant confusion bug). Resolve
+// the connector's bot token once here and reuse it for profile lookups; no new secrets.
+const connectConfig = connectSlackAdapter("slack/b");
+
+async function slackToken(): Promise<string> {
+  const token = connectConfig.botToken;
+  return typeof token === "function" ? await token() : token;
+}
+
+// Sender context for the session: display name + pronouns from the profile API, cached per
+// user for 6h (pronouns change rarely; failures aren't cached and just skip the tag).
+type ProfileInfo = { tag: string; fetchedAt: number };
+const profileCache = new Map<string, ProfileInfo>();
+const PROFILE_TTL_MS = 6 * 60 * 60 * 1000;
+
+async function authorTag(userId: string): Promise<string> {
+  const cached = profileCache.get(userId);
+  if (cached && Date.now() - cached.fetchedAt < PROFILE_TTL_MS) return cached.tag;
+  try {
+    const response = await fetch(`https://slack.com/api/users.info?user=${encodeURIComponent(userId)}`, {
+      headers: { authorization: `Bearer ${await slackToken()}` },
+      signal: AbortSignal.timeout(3000),
+    });
+    const data = (await response.json()) as {
+      ok?: boolean;
+      user?: { name?: string; profile?: { display_name?: string; real_name?: string; pronouns?: string } };
+    };
+    if (!data.ok || !data.user) {
+      profileCache.set(userId, { tag: "", fetchedAt: Date.now() });
+      return "";
+    }
+    const profile = data.user.profile ?? {};
+    const name = profile.display_name || profile.real_name || data.user.name || userId;
+    const pronouns = profile.pronouns;
+    const tag = pronouns
+      ? `[sender: ${userId} · ${name} · pronouns: ${pronouns}] `
+      : `[sender: ${userId} · ${name}] `;
+    profileCache.set(userId, { tag, fetchedAt: Date.now() });
+    return tag;
+  } catch {
+    // Transient: send untagged rather than holding the message hostage.
+    return "";
+  }
+}
+
+function withAuthorTag(content: string | Array<Record<string, unknown>>, tag: string) {
+  if (typeof content === "string") return `${tag}${content}`;
+  const parts = [...content];
+  const textIndex = parts.findIndex((part) => part?.type === "text");
+  if (textIndex >= 0) {
+    const part = parts[textIndex] as { type: string; text?: string };
+    parts[textIndex] = { ...part, text: `${tag}${part.text ?? ""}` };
+    return parts;
+  }
+  return [{ type: "text", text: tag }, ...parts];
+}
+
 function slackAdapter() {
   const adapter = createSlackAdapter({
-    ...connectSlackAdapter("slack/b"),
+    ...connectConfig,
     // Set explicitly so b always recognizes its own messages, even if looking itself up fails.
     botUserId: process.env.B_SLACK_BOT_USER_ID,
   });
@@ -95,7 +153,13 @@ async function handle(thread: Thread<{ sessionId?: string }>, message: Message) 
     await thread.post(GATED_REPLY);
     return;
   }
-  const delivery = await send(messageContentOf(message), {
+  // Every session-bound message carries its sender's context (name + pronouns) inline, so the
+  // session knows who is talking per message — this is the owner-requested pronouns context and
+  // the structural fix for multi-participant author confusion.
+  const tag = await authorTag(message.author.userId);
+  const content = messageContentOf(message);
+  const enriched = tag ? withAuthorTag(content as string | Array<Record<string, unknown>>, tag) : content;
+  const delivery = await send(enriched, {
     thread,
     auth: slackAuth(message.author.userId),
     idempotencyKey: message.id,
