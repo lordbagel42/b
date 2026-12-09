@@ -63,12 +63,14 @@ async function accept(ctx: SlackInboundMessageContext, message: SlackMessage, ad
   return { auth: slackAuth(userId), guidance: await senderTag(ctx, userId) };
 }
 
-// Replies stream into Slack with its native streaming API (chat.startStream / appendStream /
-// stopStream). A stream opens only once the text has a full sentence, because Slack builds the
-// push notification from the first text it sees. Text that never reaches that point, and
-// narration eve shows in the thread status, fall through to eve's default rendering.
-type Stream = { partId: string; text: string; ts: string | null; sent: number; lastAt: number };
-type StreamState = SlackChannelState & { bStream?: Stream | null; bStreamOff?: boolean };
+// Replies stream into Slack. In a thread that uses Slack's native streaming API
+// (chat.startStream / appendStream / stopStream). Slack only streams in threads, so a top-level DM
+// reply posts its first sentence and grows by chat.update. Either way a message opens only once the
+// text has a full sentence, because Slack builds the push notification from the first text it
+// sees. Text that never reaches that point, and narration eve shows in the thread status, fall
+// through to eve's default rendering.
+type Stream = { partId: string; text: string; ts: string | null; sent: number; lastAt: number; native: boolean };
+type StreamState = SlackChannelState & { bStream?: Stream | null; bStreamOff?: boolean; replyThreadTs?: string | null };
 
 const APPEND_INTERVAL_MS = 1000;
 
@@ -88,29 +90,33 @@ export const nativeStreaming = defineSlackRenderer({
       const { slack, state: raw } = ctx.channel;
       const state = raw as StreamState;
       const { partId, kind, delta } = event.data;
+      // DMs are one conversation (see patches/eve.patch): replies go top-level unless the message
+      // came in a thread, which eve tracks as replyThreadTs.
+      const threadTs = slack.threadTs || state.replyThreadTs || "";
       let stream = state.bStream?.partId === partId ? state.bStream : null;
-      if (kind === "text") stream = { partId, text: "", ts: null, sent: 0, lastAt: 0 };
+      if (kind === "text") stream = { partId, text: "", ts: null, sent: 0, lastAt: 0, native: threadTs !== "" };
       if (!stream) return next();
       stream.text += delta;
-      if (!state.bStreamOff && slack.channelId && slack.threadTs) {
+      if (!state.bStreamOff && slack.channelId) {
+        const call = (op: string, body: unknown) => slackCall((o, b) => slack.request(o, b), op, body);
         try {
           if (!stream.ts && readyToStream(stream.text)) {
-            const started = await slackCall((op, body) => slack.request(op, body), "chat.startStream", {
-              channel: slack.channelId,
-              thread_ts: slack.threadTs,
-              ...(state.triggeringUserId && { recipient_user_id: state.triggeringUserId }),
-              ...(state.teamId && { recipient_team_id: state.teamId }),
-              markdown_text: stream.text,
-            });
+            const started = stream.native
+              ? await call("chat.startStream", {
+                  channel: slack.channelId,
+                  thread_ts: threadTs,
+                  ...(state.triggeringUserId && { recipient_user_id: state.triggeringUserId }),
+                  ...(state.teamId && { recipient_team_id: state.teamId }),
+                  markdown_text: stream.text,
+                })
+              : await call("chat.postMessage", { channel: slack.channelId, markdown_text: stream.text, unfurl_links: false });
             stream.ts = started.ts ?? null;
             stream.sent = stream.text.length;
             stream.lastAt = Date.now();
           } else if (stream.ts && Date.now() - stream.lastAt >= APPEND_INTERVAL_MS && stream.text.length > stream.sent) {
-            await slackCall((op, body) => slack.request(op, body), "chat.appendStream", {
-              channel: slack.channelId,
-              ts: stream.ts,
-              markdown_text: stream.text.slice(stream.sent),
-            });
+            await (stream.native
+              ? call("chat.appendStream", { channel: slack.channelId, ts: stream.ts, markdown_text: stream.text.slice(stream.sent) })
+              : call("chat.update", { channel: slack.channelId, ts: stream.ts, markdown_text: stream.text }));
             stream.sent = stream.text.length;
             stream.lastAt = Date.now();
           }
@@ -133,6 +139,17 @@ export const nativeStreaming = defineSlackRenderer({
       const { slack } = ctx.channel;
       const text = typeof event.data.value === "string" ? event.data.value : stream.text;
       const streamed = stream.text.slice(0, stream.sent);
+      if (!stream.native) {
+        try {
+          await slackCall((op, body) => slack.request(op, body), "chat.update", { channel: slack.channelId, ts: stream.ts, markdown_text: text });
+        } catch {
+          // Too long for one message: drop the partial and let eve post it (as a snippet if needed).
+          await slack.request("chat.delete", { channel: slack.channelId, ts: stream.ts }).catch(() => undefined);
+          return next();
+        }
+        if (event.data.phase !== "reply") await next();
+        return;
+      }
       try {
         await slackCall((op, body) => slack.request(op, body), "chat.stopStream", {
           channel: slack.channelId,
@@ -153,7 +170,7 @@ export const nativeStreaming = defineSlackRenderer({
       const state = ctx.channel.state as StreamState;
       const stream = state.bStream;
       state.bStream = null;
-      if (stream?.ts) {
+      if (stream?.ts && stream.native) {
         await slackCall((op, body) => ctx.channel.slack.request(op, body), "chat.stopStream", { channel: ctx.channel.slack.channelId, ts: stream.ts }).catch(
           () => undefined,
         );

@@ -4,3 +4,5 @@ allowBuilds:
 ignoredOptionalDependencies:
   - "@mongodb-js/zstd"
   - "node-liblzma"
+patchedDependencies:
+  eve: patches/eve.patch
