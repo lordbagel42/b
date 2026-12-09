@@ -2,7 +2,7 @@ import { createSlackAdapter } from "@chat-adapter/slack";
 import { createPostgresState } from "@chat-adapter/state-pg";
 import { connectSlackAdapter } from "@vercel/connect/chat";
 import type { Message, Thread } from "chat";
-import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
+import { chatSdkChannel, isNotImplemented, messageContentOf, type ChatSdkChannelEvents } from "eve/channels/chat-sdk";
 
 type MessageContent = ReturnType<typeof messageContentOf>;
 
@@ -127,6 +127,60 @@ function slackAdapter() {
   return adapter;
 }
 
+// Same post-then-edit streaming as eve's defaults, except the first post waits for a whole
+// sentence. Slack builds the push notification from the text at post time and never updates
+// it on edits, so posting the first streamed word made every notification read "not" or "sha".
+export const streamingEvents: ChatSdkChannelEvents = {
+  async "content.delta"({ data }, { channel }) {
+    const { thread, state } = channel;
+    if (!thread || !channel.streaming || state.editSupported === false) return;
+    const samePart = state.streamPartId === data.partId;
+    if (data.kind === undefined ? !samePart : data.kind !== "text") return;
+    const text = ((samePart ? (state.streamText as string | null) : null) ?? "") + data.delta;
+    if (!text) return;
+    if (!samePart) state.anchorMessageId = null;
+    state.streamText = text;
+    state.streamPartId = data.partId;
+    const anchor = state.anchorMessageId as string | null | undefined;
+    if (!anchor) {
+      if (!readyToPost(text)) return;
+      const sent = await thread.post({ markdown: text });
+      state.anchorMessageId = sent.id;
+      state.shownText = text;
+      state.lastEditAtMs = Date.now();
+      return;
+    }
+    if (Date.now() - ((state.lastEditAtMs as number | null) ?? 0) < channel.streamingEditIntervalMs) return;
+    try {
+      await thread.adapter.editMessage(thread.id, anchor, { markdown: text });
+      state.shownText = text;
+      state.lastEditAtMs = Date.now();
+    } catch (error) {
+      if (!isNotImplemented(error)) throw error;
+      state.editSupported = false;
+    }
+  },
+  async "content.completed"({ data }, { channel }) {
+    if (data.kind !== "text") return;
+    const { thread, state } = channel;
+    const text = typeof data.value === "string" ? data.value : "";
+    const narration = data.phase !== "reply";
+    // eve's typing indicator shows a narration line while the next tool runs.
+    state.pendingToolCallMessage = narration && text ? (text.split(/\r?\n/).find((line) => line.trim())?.trim() ?? null) : null;
+    const anchor = state.anchorMessageId as string | null | undefined;
+    const shown = state.shownText;
+    state.anchorMessageId = state.lastEditAtMs = state.streamPartId = state.streamText = state.shownText = null;
+    if (!thread || !text) return;
+    try {
+      if (!anchor) await thread.post({ markdown: text });
+      else if (shown !== text) await thread.adapter.editMessage(thread.id, anchor, { markdown: text });
+    } catch (error) {
+      if (narration) return;
+      await thread.post(`couldn't finish posting that reply (${String((error as Error).message).slice(0, 200)})`).catch(() => undefined);
+    }
+  },
+};
+
 export const { bot, channel, send, respond } = chatSdkChannel({
   userName: "b",
   // Served at /eve/v1/slack, where Vercel Connect forwards Slack events.
@@ -134,7 +188,13 @@ export const { bot, channel, send, respond } = chatSdkChannel({
   // Reads POSTGRES_URL from the Neon integration.
   state: createPostgresState(),
   resolveInputAuth: (event) => slackAuth(event.user?.userId),
+  events: streamingEvents,
 });
+
+// A reply's first post waits for a full sentence or line, so the notification reads like one.
+function readyToPost(text: string) {
+  return text.length >= 200 || /[.!?…:]\s|\n/.test(text);
+}
 
 // Sent from the channel layer when someone outside the allowlist pings b: no session, no
 // model tokens. Everything past this point is reserved for the owner and the allowlist.
