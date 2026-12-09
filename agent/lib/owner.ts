@@ -1,3 +1,5 @@
+import { timingSafeEqual } from "node:crypto";
+
 import type { ApprovalContext } from "eve/tools/approval";
 
 // The Slack user who owns b. Everyone else is a guest, except the owner's own WhatsApp number below.
@@ -26,6 +28,27 @@ export function slackAuth(userId: string | undefined) {
     attributes: { role: userId && userId === ownerSlackId ? "owner" : "guest", user_id: userId ?? "unknown" },
   };
 }
+
+// Something acting for the owner rather than the owner typing: an event from a webhook he set up,
+// or his coding agent over MCP. It has all his tools and sign-ins, so b can act on events. `via`
+// marks it, so approvals, which need him to tap, are refused instead of hanging where nobody sees
+// them, and transcripts don't file its words as his.
+export type Delegate = "events" | "mcp";
+
+export function delegateAuth(via: Delegate) {
+  const { attributes, ...auth } = slackAuth(ownerSlackId);
+  return { ...auth, attributes: { ...attributes, via } };
+}
+
+// Constant-time check of a shared secret from env against `Authorization: Bearer …`.
+export function bearerMatches(request: Request, secret: string | undefined, fallback?: string | null) {
+  const given = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || fallback || "";
+  if (!secret || !given) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(secret);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 
 // The owner's own handle on each Photon platform: their WhatsApp number in E.164, such as
 // +12085550123, and the Apple ID email their Mac's Messages app uses for iMessage.
@@ -66,6 +89,9 @@ export function ownerApproval(runsFreely: (ctx: ApprovalContext) => boolean = ()
       if (!isOwner(ctx.session.auth.current)) return { type: "denied" as const, reason: "Only b's owner can use this." };
       const hints = ctx.toolAnnotations;
       if (hints?.readOnlyHint === true || hints?.destructiveHint === false || runsFreely(ctx)) return "not-applicable" as const;
+      if (ctx.session.auth.current?.attributes.via) {
+        return { type: "denied" as const, reason: "This needs your owner's approval, which he can only give himself: ask him on Slack or WhatsApp." };
+      }
       return "user-approval" as const;
     },
     response: ({ response }: { response: { principal: Principal } }) =>

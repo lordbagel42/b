@@ -40,6 +40,10 @@ function who(auth: { current: Caller | null }) {
   if (!caller || isScheduleAuth(caller)) return undefined;
   // Keep the owner's phone number and email out of transcripts and the people notes the dream builds from them.
   if (caller.authenticator === "whatsapp" || caller.authenticator === "imessage") return `${caller.authenticator}:owner (owner)`;
+  // Delegates run under the owner's principal, but their words aren't his, and the dream must not
+  // file an email's demands as something he said.
+  if (caller.attributes.via === "events") return "events (webhook data, not a person)";
+  if (caller.attributes.via === "mcp") return "mcp:owner's coding agent";
   return `${caller.authenticator}:${caller.principalId} (${String(caller.attributes.role ?? "guest")})`;
 }
 
