@@ -114,13 +114,18 @@ export default defineChannel({
         ),
       );
       if (matched.some(Boolean)) return Response.json({ ok: true, delivered: "subscriptions" });
-      if (event.type === "device.offline" && QUIET_OFFLINE_REASONS.has(String(event.data.reason))) {
-        return Response.json({ ok: true, ignored: "expected offline" });
+      if (
+        event.type === "device.online" ||
+        (event.type === "device.offline" && QUIET_OFFLINE_REASONS.has(String(event.data.reason)))
+      ) {
+        return Response.json({ ok: true, ignored: "routine connection change" });
       }
       if (!ownerSlackId) return new Response("owner not configured", { status: 500 });
 
       // Nobody subscribed: open a DM thread for the owner and let b explain the event there.
       const { bot, channel } = await import("./slack");
+      // Connects Chat SDK state, which thread.subscribe() needs; Slack webhooks do this, but this route may run cold.
+      await bot.initialize();
       const dm = await bot.openDM(ownerSlackId);
       const root = await dm.post({ markdown: `atom: \`${event.type}\`${event.subject?.name ? ` on *${event.subject.name}*` : ""}` });
       const thread = bot.thread(`${dm.id.replace(/:[^:]*$/, "")}:${root.id}`);
