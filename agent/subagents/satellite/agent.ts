@@ -4,6 +4,6 @@ import { defineAgent } from "eve";
 export default defineAgent({
   description: "Works on one of b's Satellites as root.",
   tool: false,
-  // Helpers read screenshots and photos too, and Flash handles images.
-  model: "zai/glm-5.3-flash",
+  // Helpers read screenshots and photos too, and DeepSeek V4.1 Flash handles images.
+  model: "deepseek/deepseek-v4.1-flash",
 });
