@@ -72,6 +72,11 @@ function fromOwner(platform: PhotonPlatform, message: Message) {
 }
 
 async function handle(platform: PhotonPlatform, thread: Thread, message: Message) {
+  // Only direct chats: send_message DMs people, it doesn't post into groups.
+  if (thread.id.endsWith(":direct")) {
+    const { rememberChat } = await import("../lib/photon-chats.js");
+    await rememberChat(platform, message.author.userName, thread.id).catch(() => undefined);
+  }
   await send(messageContentOf(message), {
     thread,
     auth: photonAuth(platform, message.author.userName),
