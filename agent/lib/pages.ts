@@ -21,6 +21,9 @@ export interface Page {
   once: boolean;
   expiresAt: Date;
   closedAt: Date | null;
+  /** The last button tapped, so a revisited page says what already went through. */
+  tappedLabel: string | null;
+  tappedAt: Date | null;
 }
 
 const db = () =>
@@ -37,7 +40,9 @@ const db = () =>
       expires_at timestamptz not null,
       closed_at timestamptz
     );
-    create index if not exists b_page_session on b_page (session_id);`,
+    create index if not exists b_page_session on b_page (session_id);
+    alter table b_page add column if not exists tapped_label text;
+    alter table b_page add column if not exists tapped_at timestamptz;`,
   );
 
 const row = (r: any): Page => ({
@@ -49,6 +54,8 @@ const row = (r: any): Page => ({
   once: r.once,
   expiresAt: r.expires_at,
   closedAt: r.closed_at,
+  tappedLabel: r.tapped_label,
+  tappedAt: r.tapped_at,
 });
 
 export async function createPage(p: { sessionId: string; auth: unknown; title: string; elements: PageElement[]; once: boolean; hours: number }) {
@@ -75,6 +82,10 @@ export async function closePage(id: string, sessionId?: string) {
     sessionId ? [id, sessionId] : [id],
   );
   return (r.rowCount ?? 0) > 0;
+}
+
+export async function recordTap(id: string, label: string) {
+  await (await db()).query(`update b_page set tapped_label = $2, tapped_at = now() where id = $1`, [id, label]);
 }
 
 export async function listPages(sessionId: string) {
