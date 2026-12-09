@@ -6,6 +6,12 @@ import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
 
 import { ownerSlackId as ownerId, slackAuth } from "../lib/owner";
 
+type SlackActionPayload = {
+  channel?: { id?: string };
+  container?: { channel_id?: string; thread_ts?: string };
+  message?: { thread_ts?: string };
+};
+
 function slackAdapter() {
   const adapter = createSlackAdapter({
     ...connectSlackAdapter("slack/b"),
@@ -16,6 +22,25 @@ function slackAdapter() {
   const startTyping = adapter.startTyping.bind(adapter);
   adapter.startTyping = (threadId, status, options) =>
     startTyping(threadId, status && status.length > 50 ? `${status.slice(0, 49)}…` : status, options);
+  // DM messages outside a thread map to the conversation (`slack:D…:`), but clicks on them map to
+  // `slack:D…:<message ts>`, so approval buttons in DMs never reached the session. Route them the same way.
+  const blockActions = adapter as unknown as {
+    handleBlockActions(payload: SlackActionPayload, options: unknown): unknown;
+    encodeThreadId(parts: { channel: string; threadTs: string }): string;
+  };
+  const handleBlockActions = blockActions.handleBlockActions;
+  blockActions.handleBlockActions = function (payload, options) {
+    const channel = payload.channel?.id ?? payload.container?.channel_id ?? "";
+    const inThread = payload.message?.thread_ts || payload.container?.thread_ts;
+    if (!channel.startsWith("D") || inThread) return handleBlockActions.call(this, payload, options);
+    const encode = this.encodeThreadId;
+    this.encodeThreadId = (parts) => encode.call(this, { ...parts, threadTs: "" });
+    try {
+      return handleBlockActions.call(this, payload, options);
+    } finally {
+      this.encodeThreadId = encode;
+    }
+  };
   return adapter;
 }
 
