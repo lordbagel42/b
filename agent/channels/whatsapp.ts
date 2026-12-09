@@ -1,6 +1,6 @@
 import { createPostgresState } from "@chat-adapter/state-pg";
 import { createPhotonAdapter, type PhotonMessage } from "@photon-ai/chat-adapter";
-import { NotImplementedError, type Message, type Thread } from "chat";
+import type { Message, Thread } from "chat";
 import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
 
 import { ownerWhatsApp, whatsappAuth } from "../lib/owner";
@@ -21,12 +21,9 @@ function photonAdapter() {
         : message,
     );
   // Adapter 0.3.0 calls typing and read routes Photon has since removed; both are now message content.
-  // Personal WhatsApp takes them, WhatsApp Business refuses them with a 422, which tells eve to stop
-  // showing typing in that chat instead of failing every turn.
   adapter.startTyping = async (threadId) => {
     const { spaceId, agentUserId } = adapter.decodeThreadId(threadId);
-    const status = await sendContent(spaceId, agentUserId, { type: "typing", active: true });
-    if (status === 422) throw new NotImplementedError("Photon has no typing indicator in this chat.", "startTyping");
+    await sendContent(spaceId, agentUserId, { type: "typing", active: true });
   };
   adapter.markAsRead = async (threadId, messageId) => {
     const { spaceId, agentUserId } = adapter.decodeThreadId(threadId);
@@ -35,10 +32,10 @@ function photonAdapter() {
   return adapter;
 }
 
-// Sends typing or a read receipt and returns the HTTP status; neither is worth retrying.
+// Sends typing or a read receipt. Neither is worth retrying or failing a turn over.
 async function sendContent(spaceId: string, senderId: string, content: object, parentMessageId?: string) {
   const project = process.env.PHOTON_PROJECT_ID;
-  const response = await fetch(`https://api.photon.codes/v1/projects/${project}/messages`, {
+  await fetch(`https://api.photon.codes/v1/projects/${project}/messages`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${process.env.PHOTON_API_KEY}`,
@@ -48,7 +45,6 @@ async function sendContent(spaceId: string, senderId: string, content: object, p
     },
     body: JSON.stringify({ spaceId, senderId, content, ...(parentMessageId && { parentMessageId }) }),
   });
-  return response.status;
 }
 
 export const { bot, channel, send } = chatSdkChannel({
@@ -61,11 +57,11 @@ export const { bot, channel, send } = chatSdkChannel({
   streaming: false,
 });
 
-// Only the owner, texting b on WhatsApp, even if the Photon project has other platforms connected.
-// Photon names WhatsApp senders by their E.164 phone number.
+// Personal WhatsApp only, on the owner's shared line: it has typing and read receipts, which
+// WhatsApp Business on Photon lacks. Photon names senders by their E.164 phone number.
 function fromWhatsApp(message: Message) {
   if (message.author.isMe || message.author.isBot === true) return false;
-  return (message.raw as PhotonMessage).platform.startsWith("whatsapp");
+  return (message.raw as PhotonMessage).platform === "whatsapp";
 }
 
 function fromOwner(message: Message) {
