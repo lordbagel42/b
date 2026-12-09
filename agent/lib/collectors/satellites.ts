@@ -5,6 +5,14 @@ import type { Satellite } from "../satellites.js";
 export async function collect(sat: Satellite): Promise<Found[]> {
   const { callSatellite } = await import("../satellites.js");
   const res = await callSatellite(sat, "/v1/scan", { body: {}, signal: AbortSignal.timeout(120_000) });
+  if (res.status === 404) {
+    // Daemons installed before LAN scans have no /v1/scan. Rerunning the installer updates in place.
+    throw new Error(
+      `Satellite ${sat.name}'s daemon is too old to scan. Update it with satellite_exec: ` +
+        "systemd-run --unit=b-satellite-update --collect sh -c 'sleep 2; curl -fsSL https://b.raygen.dev/eve/v1/satellite/install.sh | sh' " +
+        "(it restarts the Satellite, so it's unreachable for a minute or two).",
+    );
+  }
   if (!res.ok) throw new Error(`scan failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
   const scan = (await res.json()) as {
     listening: { address: string; process?: string }[];
