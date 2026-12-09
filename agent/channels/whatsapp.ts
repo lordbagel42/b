@@ -47,6 +47,25 @@ async function sendContent(spaceId: string, senderId: string, content: object, p
   });
 }
 
+// Each paragraph becomes its own text, like a person sending several short messages. A fenced code
+// block stays in one message even when it has blank lines.
+function texts(markdown: string) {
+  const parts: string[] = [];
+  let current = "";
+  let inFence = false;
+  for (const line of markdown.split("\n")) {
+    if (/^\s*```/.test(line)) inFence = !inFence;
+    if (!inFence && line.trim() === "") {
+      if (current.trim()) parts.push(current.trim());
+      current = "";
+    } else {
+      current += `${line}\n`;
+    }
+  }
+  if (current.trim()) parts.push(current.trim());
+  return parts;
+}
+
 export const { bot, channel, send } = chatSdkChannel({
   userName: "b",
   // Photon 2.0, for personal WhatsApp and iMessage despite this file's name, which keeps existing
@@ -54,8 +73,32 @@ export const { bot, channel, send } = chatSdkChannel({
   adapters: { photon: photonAdapter() },
   // Its own key prefix, so Photon threads never collide with Slack's in the shared table.
   state: createPostgresState({ keyPrefix: "photon" }),
-  // WhatsApp and iMessage can't edit a sent message, so each reply posts once when the turn ends.
+  // WhatsApp and iMessage can't edit a sent message, so each text posts once it's complete.
   streaming: false,
+  events: {
+    // Without streaming, eve would drop text written before a tool call ("on it") and post the
+    // answer as one block. Post both as they finish, a paragraph per message.
+    async "content.completed"({ data }, { channel }) {
+      if (data.kind !== "text" || typeof data.value !== "string" || !channel.thread) return;
+      // Keeps typing showing while the tool that follows runs.
+      const reply = data.phase === "reply";
+      channel.state.pendingToolCallMessage = reply ? null : data.value.trim() || null;
+      try {
+        for (const text of texts(data.value)) await channel.thread.post({ markdown: text });
+      } catch (error) {
+        // Throwing would retry the step and resend the texts that did go out, which WhatsApp can't
+        // take back. Instead, like eve's default: log it, and for an answer say so here and tell b
+        // on the next message that its owner never saw it.
+        const errorId = crypto.randomUUID();
+        console.error("whatsapp send failed", { errorId, reply, error });
+        if (!reply) return;
+        channel.state.undeliveredReplyErrorId = errorId;
+        await channel.thread
+          .post(`I finished, but couldn't deliver my whole answer (error id \`${errorId}\`). Ask me to resend it.`)
+          .catch(() => undefined);
+      }
+    },
+  },
 });
 
 // Personal WhatsApp and iMessage, the two Photon platforms with typing and read receipts.
