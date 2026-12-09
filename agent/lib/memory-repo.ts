@@ -90,6 +90,33 @@ export async function writeFile(path: string, content: string, message: string, 
   return { commit: result.commit.sha.slice(0, 7) };
 }
 
+// Binary-safe versions for files b saves, such as images: bytes in, bytes out, no utf8 round trip.
+export async function writeBytes(path: string, bytes: Uint8Array, message: string, signal?: AbortSignal) {
+  const { repo, branch } = config();
+  const clean = cleanPath(path);
+  const existing = await github(`/repos/${repo}/contents/${encodePath(clean)}?ref=${encodeURIComponent(branch)}`, { signal });
+  const sha = existing.ok ? ((await existing.json()) as { sha?: string }).sha : undefined;
+  const response = await github(`/repos/${repo}/contents/${encodePath(clean)}`, {
+    method: "PUT",
+    body: JSON.stringify({ message, content: Buffer.from(bytes).toString("base64"), branch, sha }),
+    signal,
+  });
+  const result = await json<{ commit: { sha: string } }>(response, `Saving ${path}`);
+  return { path: clean, commit: result.commit.sha.slice(0, 7) };
+}
+
+export async function readBytes(path: string, signal?: AbortSignal): Promise<Buffer | null> {
+  const { repo, branch } = config();
+  // The raw media type works past the contents API's 1 MB limit for inline base64.
+  const response = await github(`/repos/${repo}/contents/${encodePath(cleanPath(path))}?ref=${encodeURIComponent(branch)}`, {
+    headers: { accept: "application/vnd.github.raw" },
+    signal,
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Reading ${path} failed: HTTP ${response.status} ${await response.text()}`);
+  return Buffer.from(await response.arrayBuffer());
+}
+
 export async function deleteFile(path: string, message: string, signal?: AbortSignal) {
   const { repo, branch } = config();
   const file = await readFile(path, signal);
