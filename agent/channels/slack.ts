@@ -4,6 +4,8 @@ import { connectSlackAdapter } from "@vercel/connect/chat";
 import type { Message, Thread } from "chat";
 import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
 
+type MessageContent = ReturnType<typeof messageContentOf>;
+
 import { ownerSlackId as ownerId, repliesAllowed, slackAuth } from "../lib/owner";
 
 type SlackActionPayload = {
@@ -41,30 +43,32 @@ async function authorTag(userId: string): Promise<string> {
       user?: { name?: string; profile?: { display_name?: string; real_name?: string; pronouns?: string } };
     };
     if (!data.ok || !data.user) {
-      profileCache.set(userId, { tag: "", fetchedAt: Date.now() });
-      return "";
+      const tag = `[sender: ${userId} · ${userId === ownerId ? "owner" : "guest"}] `;
+      profileCache.set(userId, { tag, fetchedAt: Date.now() });
+      return tag;
     }
     const profile = data.user.profile ?? {};
     const name = profile.display_name || profile.real_name || data.user.name || userId;
     const pronouns = profile.pronouns;
+    const role = userId === ownerId ? "owner" : "guest";
     const tag = pronouns
-      ? `[sender: ${userId} · ${name} · pronouns: ${pronouns}] `
-      : `[sender: ${userId} · ${name}] `;
+      ? `[sender: ${userId} · ${name} · ${role} · pronouns: ${pronouns}] `
+      : `[sender: ${userId} · ${name} · ${role}] `;
     profileCache.set(userId, { tag, fetchedAt: Date.now() });
     return tag;
   } catch {
-    // Transient: send untagged rather than holding the message hostage.
-    return "";
+    // Transient: send the bare ID and role rather than holding the message hostage.
+    return `[sender: ${userId} · ${userId === ownerId ? "owner" : "guest"}] `;
   }
 }
 
-function withAuthorTag(content: string | Array<Record<string, unknown>>, tag: string) {
+function withAuthorTag(content: MessageContent, tag: string): MessageContent {
   if (typeof content === "string") return `${tag}${content}`;
   const parts = [...content];
   const textIndex = parts.findIndex((part) => part?.type === "text");
   if (textIndex >= 0) {
-    const part = parts[textIndex] as { type: string; text?: string };
-    parts[textIndex] = { ...part, text: `${tag}${part.text ?? ""}` };
+    const part = parts[textIndex] as { type: "text"; text: string };
+    parts[textIndex] = { ...part, text: `${tag}${part.text}` };
     return parts;
   }
   return [{ type: "text", text: tag }, ...parts];
@@ -158,7 +162,7 @@ async function handle(thread: Thread<{ sessionId?: string }>, message: Message) 
   // the structural fix for multi-participant author confusion.
   const tag = await authorTag(message.author.userId);
   const content = messageContentOf(message);
-  const enriched = tag ? withAuthorTag(content as string | Array<Record<string, unknown>>, tag) : content;
+  const enriched = tag ? withAuthorTag(content, tag) : content;
   const delivery = await send(enriched, {
     thread,
     auth: slackAuth(message.author.userId),
