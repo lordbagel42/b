@@ -6,16 +6,23 @@ import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
 
 import { ownerSlackId as ownerId, slackAuth } from "../lib/owner";
 
+function slackAdapter() {
+  const adapter = createSlackAdapter({
+    ...connectSlackAdapter("slack/b"),
+    // Set explicitly so b always recognizes its own messages, even if looking itself up fails.
+    botUserId: process.env.B_SLACK_BOT_USER_ID,
+  });
+  // Slack rejects typing statuses over 50 characters, and tool labels often run longer, which hid the indicator.
+  const startTyping = adapter.startTyping.bind(adapter);
+  adapter.startTyping = (threadId, status, options) =>
+    startTyping(threadId, status && status.length > 50 ? `${status.slice(0, 49)}…` : status, options);
+  return adapter;
+}
+
 export const { bot, channel, send, respond } = chatSdkChannel({
   userName: "b",
   // Served at /eve/v1/slack, where Vercel Connect forwards Slack events.
-  adapters: {
-    slack: createSlackAdapter({
-      ...connectSlackAdapter("slack/b"),
-      // Set explicitly so b always recognizes its own messages, even if looking itself up fails.
-      botUserId: process.env.B_SLACK_BOT_USER_ID,
-    }),
-  },
+  adapters: { slack: slackAdapter() },
   // Reads POSTGRES_URL from the Neon integration.
   state: createPostgresState(),
   resolveInputAuth: (event) => slackAuth(event.user?.userId),

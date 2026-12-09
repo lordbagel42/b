@@ -2,7 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 
 const element = z.object({
-  id: z.string().min(1).describe("Unique id; parents list children by id."),
+  id: z.string().min(1).optional().describe("Unique id; required on any element a parent lists as a child."),
   type: z.enum([
     "Card",
     "Section",
@@ -53,10 +53,12 @@ The card appears as its own message. If the tool returns issues, fix the spec an
     }
 
     const { toCard, CardSpecError } = await import("@json-render/chat");
+    // Elements without an id, such as a Divider the model forgot to name, get one instead of failing the call.
+    const ids = elements.map((element, index) => element.id ?? `el${index}`);
     const spec = {
-      root: elements[0]!.id,
+      root: ids[0]!,
       elements: Object.fromEntries(
-        elements.map(({ id, type, props, children }) => [id, { type, props, children: children ?? [] }]),
+        elements.map(({ type, props, children }, index) => [ids[index]!, { type, props, children: children ?? [] }]),
       ),
     };
     let card;
