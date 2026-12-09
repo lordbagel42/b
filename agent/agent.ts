@@ -1,7 +1,6 @@
 import { defineAgent } from "eve";
 
-import { textOrVisionModel } from "./lib/model";
-
 export default defineAgent({
-  model: textOrVisionModel,
+  // GLM-5.3-Flash reads images too, so one cheap model covers text and vision.
+  model: "zai/glm-5.3-flash",
 });
