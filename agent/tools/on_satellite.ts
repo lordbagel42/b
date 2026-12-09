@@ -34,9 +34,9 @@ While it works, check what it's doing with satellite_activity. To steer a runnin
         next = receive();
         continue;
       }
-      const { status, reply } = event.result;
-      ctx.reply({ satellite: sat.name, status, reply });
-      if (status === "cancelled") return { satellite: sat.name, status, reply };
+      const result = helperResult(sat.name, event.result);
+      ctx.reply(result);
+      if (result.status === "cancelled") return result;
       // Idle until b sends a follow-up job to the same helper.
       const call = await next;
       response = await helper.send(`Follow-up from b: ${call.input.task}`, { signal: call.abortSignal });
@@ -44,6 +44,25 @@ While it works, check what it's doing with satellite_activity. To steer a runnin
     }
   },
 });
+
+const MAX_REPLY = 20_000;
+
+// Keeps a failed helper's reason, and caps the reply so a huge one (such as base64 of a file) can't sink the result.
+function helperResult(
+  satellite: string,
+  { status, reply, error }: { status: string; reply?: string | null; error?: { message: string } },
+) {
+  const text = reply ?? "";
+  return {
+    satellite,
+    status,
+    ...(error && { error: error.message }),
+    reply:
+      text.length > MAX_REPLY
+        ? `${text.slice(0, MAX_REPLY)}\n[reply cut at 20 KB of ${Math.round(text.length / 1000)} KB; ask the helper to save large output to a file and read it with satellite_exec]`
+        : text,
+  };
+}
 
 async function bindSatellite(name: string, callId: string) {
   "use step";
