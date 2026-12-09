@@ -12,7 +12,8 @@
     "dev": "eve dev",
     "eval": "eve eval",
     "start": "eve start",
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
     "@chat-adapter/slack": "^4.45.0",
@@ -34,6 +35,7 @@
   "devDependencies": {
     "@types/node": "26.x",
     "@types/pg": "^8.23.1",
+    "tsx": "^4.23.15",
     "typescript": "7.0.2"
   },
   "engines": {
