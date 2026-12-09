@@ -8,6 +8,7 @@ export async function collectAll() {
     ["github", async () => (await import("./github.js")).collect()],
     ["atom", async () => (await import("./atom.js")).collect()],
   ];
+  if (process.env.AMP_ATLAS_TOKEN) jobs.push(["amp", async () => (await import("./amp.js")).collect()]);
   if (process.env.VERCEL_ATLAS_TOKEN) jobs.push(["vercel", async () => (await import("./vercel.js")).collect()]);
   for (const sat of await listSatellites()) {
     jobs.push([
