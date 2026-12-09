@@ -3,7 +3,8 @@
 import { isOwner as isOwnerPrincipal, ownerSmsNumber } from "./owner";
 
 export type App = "slack" | "whatsapp" | "imessage" | "sms";
-export const APPS: App[] = ["slack", "whatsapp", "imessage", "sms"];
+// SMS through Telnyx is off unless its keys are set: carriers dropped its texts without 10DLC.
+export const APPS: App[] = ["slack", "whatsapp", "imessage", ...(process.env.TELNYX_API_KEY ? ["sms" as const] : [])];
 
 const OWNER_HANDLE: Record<App, string | undefined> = {
   slack: process.env.B_OWNER_SLACK_ID,
