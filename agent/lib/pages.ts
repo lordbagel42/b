@@ -3,11 +3,14 @@
 import { randomBytes } from "node:crypto";
 import { db as open } from "./db.js";
 
+/** A choice shown as a card with a photo, such as a restaurant; picking it sends its label. */
+export type PictureOption = { label: string; image: string; description: string };
+
 export type PageElement =
   | { type: "text"; text: string; style?: "plain" | "bold" | "muted" }
   | { type: "field"; label: string; value: string }
   | { type: "input"; id: string; label: string; placeholder?: string; multiline?: boolean }
-  | { type: "choice"; id: string; label: string; options: string[] }
+  | { type: "choice"; id: string; label: string; options: (string | PictureOption)[] }
   | { type: "button"; id: string; label: string; style?: "default" | "primary" | "danger" }
   | { type: "link"; label: string; url: string }
   | { type: "divider" }

@@ -5,7 +5,21 @@ const element = z.discriminatedUnion("type", [
   z.object({ type: z.literal("text"), text: z.string(), style: z.enum(["plain", "bold", "muted"]).optional() }),
   z.object({ type: z.literal("field"), label: z.string(), value: z.string() }),
   z.object({ type: z.literal("input"), id: z.string(), label: z.string(), placeholder: z.string().optional(), multiline: z.boolean().optional() }),
-  z.object({ type: z.literal("choice"), id: z.string(), label: z.string(), options: z.array(z.string()).min(2).max(20) }),
+  z.object({
+    type: z.literal("choice"),
+    id: z.string(),
+    label: z.string(),
+    options: z
+      .array(
+        z.union([
+          z.string(),
+          z.object({ label: z.string(), image: z.string().url().describe("An https photo URL."), description: z.string().describe('One short line, or "".') }),
+        ]),
+      )
+      .min(2)
+      .max(20)
+      .describe("Plain labels, or objects with a photo to show the options as picture cards, such as places or products. Use one kind per choice."),
+  }),
   z.object({ type: z.literal("button"), id: z.string(), label: z.string(), style: z.enum(["default", "primary", "danger"]).optional() }),
   z.object({ type: z.literal("link"), label: z.string(), url: z.string().url() }),
   z.object({ type: z.literal("divider") }),
@@ -16,6 +30,7 @@ export default defineTool({
   description:
     "Publish a small web page with buttons, text inputs, and choices, and get its link to send. Use it where you can't show buttons, such as WhatsApp or SMS, " +
     "or for a short form. When someone taps a button, you get a message in this conversation naming the button, with whatever they typed or picked. " +
+    "Give choice options photos when they're things people pick by looking, such as restaurants or products; a saved file's share link works as a photo. " +
     "Anyone with the link can tap, so don't put secrets on a page. Close or list pages with manage_pages.",
   inputSchema: z.object({
     title: z.string().min(1).max(120).describe("Page heading."),
