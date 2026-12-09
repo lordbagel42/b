@@ -10,7 +10,9 @@ export type PageElement =
   | { type: "choice"; id: string; label: string; options: string[] }
   | { type: "button"; id: string; label: string; style?: "default" | "primary" | "danger" }
   | { type: "link"; label: string; url: string }
-  | { type: "divider" };
+  | { type: "divider" }
+  // Only the credentials tool adds this: its value is encrypted into the credential store and never sent to the conversation.
+  | { type: "secret"; id: string; label: string; credential: string; description: string; hosts: string[] };
 
 export interface Page {
   id: string;
