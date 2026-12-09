@@ -17,6 +17,7 @@
   "dependencies": {
     "@chat-adapter/slack": "^4.45.0",
     "@chat-adapter/state-pg": "^4.45.0",
+    "@eve/agent-browser": "^0.4.0",
     "@json-render/chat": "^0.23.2",
     "@json-render/core": "^0.23.2",
     "@modelcontextprotocol/client": "2.5.0",
