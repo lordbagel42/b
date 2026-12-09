@@ -1,6 +1,6 @@
 import { createPostgresState } from "@chat-adapter/state-pg";
 import { createPhotonAdapter, type PhotonMessage } from "@photon-ai/chat-adapter";
-import type { Message, Thread } from "chat";
+import { NotImplementedError, type Message, type Thread } from "chat";
 import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
 
 import { ownerWhatsApp, whatsappAuth } from "../lib/owner";
@@ -20,6 +20,11 @@ function photonAdapter() {
         ? { markdown: message.fallbackText }
         : message,
     );
+  // Photon 2.0 refuses typing on WhatsApp Business ("cannot be sent to this Space"), so tell eve it's
+  // unsupported; eve then stops trying instead of logging a failed call every turn.
+  adapter.startTyping = async () => {
+    throw new NotImplementedError("Photon has no typing indicator on WhatsApp Business.", "startTyping");
+  };
   return adapter;
 }
 
