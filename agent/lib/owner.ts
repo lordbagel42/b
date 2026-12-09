@@ -3,6 +3,19 @@ import type { ApprovalContext } from "eve/tools/approval";
 // The Slack user who owns b. Everyone else is a guest.
 export const ownerSlackId = process.env.B_OWNER_SLACK_ID;
 
+// Extra Slack users b talks to, from B_REPLY_ALLOWLIST (comma- or space-separated user IDs).
+// Everyone else gets a one-line reply straight from the channel layer and never a session:
+// guests poking b cost model tokens and add nothing (owner request, 2026-12-09). The owner
+// is always allowed.
+export const replyAllowlist = (process.env.B_REPLY_ALLOWLIST ?? "")
+  .split(/[\s,]+/)
+  .filter(Boolean);
+
+export function repliesAllowed(userId: string | undefined): boolean {
+  if (!userId) return false;
+  return userId === ownerSlackId || replyAllowlist.includes(userId);
+}
+
 type Principal = { authenticator?: string; principalId?: string } | null | undefined;
 
 export function slackAuth(userId: string | undefined) {

@@ -4,7 +4,7 @@ import { connectSlackAdapter } from "@vercel/connect/chat";
 import type { Message, Thread } from "chat";
 import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
 
-import { ownerSlackId as ownerId, slackAuth } from "../lib/owner";
+import { ownerSlackId as ownerId, repliesAllowed, slackAuth } from "../lib/owner";
 
 type SlackActionPayload = {
   channel?: { id?: string };
@@ -26,7 +26,7 @@ function slackAdapter() {
   // `slack:D…:<message ts>`, so approval buttons in DMs never reached the session. Route them the same way.
   const blockActions = adapter as unknown as {
     handleBlockActions(payload: SlackActionPayload, options: unknown): unknown;
-    encodeThreadId(parts: { channel: string; threadTs: string }): string;
+    encodeThreadId(parts: { channel: string; threadTs: string }): unknown;
   };
   const handleBlockActions = blockActions.handleBlockActions;
   blockActions.handleBlockActions = function (payload, options) {
@@ -53,12 +53,27 @@ export const { bot, channel, send, respond } = chatSdkChannel({
   resolveInputAuth: (event) => slackAuth(event.user?.userId),
 });
 
+// Sent from the channel layer when someone outside the allowlist pings b: no session, no
+// model tokens. Everything past this point is reserved for the owner and the allowlist.
+const GATED_REPLY = "hey! b only replies to his owner these days — nothing personal, he's just expensive to poke :wave:";
+
 const RESET = /^\s*\/?reset\s*$/i;
+// Owner-only bail-out: "leave", "leave thread", "leave this thread", "stop listening", with or
+// without a leading slash and trailing punctuation. Matched whole-message so "leave the door open"
+// and friends don't trigger it.
+const LEAVE = /^\s*\/?(?:leave(?:\s+(?:this|the)\s+thread)?|stop listening(?:\s+to\s+this\s+thread)?)\s*[.!?]?\s*$/i;
 
 async function handle(thread: Thread<{ sessionId?: string }>, message: Message) {
   // Never answer bots, including b itself, so two bots can't talk to each other forever.
   if (message.author.isMe || message.author.isBot === true) return;
   if (RESET.test(message.text) && message.author.userId === ownerId) return reset(thread);
+  if (LEAVE.test(message.text) && message.author.userId === ownerId) return leave(thread);
+  if (!repliesAllowed(message.author.userId)) {
+    // A thread subscribed before the gate existed: detach it for good on the next message.
+    await thread.unsubscribe().catch(() => undefined);
+    await thread.post(GATED_REPLY);
+    return;
+  }
   const delivery = await send(messageContentOf(message), {
     thread,
     auth: slackAuth(message.author.userId),
@@ -84,8 +99,28 @@ async function reset(thread: Thread<{ sessionId?: string }>) {
   await thread.post("ok, clean slate. i don't remember anything from before this.");
 }
 
+// Owner told b to leave this thread: unsubscribe and end the session BEFORE anything else is
+// forwarded, so b is fully deaf here. A fresh @mention later starts a brand-new session.
+async function leave(thread: Thread<{ sessionId?: string }>) {
+  await thread.unsubscribe();
+  const sessionId = (await thread.state)?.sessionId;
+  if (sessionId) {
+    const { sessions } = await import("eve/server");
+    await sessions.end(sessionId, { reason: "owner left the thread" }).catch(() => undefined);
+  }
+  await thread.setState({ sessionId: undefined });
+  await thread.post("left. i won't see anything else in this thread — @ me fresh if you need me back.");
+}
+
 // New mentions and first DMs subscribe the thread, so replies there reach b without another mention.
 bot.onNewMention(async (thread, message) => {
+  // The reply gate lives here, before subscribe(): nobody outside the allowlist ever creates
+  // a session or gets more than the one canned line.
+  if (message.author.isMe || message.author.isBot === true) return;
+  if (!repliesAllowed(message.author.userId)) {
+    await thread.post(GATED_REPLY);
+    return;
+  }
   await thread.subscribe();
   await handle(thread, message);
 });
@@ -118,6 +153,8 @@ bot.onAction(["sat_pair", "sat_decline"], async (event) => {
 bot.onAction(async (event) => {
   if (event.actionId.startsWith("eve_input:") || event.actionId.startsWith("sat_")) return;
   if (!event.thread || event.user.isBot === true) return;
+  // Card clicks used to open a session for anyone; now they cost nothing unless allowed.
+  if (!repliesAllowed(event.user.userId)) return;
   const value = event.value ? ` with value "${event.value}"` : "";
   await send(`[clicked the "${event.actionId}" button${value} on your card]`, {
     thread: event.thread.toJSON(),
@@ -129,6 +166,7 @@ bot.onAction(async (event) => {
 bot.onMessageUpdated(async (thread, message, previous) => {
   if (message.author.isMe || message.author.isBot === true) return;
   if (!(await thread.isSubscribed())) return;
+  if (!repliesAllowed(message.author.userId)) return;
   const before = previous?.text ? `\nBefore: ${previous.text}` : "";
   await send(`[edited] <@${message.author.userId}> edited an earlier message.${before}\nAfter: ${message.text}`, {
     thread,
