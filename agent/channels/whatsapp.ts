@@ -20,12 +20,35 @@ function photonAdapter() {
         ? { markdown: message.fallbackText }
         : message,
     );
-  // Photon 2.0 refuses typing on WhatsApp Business ("cannot be sent to this Space"), so tell eve it's
-  // unsupported; eve then stops trying instead of logging a failed call every turn.
-  adapter.startTyping = async () => {
-    throw new NotImplementedError("Photon has no typing indicator on WhatsApp Business.", "startTyping");
+  // Adapter 0.3.0 calls typing and read routes Photon has since removed; both are now message content.
+  // Personal WhatsApp takes them, WhatsApp Business refuses them with a 422, which tells eve to stop
+  // showing typing in that chat instead of failing every turn.
+  adapter.startTyping = async (threadId) => {
+    const { spaceId, agentUserId } = adapter.decodeThreadId(threadId);
+    const status = await sendContent(spaceId, agentUserId, { type: "typing", active: true });
+    if (status === 422) throw new NotImplementedError("Photon has no typing indicator in this chat.", "startTyping");
+  };
+  adapter.markAsRead = async (threadId, messageId) => {
+    const { spaceId, agentUserId } = adapter.decodeThreadId(threadId);
+    await sendContent(spaceId, agentUserId, { type: "message.read" }, messageId);
   };
   return adapter;
+}
+
+// Sends typing or a read receipt and returns the HTTP status; neither is worth retrying.
+async function sendContent(spaceId: string, senderId: string, content: object, parentMessageId?: string) {
+  const project = process.env.PHOTON_PROJECT_ID;
+  const response = await fetch(`https://api.photon.codes/v1/projects/${project}/messages`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${process.env.PHOTON_API_KEY}`,
+      "content-type": "application/json",
+      "photon-version": "2026-07-01",
+      "idempotency-key": crypto.randomUUID(),
+    },
+    body: JSON.stringify({ spaceId, senderId, content, ...(parentMessageId && { parentMessageId }) }),
+  });
+  return response.status;
 }
 
 export const { bot, channel, send } = chatSdkChannel({
@@ -55,6 +78,8 @@ async function handle(thread: Thread, message: Message) {
     auth: whatsappAuth(message.author.userName),
     idempotencyKey: message.id,
   });
+  // Blue ticks once b has taken the message; a chat that doesn't support them just refuses.
+  await thread.adapter.markAsRead?.(thread.id, message.id).catch(() => undefined);
 }
 
 // A first DM counts as a mention; subscribing sends the owner's later messages to b too.
