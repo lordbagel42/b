@@ -44,6 +44,16 @@ export default defineDynamic((ctx) => {
         "One heads-up per task, not a play-by-play of every step.",
     });
   }
+  if (caller.authenticator === "sms") {
+    return defineInstructions({
+      content:
+        `The current message is an SMS from ${caller.principalId}, who is your ${role}. ` +
+        "Reply like a text message: short plain text with no markdown, since SMS shows asterisks and backticks as typed. " +
+        "Every text costs money, so say it in one message when you can. " +
+        "Text you write before using a tool is sent right away, so before anything slower than a quick lookup, " +
+        'send one short heads-up first ("on it", "checking"), then do the work.',
+    });
+  }
   if (caller.authenticator !== "slack") return null;
   return defineInstructions({
     content: `The current message is from Slack user <@${caller.principalId}>, who is your ${role}.`,

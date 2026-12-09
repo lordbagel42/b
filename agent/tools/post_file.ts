@@ -7,9 +7,9 @@ const MAX_BYTES = 25 * 1024 * 1024;
 
 const post_file = defineTool({
   description:
-    "Send a file, such as a screenshot, image, log, or PDF, into this chat or to anyone on Slack, WhatsApp, or iMessage. " +
+    "Send a file, such as a screenshot, image, log, or PDF, into this chat or to anyone on Slack, WhatsApp, iMessage, or SMS. " +
     "Take it from a path on one of your Satellites, a file in your file storage (any file someone sent you is there), or an https URL. Images show inline. " +
-    "Where an app can't take attachments (WhatsApp), the file goes as a download link you host for a week. Files up to 25 MB.",
+    "Where an app can't take attachments (WhatsApp, SMS), the file goes as a download link you host for a week. Files up to 25 MB.",
   // All required: DeepSeek drops optional arguments. Pass "" for the ones that don't apply.
   inputSchema: z.object({
     source: z.enum(["satellite", "saved", "url"]).describe("Where the file is."),
@@ -56,6 +56,7 @@ const post_file = defineTool({
       const meta = ctx.channel?.metadata as { adapterName?: string | null; threadId?: string | null } | undefined;
       const photonApp = APPS.find((a) => a === ctx.session.auth.current?.authenticator);
       if (meta?.adapterName === "photon" && meta.threadId && photonApp) destination = { app: photonApp, threadId: meta.threadId };
+      else if (ctx.session.auth.current?.authenticator === "sms") destination = { app: "sms", threadId: ctx.session.auth.current.principalId };
       else {
         const { slackThreadId } = await import("../lib/slack-bot.js");
         const threadId = await slackThreadId(ctx.channel?.metadata);

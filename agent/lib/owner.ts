@@ -73,8 +73,23 @@ export function photonAuth(platform: PhotonPlatform, handle: string) {
   };
 }
 
+// The owner's phone number for SMS through Telnyx, in E.164. Usually the same phone as WhatsApp.
+export const ownerSmsNumber = process.env.B_OWNER_SMS ?? process.env.B_OWNER_WHATSAPP;
+
+// A text's sender number can be forged, so SMS is the owner with `via: "sms"`: like a delegate, it
+// can't approve anything (see ownerApproval) and can only text the owner (see outbound.resolve).
+export function smsAuth(number: string) {
+  return {
+    authenticator: "sms",
+    principalType: "user" as const,
+    principalId: number,
+    attributes: { role: number === ownerSmsNumber ? "owner" : "guest", via: "sms" },
+  };
+}
+
 export function isOwner(principal: Principal): boolean {
   if (principal?.authenticator === "slack") return !!ownerSlackId && principal.principalId === ownerSlackId;
+  if (principal?.authenticator === "sms") return !!ownerSmsNumber && principal.principalId === ownerSmsNumber;
   if (principal?.authenticator === "whatsapp" || principal?.authenticator === "imessage") {
     return !!principal.principalId && isPhotonOwner(principal.authenticator, principal.principalId);
   }
@@ -90,12 +105,12 @@ export function ownerApproval(runsFreely: (ctx: ApprovalContext) => boolean = ()
       const hints = ctx.toolAnnotations;
       if (hints?.readOnlyHint === true || hints?.destructiveHint === false || runsFreely(ctx)) return "not-applicable" as const;
       if (ctx.session.auth.current?.attributes.via) {
-        return { type: "denied" as const, reason: "This needs your owner's approval, which he can only give himself: ask him on Slack or WhatsApp." };
+        return { type: "denied" as const, reason: "This needs your owner's approval, which he can only give himself on Slack, WhatsApp, or iMessage: ask him there." };
       }
       return "user-approval" as const;
     },
     response: ({ response }: { response: { principal: Principal } }) =>
-      isOwner(response.principal)
+      isOwner(response.principal) && response.principal?.authenticator !== "sms"
         ? { status: "allowed" as const }
         : { status: "rejected" as const, reason: "Only b's owner can approve this." },
   };

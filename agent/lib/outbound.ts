@@ -1,14 +1,15 @@
-// Where b's outbound messages and files go: Slack, WhatsApp, or iMessage, picked the same way for
+// Where b's outbound messages and files go: Slack, WhatsApp, iMessage, or SMS, picked the same way for
 // send_message and post_file.
-import { isOwner as isOwnerPrincipal } from "./owner";
+import { isOwner as isOwnerPrincipal, ownerSmsNumber } from "./owner";
 
-export type App = "slack" | "whatsapp" | "imessage";
-export const APPS: App[] = ["slack", "whatsapp", "imessage"];
+export type App = "slack" | "whatsapp" | "imessage" | "sms";
+export const APPS: App[] = ["slack", "whatsapp", "imessage", "sms"];
 
 const OWNER_HANDLE: Record<App, string | undefined> = {
   slack: process.env.B_OWNER_SLACK_ID,
   whatsapp: process.env.B_OWNER_WHATSAPP,
   imessage: process.env.B_OWNER_IMESSAGE,
+  sms: ownerSmsNumber,
 };
 
 type Caller = { authenticator?: string; principalId?: string; attributes?: Record<string, unknown> } | null | undefined;
@@ -22,7 +23,7 @@ export type Destination = { app: App; threadId: string; to: string };
 export async function resolve(caller: Caller, app: App | "current", to: string): Promise<Destination | { error: string }> {
   const callerApp = APPS.find((a) => a === caller?.authenticator);
   const chosen = app === "current" ? callerApp : app;
-  if (!chosen) return { error: "This conversation isn't on Slack, WhatsApp, or iMessage; name the app." };
+  if (!chosen) return { error: "This conversation isn't on Slack, WhatsApp, iMessage, or SMS; name the app." };
   const owner = isOwnerPrincipal(caller) || caller?.attributes?.role === "owner";
   const target = to.trim() || (chosen === callerApp ? caller?.principalId : owner ? OWNER_HANDLE[chosen] : undefined);
   if (!target) return { error: `No recipient on ${chosen}: pass \`to\`.` };
@@ -34,6 +35,15 @@ export async function resolve(caller: Caller, app: App | "current", to: string):
     const bot = await slackBot();
     const threadId = /^[UW][A-Z0-9]+$/.test(target) ? (await bot.openDM(target)).id : `slack:${target}:`;
     return { app: chosen, threadId, to: target };
+  }
+  // SMS reaches any number, so its "chat" is just the number.
+  if (chosen === "sms") {
+    if (!/^\+[1-9]\d{6,14}$/.test(target)) return { error: `${target} isn't a phone number in E.164 form, like +12085550123.` };
+    // Texts cost money and reach anyone, so a forged email, event, or SMS can't pick the number.
+    if (caller?.attributes?.via && target !== ownerSmsNumber) {
+      return { error: "From here you can only text your owner. Ask him on Slack to text anyone else. Nothing was sent." };
+    }
+    return { app: chosen, threadId: target, to: target };
   }
   const { chatFor } = await import("./photon-chats.js");
   const threadId = await chatFor(chosen, target);
@@ -50,6 +60,13 @@ export async function post(app: App, threadId: string, markdown: string, files: 
     const { slackBot } = await import("./slack-bot.js");
     const sent = await (await slackBot()).thread(threadId).post({ markdown, files });
     return { messageId: sent.id, linked: false };
+  }
+  if (app === "sms") {
+    // Files go as download links; MMS would need them public anyway.
+    const { hostFile } = await import("./hosted-files.js");
+    for (const file of files) markdown = `${markdown ? `${markdown}\n` : ""}${file.filename}: ${await hostFile(file.data, file.filename)}`;
+    const { sendSms } = await import("./telnyx.js");
+    return { messageId: await sendSms(threadId, markdown), linked: files.length > 0 };
   }
   const { bot } = await import("../channels/whatsapp.js");
   await bot.initialize();
