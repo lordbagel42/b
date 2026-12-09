@@ -20,8 +20,29 @@ function slackAdapter() {
   });
   // Slack rejects typing statuses over 50 characters, and tool labels often run longer, which hid the indicator.
   const startTyping = adapter.startTyping.bind(adapter);
-  adapter.startTyping = (threadId, status, options) =>
-    startTyping(threadId, status && status.length > 50 ? `${status.slice(0, 49)}…` : status, options);
+  const baseEndTyping = adapter.endTyping?.bind(adapter);
+  // Ack affordance: eyes on the message that started the turn while b works, removed when the
+  // turn finishes — the user always knows their message was seen and is being worked on. Tied to
+  // the typing lifecycle so it self-heals: a stale ack from a crashed turn gets swapped for the
+  // current message on the next startTyping.
+  const ACK_EMOJI = ":eyes:";
+  const ackedMessages = new Map<string, string>(); // threadId -> messageId carrying the ack
+  adapter.startTyping = async (threadId, status, options) => {
+    const ackMessageId = options?.messageId;
+    const previousAck = ackedMessages.get(threadId);
+    if (ackMessageId && previousAck !== ackMessageId) {
+      if (previousAck) await adapter.removeReaction(threadId, previousAck, ACK_EMOJI).catch(() => undefined);
+      ackedMessages.set(threadId, ackMessageId);
+      await adapter.addReaction(threadId, ackMessageId, ACK_EMOJI).catch(() => undefined);
+    }
+    return startTyping(threadId, status && status.length > 50 ? `${status.slice(0, 49)}…` : status, options);
+  };
+  adapter.endTyping = async (threadId, status) => {
+    const ackMessageId = ackedMessages.get(threadId);
+    ackedMessages.delete(threadId);
+    if (ackMessageId) await adapter.removeReaction(threadId, ackMessageId, ACK_EMOJI).catch(() => undefined);
+    await baseEndTyping?.(threadId, status);
+  };
   // DM messages outside a thread map to the conversation (`slack:D…:`), but clicks on them map to
   // `slack:D…:<message ts>`, so approval buttons in DMs never reached the session. Route them the same way.
   const blockActions = adapter as unknown as {
