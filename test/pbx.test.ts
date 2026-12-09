@@ -1,0 +1,112 @@
+// Runs b's call tools against a local mock of the PBX API contract.
+import assert from "node:assert/strict";
+import { createServer, type IncomingMessage } from "node:http";
+import { after, before, test } from "node:test";
+
+// owner.ts reads the owner's IDs when it loads.
+process.env.B_OWNER_SLACK_ID = "U1";
+const { default: getCall } = await import("../agent/tools/get_call.ts");
+const { default: hangUpCall } = await import("../agent/tools/hang_up_call.ts");
+const { default: startCall } = await import("../agent/tools/start_call.ts");
+const { parseTarget } = await import("../agent/lib/pbx.ts");
+
+type Auth = { authenticator: string; principalId: string; attributes: Record<string, unknown> };
+const owner: Auth = { authenticator: "imessage", principalId: "+12085550123", attributes: { role: "owner" } };
+const voice: Auth = { authenticator: "slack", principalId: "U1", attributes: { role: "owner", via: "voice" } };
+const guest: Auth = { authenticator: "slack", principalId: "U2", attributes: { role: "guest" } };
+const ctx = (auth: Auth) => ({ session: { auth: { current: auth } }, abortSignal: new AbortController().signal });
+
+// The tool each file installs for this caller, or null.
+async function resolve(dynamic: object, auth: Auth): Promise<any> {
+  const fn = (dynamic as any)[Object.getOwnPropertySymbols(dynamic)[0]!];
+  return fn(ctx(auth));
+}
+
+const requests: { method: string; url: string; auth?: string; body?: any }[] = [];
+let reply: { status: number; body: unknown } | null = null;
+const server = createServer(async (req: IncomingMessage, res) => {
+  let raw = "";
+  for await (const chunk of req) raw += chunk;
+  requests.push({ method: req.method!, url: req.url!, auth: req.headers.authorization, body: raw ? JSON.parse(raw) : undefined });
+  const call = { call_id: "c1", target: { type: "sccp", device: "SEP0C2724317F2E" }, flow: "ring", created_at: "2026-12-09T00:00:00Z" };
+  const { status, body } =
+    reply ??
+    (req.method === "POST" ? { status: 201, body: { ...call, state: "queued" } }
+    : req.method === "DELETE" ? { status: 200, body: { ...call, state: "canceled" } }
+    : req.url === "/v1/calls" ? { status: 200, body: { calls: [{ ...call, state: "completed" }] } }
+    : { status: 200, body: { ...call, state: "ringing" } });
+  res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+});
+
+before(async () => {
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  process.env.PBX_CALLS_URL = `http://127.0.0.1:${(server.address() as any).port}/`;
+  process.env.PBX_CALLS_TOKEN = "secret";
+});
+after(() => server.close());
+
+test("targets: aliases, US numbers, devices", () => {
+  assert.deepEqual(parseTarget("my desk phone"), { type: "sccp", device: "SEP0C2724317F2E" });
+  assert.deepEqual(parseTarget("(208) 555-0123"), { type: "pstn", number: "+12085550123" });
+  assert.deepEqual(parseTarget("1 208 555 0123"), { type: "pstn", number: "+12085550123" });
+  assert.deepEqual(parseTarget("+44 20 7123 4567"), { type: "pstn", number: "+442071234567" });
+  assert.deepEqual(parseTarget("sep0c2724317f2e"), { type: "sccp", device: "SEP0C2724317F2E" });
+  assert.ok("error" in parseTarget("555-0123"));
+});
+
+test("tools disappear without env vars or for guests", async () => {
+  const url = process.env.PBX_CALLS_URL;
+  delete process.env.PBX_CALLS_URL;
+  for (const tool of [startCall, getCall, hangUpCall]) assert.equal(await resolve(tool, owner), null);
+  process.env.PBX_CALLS_URL = url;
+  for (const tool of [startCall, getCall, hangUpCall]) assert.equal(await resolve(tool, guest), null);
+});
+
+test("start_call asks the owner to approve, and refuses where he can't tap", async () => {
+  const tool = await resolve(startCall, owner);
+  const approval = (auth: Auth) => tool.approval.request({ session: { auth: { current: auth } }, toolInput: {} });
+  assert.equal(approval({ authenticator: "slack", principalId: "U1", attributes: { role: "owner" } }), "user-approval");
+  assert.equal(approval(guest).type, "denied");
+  assert.equal(approval(voice).type, "denied");
+  assert.equal(tool.approval.prompt({ input: { to: "desk phone", flow: "ring", timeout_s: 30 } }), "Call desk phone (SEP0C2724317F2E) (ring, rings up to 30s)?");
+});
+
+test("start, check, list, and hang up a call", async () => {
+  requests.length = 0;
+  const started = await (await resolve(startCall, owner)).execute({ to: "desk phone", flow: "ring", timeout_s: 30 }, ctx(owner));
+  assert.deepEqual(started, { started: true, call_id: "c1", state: "queued", to: "desk phone (SEP0C2724317F2E)", flow: "ring" });
+  assert.deepEqual(requests[0], {
+    method: "POST",
+    url: "/v1/calls",
+    auth: "Bearer secret",
+    body: {
+      target: { type: "sccp", device: "SEP0C2724317F2E" },
+      flow: "ring",
+      timeout_s: 30,
+      requested_by: { agent: "b", channel: "imessage", user: "+12085550123" },
+    },
+  });
+  const get = await resolve(getCall, owner);
+  assert.equal((await get.execute({ call_id: "c1" }, ctx(owner))).state, "ringing");
+  assert.equal((await get.execute({ call_id: "" }, ctx(owner))).calls[0].state, "completed");
+  assert.equal((await (await resolve(hangUpCall, owner)).execute({ call_id: "c1" }, ctx(owner))).state, "canceled");
+  assert.deepEqual(requests.slice(1).map((r) => `${r.method} ${r.url}`), ["GET /v1/calls/c1", "GET /v1/calls", "DELETE /v1/calls/c1"]);
+});
+
+test("voice calls are tagged with the voice channel", async () => {
+  requests.length = 0;
+  await (await resolve(startCall, voice)).execute({ to: "2085550123", flow: "b-voice", timeout_s: 45 }, ctx(voice));
+  assert.deepEqual(requests[0]!.body.requested_by, { agent: "b", channel: "voice", user: "U1" });
+  assert.deepEqual(requests[0]!.body.target, { type: "pstn", number: "+12085550123" });
+});
+
+test("403 and 429 become clear messages", async () => {
+  const tool = await resolve(startCall, owner);
+  reply = { status: 403, body: { error: "target not allowlisted" } };
+  assert.match((await tool.execute({ to: "+15555550100", flow: "ring", timeout_s: 30 }, ctx(owner))).error, /isn't on its allowlist/);
+  reply = { status: 429, body: { error: "concurrency limit" } };
+  const limited = await tool.execute({ to: "+15555550100", flow: "ring", timeout_s: 30 }, ctx(owner));
+  assert.equal(limited.started, false);
+  assert.match(limited.error, /at its limit for calls right now: concurrency limit/);
+  reply = null;
+});

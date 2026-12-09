@@ -1,0 +1,98 @@
+// Client for raygen's PBX outbound-call API. Placing a call rings a real phone and costs money,
+// so the tools that use this are owner-only and start_call needs his approval.
+
+export const FLOWS = ["ring", "b-voice", "codex-voice", "ha-voice"] as const;
+export type Flow = (typeof FLOWS)[number];
+
+export type Target = { type: "pstn"; number: string } | { type: "sccp"; device: string };
+
+export type RequestedBy = { agent: string; channel: string; user?: string; reason?: string };
+
+export type Call = {
+  call_id: string;
+  state: string;
+  cause?: string;
+  target: Target;
+  flow: Flow;
+  created_at: string;
+  answered_at?: string;
+  ended_at?: string;
+  duration_s?: number;
+};
+
+// Friendly names for phones on the PBX.
+const ALIASES: Record<string, Target> = {
+  "desk phone": { type: "sccp", device: "SEP0C2724317F2E" },
+};
+
+export function pbxConfigured(): boolean {
+  return !!process.env.PBX_CALLS_URL && !!process.env.PBX_CALLS_TOKEN;
+}
+
+// Turns "desk phone", a SEP device name, or a phone number into a call target. US numbers
+// without a country code become +1 numbers; anything else must already start with "+".
+export function parseTarget(to: string): Target | { error: string } {
+  const text = to.trim();
+  const alias = ALIASES[text.toLowerCase().replace(/^(my|the)\s+/, "")];
+  if (alias) return alias;
+  if (/^SEP[0-9A-F]{12}$/i.test(text)) return { type: "sccp", device: text.toUpperCase() };
+  const digits = text.replace(/[\s().-]/g, "");
+  if (/^\+[1-9]\d{6,14}$/.test(digits)) return { type: "pstn", number: digits };
+  if (/^\d{10}$/.test(digits)) return { type: "pstn", number: `+1${digits}` };
+  if (/^1\d{10}$/.test(digits)) return { type: "pstn", number: `+${digits}` };
+  return { error: `"${to}" isn't a phone number, a SEP device name, or a known phone like "desk phone".` };
+}
+
+export function describeTarget(target: Target): string {
+  if (target.type === "pstn") return target.number;
+  const alias = Object.entries(ALIASES).find(([, t]) => t.type === "sccp" && t.device === target.device);
+  return alias ? `${alias[0]} (${target.device})` : target.device;
+}
+
+// Plain messages b can repeat to its owner for each failure the contract defines.
+function failure(status: number, detail: string): string {
+  const why = detail ? `: ${detail}` : "";
+  switch (status) {
+    case 400:
+      return `The PBX rejected the request${why}`;
+    case 401:
+      return "The PBX rejected b's token (PBX_CALLS_TOKEN). Your owner needs to fix it on Vercel.";
+    case 403:
+      return `The PBX won't call that number because it isn't on its allowlist${why}. Your owner can add it on the PBX.`;
+    case 404:
+      return "The PBX has no call with that ID.";
+    case 429:
+      return `The PBX is at its limit for calls right now${why}. Wait for the current call to end, or try again in a bit.`;
+    default:
+      return `The PBX answered ${status}${why}`;
+  }
+}
+
+export async function pbx<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T | { error: string }> {
+  const base = process.env.PBX_CALLS_URL!.replace(/\/+$/, "");
+  let res: Response;
+  try {
+    res = await fetch(`${base}${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${process.env.PBX_CALLS_TOKEN}`,
+        ...(body !== undefined && { "content-type": "application/json" }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return { error: `Couldn't reach the PBX: ${(error as Error).message}` };
+  }
+  const text = await res.text();
+  if (!res.ok) {
+    let detail = text.slice(0, 300);
+    try {
+      const parsed = JSON.parse(text) as { error?: unknown; message?: unknown };
+      detail = String(parsed.message ?? parsed.error ?? detail);
+    } catch {}
+    return { error: failure(res.status, detail.trim()) };
+  }
+  return (text ? JSON.parse(text) : {}) as T;
+}
