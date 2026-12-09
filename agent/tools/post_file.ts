@@ -1,79 +1,76 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
+import { APPS } from "../lib/outbound";
+
 const MAX_BYTES = 25 * 1024 * 1024;
 
 const post_file = defineTool({
-  description: `Upload a file, such as a screenshot, image, log, or PDF, into the current chat as an attachment: a Slack thread, or an iMessage chat (WhatsApp can't take files). Take it from a path on one of your Satellites (set satellite and path), from an https URL, or from a file you saved with save_file (set saved). Images show inline. Add a short comment to go with it. Files up to 25 MB.`,
+  description:
+    "Send a file, such as a screenshot, image, log, or PDF, into this chat or to anyone on Slack, WhatsApp, or iMessage. " +
+    "Take it from a path on one of your Satellites, a file you saved with save_file, or an https URL. Images show inline. " +
+    "Where an app can't take attachments (WhatsApp), the file goes as a download link you host for a week. Files up to 25 MB.",
+  // All required: DeepSeek drops optional arguments. Pass "" for the ones that don't apply.
   inputSchema: z.object({
-    satellite: z.string().optional().describe("Satellite name, when the file is on a Satellite."),
-    path: z.string().optional().describe("Absolute path of the file on that Satellite."),
-    saved: z.string().optional().describe("Name of a file you saved with save_file, such as avatars/b.png."),
-    url: z.string().url().optional().describe("An https URL to download the file from, instead of a Satellite path."),
-    filename: z.string().optional().describe("Name to show with the file. Defaults to the source's name."),
-    comment: z.string().optional().describe("A short message posted with the file, in markdown."),
+    source: z.enum(["satellite", "saved", "url"]).describe("Where the file is."),
+    location: z.string().min(1).describe("The absolute path on the Satellite, the name you saved it under (such as avatars/b.png), or the https URL."),
+    satellite: z.string().describe("Satellite name when source is satellite, else \"\"."),
+    filename: z.string().describe("Name to show with the file, or \"\" for the source's name."),
+    comment: z.string().describe("A short message to go with it, in markdown, or \"\"."),
+    app: z.enum(["current", ...APPS]).describe("\"current\" for the app this conversation is on, or another app."),
+    to: z.string().describe("\"\" to post into this chat (with app current), or yourself/your owner on another app; else a recipient like send_message's `to`."),
   }),
   availableInSubagents: false,
-  label: { start: () => "Uploading a file" },
-  async execute({ satellite, path, saved, url, filename, comment }, ctx) {
-    const { slackBot, slackThreadId } = await import("../lib/slack-bot.js");
-    const photon = ctx.channel?.metadata as { adapterName?: string | null; threadId?: string | null } | undefined;
-    const photonThreadId = photon?.adapterName === "photon" ? photon.threadId : null;
-    const threadId = photonThreadId ?? (await slackThreadId(ctx.channel?.metadata));
-    if (!threadId) return { posted: false, error: "Files only post into chat threads." };
-
+  label: { start: () => "Sending a file" },
+  async execute({ source, location, satellite, filename, comment, app, to }, ctx) {
     let bytes: Buffer;
     let name: string;
-    if (satellite && path) {
+    if (source === "satellite") {
       const { callSatellite, getSatellite } = await import("../lib/satellites.js");
       const sat = await getSatellite(satellite);
       if (!sat || sat.status !== "paired") return { posted: false, error: `There's no paired Satellite named ${satellite}.` };
-      const res = await callSatellite(sat, "/v1/files/read", { body: { path }, signal: ctx.abortSignal });
-      if (res.status === 404) return { posted: false, error: `${path} doesn't exist on ${satellite}.` };
+      const res = await callSatellite(sat, "/v1/files/read", { body: { path: location }, signal: ctx.abortSignal });
+      if (res.status === 404) return { posted: false, error: `${location} doesn't exist on ${satellite}.` };
       if (!res.ok) return { posted: false, error: `Satellite ${satellite} answered ${res.status}: ${(await res.text()).slice(0, 300)}` };
       bytes = Buffer.from(await res.arrayBuffer());
-      name = path.split("/").pop() || "file";
-    } else if (saved) {
+      name = location.split("/").pop() || "file";
+    } else if (source === "saved") {
       const { readBytes } = await import("../lib/memory-repo.js");
-      const savedPath = `files/${saved.replace(/^\/*(files\/)?/, "")}`;
+      const savedPath = `files/${location.replace(/^\/*(files\/)?/, "")}`;
       const found = await readBytes(savedPath, ctx.abortSignal);
       if (!found) return { posted: false, error: `Nothing is saved at ${savedPath}.` };
       bytes = found;
       name = savedPath.split("/").pop() || "file";
-    } else if (url) {
-      if (!url.startsWith("https://")) return { posted: false, error: "Only https URLs. For a file on your network, use a Satellite path." };
-      const res = await fetch(url, { signal: ctx.abortSignal });
-      if (!res.ok) return { posted: false, error: `Downloading ${url} failed with ${res.status}.` };
-      bytes = Buffer.from(await res.arrayBuffer());
-      name = new URL(url).pathname.split("/").pop() || "file";
     } else {
-      return { posted: false, error: "Give a satellite and path, a saved file, or a url." };
+      if (!location.startsWith("https://")) return { posted: false, error: "Only https URLs. For a file on your network, use a Satellite path." };
+      const res = await fetch(location, { signal: ctx.abortSignal });
+      if (!res.ok) return { posted: false, error: `Downloading ${location} failed with ${res.status}.` };
+      bytes = Buffer.from(await res.arrayBuffer());
+      name = new URL(location).pathname.split("/").pop() || "file";
     }
     if (bytes.length > MAX_BYTES) return { posted: false, error: `The file is ${Math.round(bytes.length / 1e6)} MB; the limit is 25 MB.` };
 
-    if (photonThreadId) {
-      // iMessage takes files; Photon refuses them on personal WhatsApp. The file goes first, so a
-      // refusal doesn't leave the comment posted on its own.
-      const { bot } = await import("../channels/whatsapp.js");
-      await bot.initialize();
-      const thread = bot.thread(photonThreadId);
-      try {
-        const message = await thread.post({ markdown: "", files: [{ data: bytes, filename: filename ?? name }] });
-        if (comment) await thread.post({ markdown: comment });
-        return { posted: true, messageId: message.id, filename: filename ?? name, bytes: bytes.length };
-      } catch (error) {
-        const { isNotImplemented } = await import("eve/channels/chat-sdk");
-        if (!isNotImplemented(error)) throw error;
-        return { posted: false, error: "This chat can't take files (Photon refuses them on WhatsApp). Share a link instead." };
+    const outbound = await import("../lib/outbound.js");
+    let destination: { app: (typeof APPS)[number]; threadId: string };
+    if (app === "current" && !to.trim()) {
+      // This chat: the Photon thread, or the Slack thread b is answering in.
+      const meta = ctx.channel?.metadata as { adapterName?: string | null; threadId?: string | null } | undefined;
+      const photonApp = APPS.find((a) => a === ctx.session.auth.current?.authenticator);
+      if (meta?.adapterName === "photon" && meta.threadId && photonApp) destination = { app: photonApp, threadId: meta.threadId };
+      else {
+        const { slackThreadId } = await import("../lib/slack-bot.js");
+        const threadId = await slackThreadId(ctx.channel?.metadata);
+        if (!threadId) return { posted: false, error: "This conversation isn't a chat; name an app and recipient." };
+        destination = { app: "slack", threadId };
       }
+    } else {
+      const resolved = await outbound.resolve(ctx.session.auth.current, app, to);
+      if ("error" in resolved) return { posted: false, error: resolved.error };
+      destination = resolved;
     }
-
-    const bot = await slackBot();
-    const message = await bot.thread(threadId).post({
-      markdown: comment ?? "",
-      files: [{ data: bytes, filename: filename ?? name }],
-    });
-    return { posted: true, messageId: message.id, filename: filename ?? name, bytes: bytes.length };
+    const file = { data: bytes, filename: filename || name };
+    const { messageId, linked } = await outbound.post(destination.app, destination.threadId, comment, [file]);
+    return { posted: true, app: destination.app, messageId, filename: file.filename, bytes: bytes.length, ...(linked && { sentAs: "download link" }) };
   },
 });
 

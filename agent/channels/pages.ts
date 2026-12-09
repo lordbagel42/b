@@ -2,8 +2,8 @@ import { defineChannel, GET, POST } from "eve/channels";
 
 import { closePage, getPage, isOpen, type Page, type PageElement } from "../lib/pages.js";
 
-// Serves the mini pages b publishes with publish_page, and sends each tap back to the
-// conversation that made the page.
+// Serves the mini pages b publishes with publish_page, sending each tap back to the conversation
+// that made the page, and the files b hosts for apps without attachments.
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -56,6 +56,23 @@ const closedPage = (page: Page | null) =>
 
 export default defineChannel({
   routes: [
+    // Files b hosts for apps that refuse attachments; the name segment is only for the link's looks.
+    GET("/eve/v1/f/:id/:name", async (_request, { params }) => {
+      const { hostedFile } = await import("../lib/hosted-files.js");
+      const file = await hostedFile(params.id!);
+      if (!file) return new Response("This link has expired.", { status: 404 });
+      const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
+      const type = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", pdf: "application/pdf", txt: "text/plain; charset=utf-8", log: "text/plain; charset=utf-8" }[ext] ?? "application/octet-stream";
+      return new Response(new Uint8Array(file.bytes), {
+        headers: {
+          "content-type": type,
+          "content-disposition": `${type === "application/octet-stream" ? "attachment" : "inline"}; filename="${file.name.replace(/[^\w.-]/g, "_")}"`,
+          "cache-control": "private, max-age=3600",
+          "x-content-type-options": "nosniff",
+        },
+      });
+    }),
+
     GET("/eve/v1/p/:id", async (_request, { params }) => {
       const page = await getPage(params.id!);
       if (!page || !isOpen(page)) return closedPage(page);

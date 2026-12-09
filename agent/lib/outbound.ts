@@ -1,0 +1,77 @@
+// Where b's outbound messages and files go: Slack, WhatsApp, or iMessage, picked the same way for
+// send_message and post_file.
+import { isOwner as isOwnerPrincipal } from "./owner";
+
+export type App = "slack" | "whatsapp" | "imessage";
+export const APPS: App[] = ["slack", "whatsapp", "imessage"];
+
+const OWNER_HANDLE: Record<App, string | undefined> = {
+  slack: process.env.B_OWNER_SLACK_ID,
+  whatsapp: process.env.B_OWNER_WHATSAPP,
+  imessage: process.env.B_OWNER_IMESSAGE,
+};
+
+type Caller = { authenticator?: string; principalId?: string; attributes?: Record<string, unknown> } | null | undefined;
+type File = { data: Buffer; filename: string };
+export type Destination = { app: App; threadId: string; to: string };
+
+/**
+ * Resolves `app` ("current" for the conversation's own) and `to` ("" for the caller, or the owner
+ * on another app) to a chat. Only the owner may reach anyone but themselves.
+ */
+export async function resolve(caller: Caller, app: App | "current", to: string): Promise<Destination | { error: string }> {
+  const callerApp = APPS.find((a) => a === caller?.authenticator);
+  const chosen = app === "current" ? callerApp : app;
+  if (!chosen) return { error: "This conversation isn't on Slack, WhatsApp, or iMessage; name the app." };
+  const owner = isOwnerPrincipal(caller) || caller?.attributes?.role === "owner";
+  const target = to.trim() || (chosen === callerApp ? caller?.principalId : owner ? OWNER_HANDLE[chosen] : undefined);
+  if (!target) return { error: `No recipient on ${chosen}: pass \`to\`.` };
+  if (!owner && target !== caller?.principalId) {
+    return { error: "Only your owner can have you message other people. You can message the person you're talking to." };
+  }
+  if (chosen === "slack") {
+    const { slackBot } = await import("./slack-bot.js");
+    const bot = await slackBot();
+    const threadId = /^[UW][A-Z0-9]+$/.test(target) ? (await bot.openDM(target)).id : `slack:${target}:`;
+    return { app: chosen, threadId, to: target };
+  }
+  const { chatFor } = await import("./photon-chats.js");
+  const threadId = await chatFor(chosen, target);
+  if (!threadId) return { error: `I have no ${chosen} chat with ${target} yet. They need to message me on ${chosen} once first. Nothing was sent.` };
+  return { app: chosen, threadId, to: target };
+}
+
+/**
+ * Posts text and files to a chat thread. Where the app refuses attachments, each file goes as a
+ * download link b hosts for a week instead, so a file reaches every app.
+ */
+export async function post(app: App, threadId: string, markdown: string, files: File[] = []) {
+  if (app === "slack") {
+    const { slackBot } = await import("./slack-bot.js");
+    const sent = await (await slackBot()).thread(threadId).post({ markdown, files });
+    return { messageId: sent.id, linked: false };
+  }
+  const { bot } = await import("../channels/whatsapp.js");
+  await bot.initialize();
+  const thread = bot.thread(threadId);
+  let linked = false;
+  let messageId: string | undefined;
+  for (const file of files) {
+    try {
+      // Each file first, so a refusal doesn't leave the text posted on its own.
+      const sent = await thread.post({ markdown: "", files: [file] });
+      messageId ??= sent.id;
+    } catch (error) {
+      const { isNotImplemented } = await import("eve/channels/chat-sdk");
+      if (!isNotImplemented(error)) throw error;
+      const { hostFile } = await import("./hosted-files.js");
+      markdown = `${markdown ? `${markdown}\n` : ""}${file.filename}: ${await hostFile(file.data, file.filename)}`;
+      linked = true;
+    }
+  }
+  if (markdown) {
+    const sent = await thread.post({ markdown });
+    messageId ??= sent.id;
+  }
+  return { messageId, linked };
+}
