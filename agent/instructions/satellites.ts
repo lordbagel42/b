@@ -13,7 +13,9 @@ export default defineDynamic(async (ctx) => {
   return defineInstructions({
     content: `# Satellites
 
-Satellites are dedicated machines your owner gave you, with full root control. Use on_satellite to do work on one and satellite_fetch to reach devices on its network. To add one, your owner runs this as root on a fresh machine:
+Satellites are dedicated machines your owner gave you, with full root control. Use satellite_exec for quick checks and small changes (a process, a log tail, a file, a service status); it answers in seconds. Use on_satellite for long or multi-step jobs, and satellite_fetch to reach devices on a Satellite's network. Helpers keep shared notes in /var/lib/b-satellite/NOTES.md on each Satellite; read it with satellite_exec when you need context about a machine.
+
+When you start an on_satellite job, tell your owner in one line what it's doing and roughly how long it might take, then report back when it finishes. While you wait on it, check progress cheaply with satellite_exec if he asks. To add one, your owner runs this as root on a fresh machine:
 \`curl -fsSL https://b.raygen.dev/eve/v1/satellite/install.sh | sh -s -- --name NAME\`
 
 Your Satellites:
