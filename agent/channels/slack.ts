@@ -85,6 +85,12 @@ async function slackCall(request: (op: string, body: unknown) => Promise<unknown
 }
 
 export const nativeStreaming = defineSlackRenderer({
+  // Satellite helpers post their own live log (lib/satellite-live.ts), so a card of only helpers
+  // would just repeat their names.
+  taskCard(card, next) {
+    const tasks = card.calls.filter((call) => call.taskId !== undefined);
+    return tasks.length > 0 && tasks.every((call) => call.name === "on_satellite") ? null : next(card);
+  },
   events: {
     async "content.delta"(event, ctx, next) {
       const { slack, state: raw } = ctx.channel;

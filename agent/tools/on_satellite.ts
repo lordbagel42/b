@@ -10,37 +10,53 @@ While it works, check what it's doing with satellite_activity. To steer a runnin
     task: z.string().min(1).describe("The full job for a new helper, or guidance or a follow-up for an existing one."),
   }),
   availableInSubagents: false,
+  label: { start: ({ satellite, task }) => `${satellite}: ${task.trim().split(/(?<=[.!?])\s|\n/)[0]!.slice(0, 120)}` },
   async serve(receive, ctx) {
     "use workflow";
     const first = await receive();
     const sat = await bindSatellite(first.input.satellite, first.callId);
     if ("error" in sat) return sat;
-    const helper = ctx.agent("satellite");
-    let response = await helper.send(`Satellite: ${sat.name} (${sat.summary})\n\n${first.input.task}`, {
-      signal: first.abortSignal,
-    });
-    let next = receive();
-    for (;;) {
-      // Whichever comes first: the helper finishes its turn, or b sends more by taskId.
-      const event = await Promise.race([
-        response.result().then((result) => ({ kind: "done" as const, result })),
-        next.then((call) => ({ kind: "call" as const, call })),
-      ]);
-      if (event.kind === "call") {
-        // Steers the running turn, so guidance lands mid-work instead of after it.
-        response = await helper.send(`Guidance from b while you work: ${event.call.input.task}`, {
-          signal: event.call.abortSignal,
-        });
+    // The live log in Slack is keyed by the first call, which the helper's session belongs to.
+    const helperId = first.callId;
+    const metadata = ctx.channel?.metadata ?? null;
+    await openLive(helperId, first.callId, sat.name, first.input.task, metadata);
+    let jobOpen = true;
+    try {
+      const helper = ctx.agent("satellite");
+      let response = await helper.send(`Satellite: ${sat.name} (${sat.summary})\n\n${first.input.task}`, {
+        signal: first.abortSignal,
+      });
+      let next = receive();
+      for (;;) {
+        // Whichever comes first: the helper finishes its turn, or b sends more by taskId.
+        const event = await Promise.race([
+          response.result().then((result) => ({ kind: "done" as const, result })),
+          next.then((call) => ({ kind: "call" as const, call })),
+        ]);
+        if (event.kind === "call") {
+          // Steers the running turn, so guidance lands mid-work instead of after it.
+          await noteLive(helperId, event.call.callId, event.call.input.task);
+          response = await helper.send(`Guidance from b while you work: ${event.call.input.task}`, {
+            signal: event.call.abortSignal,
+          });
+          next = receive();
+          continue;
+        }
+        const result = helperResult(sat.name, event.result);
+        ctx.reply(result);
+        jobOpen = false;
+        await closeLive(helperId, result.status);
+        if (result.status === "cancelled") return result;
+        // Idle until b sends a follow-up job to the same helper.
+        const call = await next;
+        await openLive(helperId, call.callId, sat.name, call.input.task, metadata);
+        jobOpen = true;
+        response = await helper.send(`Follow-up from b: ${call.input.task}`, { signal: call.abortSignal });
         next = receive();
-        continue;
       }
-      const result = helperResult(sat.name, event.result);
-      ctx.reply(result);
-      if (result.status === "cancelled") return result;
-      // Idle until b sends a follow-up job to the same helper.
-      const call = await next;
-      response = await helper.send(`Follow-up from b: ${call.input.task}`, { signal: call.abortSignal });
-      next = receive();
+    } catch (error) {
+      if (jobOpen) await closeLive(helperId, "failed");
+      throw error;
     }
   },
 });
@@ -62,6 +78,31 @@ function helperResult(
         ? `${text.slice(0, MAX_REPLY)}\n[reply cut at 20 KB of ${Math.round(text.length / 1000)} KB; ask the helper to save large output to a file and read it with satellite_exec]`
         : text,
   };
+}
+
+// Steps for the helper's live log in Slack (lib/satellite-live.ts).
+async function openLive(helperId: string, jobCallId: string, satellite: string, task: string, metadata: unknown) {
+  "use step";
+  const [live, { slackThreadId }] = await Promise.all([import("../lib/satellite-live.js"), import("../lib/slack-bot.js")]);
+  await live.openLive(helperId, jobCallId, satellite, task, await slackThreadId(metadata).catch(() => null));
+}
+
+async function noteLive(helperId: string, key: string, guidance: string) {
+  "use step";
+  const live = await import("../lib/satellite-live.js");
+  await live.noteLive(helperId, key, guidance);
+}
+
+// Throws on a Slack or database failure so the step retries; the workflow then gives up on the
+// log quietly, because a log must never fail the helper's job.
+async function closeLive(helperId: string, status: string) {
+  await closeLiveStep(helperId, status).catch(() => undefined);
+}
+
+async function closeLiveStep(helperId: string, status: string) {
+  "use step";
+  const live = await import("../lib/satellite-live.js");
+  await live.closeLive(helperId, status === "completed" || status === "cancelled" ? status : "failed");
 }
 
 async function bindSatellite(name: string, callId: string) {
