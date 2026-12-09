@@ -2,7 +2,6 @@ import { Actions, Button, Card, CardText, Field, Fields } from "chat";
 import { defineChannel, GET, POST } from "eve/channels";
 import { z } from "zod";
 import { checkSecret, getSatellite, requestPairing, setStatus, tunnelToken } from "../lib/satellites.js";
-import { bot } from "./slack.js";
 
 const INSTALL_SCRIPT = "https://raw.githubusercontent.com/lordbagel42/b/main/satellite/install.sh";
 
@@ -36,7 +35,8 @@ export default defineChannel({
       if (sat === "taken") return Response.json({ error: `a Satellite named ${name} already exists` }, { status: 409 });
       if (!sat) return Response.json({ error: "too many pairing requests; try again later" }, { status: 429 });
 
-      await bot.initialize();
+      const { slackBot } = await import("../lib/slack-bot.js");
+      const bot = await slackBot();
       const dm = await bot.openDM(process.env.B_OWNER_SLACK_ID!);
       await dm.post(
         Card({

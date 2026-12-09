@@ -22,7 +22,8 @@ export default defineTool({
       throw new Error("Only your owner can have you message other people or channels. You can DM the person you're talking to.");
     }
 
-    const { bot } = await import("../channels/slack");
+    const { slackBot } = await import("../lib/slack-bot.js");
+    const bot = await slackBot();
     const isUser = /^[UW][A-Z0-9]+$/.test(target);
     const destination = isUser ? await bot.openDM(target) : bot.channel(`slack:${target}`);
     const sent = await destination.post({ markdown: text });

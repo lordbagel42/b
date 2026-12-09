@@ -44,11 +44,9 @@ The card appears as its own message. If the tool returns issues, fix the spec an
   availableInSubagents: false,
   label: { start: () => "Drawing a card" },
   async execute({ elements }, ctx) {
-    const { adapterName, threadId } = (ctx.channel?.metadata ?? {}) as {
-      adapterName?: string | null;
-      threadId?: string | null;
-    };
-    if (!adapterName || !threadId) {
+    const { slackBot, slackThreadId } = await import("../lib/slack-bot.js");
+    const threadId = slackThreadId(ctx.channel?.metadata);
+    if (!threadId) {
       return { posted: false, issues: ["Cards only work in chat threads; answer with text here."] };
     }
 
@@ -70,8 +68,7 @@ The card appears as its own message. If the tool returns issues, fix the spec an
       throw error;
     }
 
-    const { bot } = await import("../channels/slack.js");
-    await bot.initialize();
+    const bot = await slackBot();
     const message = await bot.thread(threadId).post(card);
     return { posted: true, messageId: message.id };
   },

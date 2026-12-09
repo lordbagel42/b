@@ -15,7 +15,8 @@ const post_file = defineTool({
   availableInSubagents: false,
   label: { start: () => "Uploading a file" },
   async execute({ satellite, path, url, filename, comment }, ctx) {
-    const { threadId } = (ctx.channel?.metadata ?? {}) as { threadId?: string | null };
+    const { slackBot, slackThreadId } = await import("../lib/slack-bot.js");
+    const threadId = slackThreadId(ctx.channel?.metadata);
     if (!threadId) return { posted: false, error: "Files only post into chat threads." };
 
     let bytes: Buffer;
@@ -40,8 +41,7 @@ const post_file = defineTool({
     }
     if (bytes.length > MAX_BYTES) return { posted: false, error: `The file is ${Math.round(bytes.length / 1e6)} MB; the limit is 25 MB.` };
 
-    const { bot } = await import("../channels/slack.js");
-    await bot.initialize();
+    const bot = await slackBot();
     const message = await bot.thread(threadId).post({
       markdown: comment ?? "",
       files: [{ data: bytes, filename: filename ?? name }],

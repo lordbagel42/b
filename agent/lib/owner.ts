@@ -23,7 +23,7 @@ export function slackAuth(userId: string | undefined) {
     authenticator: "slack",
     principalType: "user" as const,
     principalId: userId ?? "unknown",
-    attributes: { role: userId && userId === ownerSlackId ? "owner" : "guest" },
+    attributes: { role: userId && userId === ownerSlackId ? "owner" : "guest", user_id: userId ?? "unknown" },
   };
 }
 
