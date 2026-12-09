@@ -4,20 +4,22 @@ import { z } from "zod";
 const MAX_BYTES = 25 * 1024 * 1024;
 
 const post_file = defineTool({
-  description: `Upload a file, such as a screenshot, image, log, or PDF, into the current chat thread as an attachment. Take it from a path on one of your Satellites (set satellite and path), from an https URL, or from a file you saved with save_file (set saved). Images show inline. Add a short comment to go with it. Files up to 25 MB.`,
+  description: `Upload a file, such as a screenshot, image, log, or PDF, into the current chat as an attachment: a Slack thread, or an iMessage chat (WhatsApp can't take files). Take it from a path on one of your Satellites (set satellite and path), from an https URL, or from a file you saved with save_file (set saved). Images show inline. Add a short comment to go with it. Files up to 25 MB.`,
   inputSchema: z.object({
     satellite: z.string().optional().describe("Satellite name, when the file is on a Satellite."),
     path: z.string().optional().describe("Absolute path of the file on that Satellite."),
     saved: z.string().optional().describe("Name of a file you saved with save_file, such as avatars/b.png."),
     url: z.string().url().optional().describe("An https URL to download the file from, instead of a Satellite path."),
-    filename: z.string().optional().describe("Name to show in Slack. Defaults to the source's name."),
-    comment: z.string().optional().describe("A short message posted with the file, in Slack markdown."),
+    filename: z.string().optional().describe("Name to show with the file. Defaults to the source's name."),
+    comment: z.string().optional().describe("A short message posted with the file, in markdown."),
   }),
   availableInSubagents: false,
   label: { start: () => "Uploading a file" },
   async execute({ satellite, path, saved, url, filename, comment }, ctx) {
     const { slackBot, slackThreadId } = await import("../lib/slack-bot.js");
-    const threadId = await slackThreadId(ctx.channel?.metadata);
+    const photon = ctx.channel?.metadata as { adapterName?: string | null; threadId?: string | null } | undefined;
+    const photonThreadId = photon?.adapterName === "photon" ? photon.threadId : null;
+    const threadId = photonThreadId ?? (await slackThreadId(ctx.channel?.metadata));
     if (!threadId) return { posted: false, error: "Files only post into chat threads." };
 
     let bytes: Buffer;
@@ -48,6 +50,23 @@ const post_file = defineTool({
       return { posted: false, error: "Give a satellite and path, a saved file, or a url." };
     }
     if (bytes.length > MAX_BYTES) return { posted: false, error: `The file is ${Math.round(bytes.length / 1e6)} MB; the limit is 25 MB.` };
+
+    if (photonThreadId) {
+      // iMessage takes files; Photon refuses them on personal WhatsApp. The file goes first, so a
+      // refusal doesn't leave the comment posted on its own.
+      const { bot } = await import("../channels/whatsapp.js");
+      await bot.initialize();
+      const thread = bot.thread(photonThreadId);
+      try {
+        const message = await thread.post({ markdown: "", files: [{ data: bytes, filename: filename ?? name }] });
+        if (comment) await thread.post({ markdown: comment });
+        return { posted: true, messageId: message.id, filename: filename ?? name, bytes: bytes.length };
+      } catch (error) {
+        const { isNotImplemented } = await import("eve/channels/chat-sdk");
+        if (!isNotImplemented(error)) throw error;
+        return { posted: false, error: "This chat can't take files (Photon refuses them on WhatsApp). Share a link instead." };
+      }
+    }
 
     const bot = await slackBot();
     const message = await bot.thread(threadId).post({
