@@ -14,6 +14,7 @@ export type Call = {
   cause?: string;
   target: Target;
   flow: Flow;
+  requested_by?: RequestedBy;
   created_at: string;
   answered_at?: string;
   ended_at?: string;
@@ -63,12 +64,23 @@ function failure(status: number, detail: string): string {
       return "The PBX has no call with that ID.";
     case 429:
       return `The PBX is at its limit for calls right now${why}. Wait for the current call to end, or try again in a bit.`;
+    case 503:
+      return "The PBX can't reach Asterisk (AMI) right now, so it can't place or control calls. Try again shortly.";
     default:
       return `The PBX answered ${status}${why}`;
   }
 }
 
-export async function pbx<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T | { error: string }> {
+// A 409 from POST /v1/calls: the target isn't one of the owner's own phones, so the PBX wants a
+// confirmation token back. The token only ever comes from here, never from the model.
+export type NeedsConfirmation = { needsConfirmation: true; dial: string; token: string; expires_at?: string };
+
+export async function pbx<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T | NeedsConfirmation | { error: string }> {
   const base = process.env.PBX_CALLS_URL!.replace(/\/+$/, "");
   let res: Response;
   try {
@@ -86,6 +98,14 @@ export async function pbx<T>(method: string, path: string, body?: unknown, signa
     return { error: `Couldn't reach the PBX: ${(error as Error).message}` };
   }
   const text = await res.text();
+  if (res.status === 409) {
+    try {
+      const parsed = JSON.parse(text) as { error?: string; dial?: string; confirmation_token?: string; expires_at?: string };
+      if (parsed.error === "needs_confirmation" && parsed.dial && parsed.confirmation_token) {
+        return { needsConfirmation: true, dial: parsed.dial, token: parsed.confirmation_token, expires_at: parsed.expires_at };
+      }
+    } catch {}
+  }
   if (!res.ok) {
     let detail = text.slice(0, 300);
     try {

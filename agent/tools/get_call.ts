@@ -16,11 +16,13 @@ const get_call = defineTool({
   label: { start: () => "Checking the call" },
   async execute({ call_id }, ctx) {
     if (!call_id.trim()) {
-      const recent = await pbx<{ calls: Call[] } | Call[]>("GET", "/v1/calls", undefined, ctx.abortSignal);
+      const recent = await pbx<{ calls: Call[] }>("GET", "/v1/calls", undefined, ctx.abortSignal);
       if ("error" in recent) return recent;
-      return { calls: (Array.isArray(recent) ? recent : recent.calls).map(summarize) };
+      if ("needsConfirmation" in recent) return { error: "Unexpected reply from the PBX." };
+      return { calls: recent.calls.map(summarize) };
     }
     const call = await pbx<Call>("GET", `/v1/calls/${encodeURIComponent(call_id.trim())}`, undefined, ctx.abortSignal);
+    if ("needsConfirmation" in call) return { error: "Unexpected reply from the PBX." };
     return "error" in call ? call : summarize(call);
   },
 });

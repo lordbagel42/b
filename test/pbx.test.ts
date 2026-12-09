@@ -24,11 +24,29 @@ async function resolve(dynamic: object, auth: Auth): Promise<any> {
 
 const requests: { method: string; url: string; auth?: string; body?: any }[] = [];
 let reply: { status: number; body: unknown } | null = null;
+// Like the PBX: calls to anything but the desk phone need a one-time token from a 409.
+const tokens = new Set<string>();
+let dialOverride: string | null = null;
+let rejectTokens = false;
+let issued = "";
 const server = createServer(async (req: IncomingMessage, res) => {
   let raw = "";
   for await (const chunk of req) raw += chunk;
   requests.push({ method: req.method!, url: req.url!, auth: req.headers.authorization, body: raw ? JSON.parse(raw) : undefined });
   const call = { call_id: "c1", target: { type: "sccp", device: "SEP0C2724317F2E" }, flow: "ring", created_at: "2026-12-09T00:00:00Z" };
+  const sent = raw ? JSON.parse(raw) : {};
+  if (!reply && req.method === "POST" && sent.target.type === "pstn") {
+    const token = sent.confirmation?.token;
+    if (!token || rejectTokens || !tokens.delete(token)) {
+      const fresh = `tok${tokens.size + requests.length}`;
+      tokens.add(fresh);
+      issued = fresh;
+      res.writeHead(409, { "content-type": "application/json" }).end(JSON.stringify({
+        error: "needs_confirmation", dial: dialOverride ?? sent.target.number, confirmation_token: fresh, expires_at: "2026-12-09T00:05:00Z",
+      }));
+      return;
+    }
+  }
   const { status, body } =
     reply ??
     (req.method === "POST" ? { status: 201, body: { ...call, state: "queued" } }
@@ -93,6 +111,37 @@ test("start, check, list, and hang up a call", async () => {
   assert.deepEqual(requests.slice(1).map((r) => `${r.method} ${r.url}`), ["GET /v1/calls/c1", "GET /v1/calls", "DELETE /v1/calls/c1"]);
 });
 
+test("non-owner numbers: the approved call answers the 409 with the server's token", async () => {
+  requests.length = 0;
+  const tool = await resolve(startCall, owner);
+  // The model can't pass a token: the schema drops it.
+  const input = tool.inputSchema.parse({ to: "208-555-0199", flow: "ring", timeout_s: 30, confirmation: { token: "forged" } });
+  assert.equal("confirmation" in input, false);
+  const started = await tool.execute(input, ctx(owner));
+  assert.equal(started.started, true);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0]!.body.confirmation, undefined);
+  assert.deepEqual(requests[1]!.body, { ...requests[0]!.body, confirmation: { token: issued, confirmed_by: "raygen" } });
+});
+
+test("non-owner numbers: stop when the PBX would dial another number or rejects the token", async () => {
+  const tool = await resolve(startCall, owner);
+  requests.length = 0;
+  dialOverride = "+19005550100";
+  const wrong = await tool.execute({ to: "2085550199", flow: "ring", timeout_s: 30 }, ctx(owner));
+  dialOverride = null;
+  assert.equal(wrong.started, false);
+  assert.match(wrong.error, /\+19005550100, which isn't the number your owner approved/);
+  assert.equal(requests.length, 1);
+  requests.length = 0;
+  rejectTokens = true;
+  const stale = await tool.execute({ to: "2085550199", flow: "ring", timeout_s: 30 }, ctx(owner));
+  rejectTokens = false;
+  assert.equal(stale.started, false);
+  assert.match(stale.error, /didn't accept the confirmation for \+12085550199/);
+  assert.equal(requests.length, 2);
+});
+
 test("voice calls are tagged with the voice channel", async () => {
   requests.length = 0;
   await (await resolve(startCall, voice)).execute({ to: "2085550123", flow: "b-voice", timeout_s: 45 }, ctx(voice));
@@ -108,5 +157,7 @@ test("403 and 429 become clear messages", async () => {
   const limited = await tool.execute({ to: "+15555550100", flow: "ring", timeout_s: 30 }, ctx(owner));
   assert.equal(limited.started, false);
   assert.match(limited.error, /at its limit for calls right now: concurrency limit/);
+  reply = { status: 503, body: { error: "AMI unavailable" } };
+  assert.match((await (await resolve(getCall, owner)).execute({ call_id: "c1" }, ctx(owner))).error, /can't reach Asterisk/);
   reply = null;
 });

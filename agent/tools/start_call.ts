@@ -21,6 +21,7 @@ const start_call = defineTool({
     ...ownerApproval(),
     prompt: ({ input }) => {
       const target = parseTarget(input.to);
+      // Name the exact number: this tap is the owner's confirmation for non-owner targets too.
       return `Call ${"error" in target ? input.to : describeTarget(target)} (${input.flow}, rings up to ${input.timeout_s}s)?`;
     },
   },
@@ -35,7 +36,27 @@ const start_call = defineTool({
       channel: String(caller?.attributes.via ?? caller?.authenticator ?? "unknown"),
       ...(caller?.principalId && { user: caller.principalId }),
     };
-    const call = await pbx<Call>("POST", "/v1/calls", { target, flow, timeout_s, requested_by }, ctx.abortSignal);
+    const body = { target, flow, timeout_s, requested_by };
+    let call = await pbx<Call>("POST", "/v1/calls", body, ctx.abortSignal);
+    // Calls to numbers that aren't the owner's need his confirmation. He already approved this exact
+    // target before execute ran (see approval above), so answer the 409 with the token it carries,
+    // once. The token never passes through the model. If the PBX would dial something other than
+    // what he approved, or the token was stale and it asks again, stop instead.
+    if ("needsConfirmation" in call) {
+      const approved = target.type === "pstn" ? target.number : null;
+      if (call.dial !== approved) {
+        return { started: false, error: `The PBX wants to dial ${call.dial}, which isn't the number your owner approved. Nothing was dialed.` };
+      }
+      call = await pbx<Call>(
+        "POST",
+        "/v1/calls",
+        { ...body, confirmation: { token: call.token, confirmed_by: "raygen" } },
+        ctx.abortSignal,
+      );
+      if ("needsConfirmation" in call) {
+        return { started: false, error: `The PBX didn't accept the confirmation for ${call.dial} (it may have expired). Nothing was dialed; ask your owner again.` };
+      }
+    }
     if ("error" in call) return { started: false, error: call.error };
     return { started: true, call_id: call.call_id, state: call.state, to: describeTarget(call.target), flow: call.flow };
   },

@@ -13,6 +13,7 @@ const hang_up_call = defineTool({
   label: { start: () => "Hanging up" },
   async execute({ call_id }, ctx) {
     const call = await pbx<Call>("DELETE", `/v1/calls/${encodeURIComponent(call_id.trim())}`, undefined, ctx.abortSignal);
+    if ("needsConfirmation" in call) return { error: "Unexpected reply from the PBX." };
     return "error" in call ? call : { ...call, target: describeTarget(call.target) };
   },
 });
