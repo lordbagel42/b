@@ -1,0 +1,54 @@
+import { defineDynamic, defineTool } from "eve/tools";
+import { z } from "zod";
+
+const MAX_BYTES = 25 * 1024 * 1024;
+
+const post_file = defineTool({
+  description: `Upload a file, such as a screenshot, image, log, or PDF, into the current chat thread as an attachment. Take it from a path on one of your Satellites (set satellite and path), or from an https URL. Images show inline. Add a short comment to go with it. Files up to 25 MB.`,
+  inputSchema: z.object({
+    satellite: z.string().optional().describe("Satellite name, when the file is on a Satellite."),
+    path: z.string().optional().describe("Absolute path of the file on that Satellite."),
+    url: z.string().url().optional().describe("An https URL to download the file from, instead of a Satellite path."),
+    filename: z.string().optional().describe("Name to show in Slack. Defaults to the source's name."),
+    comment: z.string().optional().describe("A short message posted with the file, in Slack markdown."),
+  }),
+  availableInSubagents: false,
+  label: { start: () => "Uploading a file" },
+  async execute({ satellite, path, url, filename, comment }, ctx) {
+    const { threadId } = (ctx.channel?.metadata ?? {}) as { threadId?: string | null };
+    if (!threadId) return { posted: false, error: "Files only post into chat threads." };
+
+    let bytes: Buffer;
+    let name: string;
+    if (satellite && path) {
+      const { callSatellite, getSatellite } = await import("../lib/satellites.js");
+      const sat = await getSatellite(satellite);
+      if (!sat || sat.status !== "paired") return { posted: false, error: `There's no paired Satellite named ${satellite}.` };
+      const res = await callSatellite(sat, "/v1/files/read", { body: { path }, signal: ctx.abortSignal });
+      if (res.status === 404) return { posted: false, error: `${path} doesn't exist on ${satellite}.` };
+      if (!res.ok) return { posted: false, error: `Satellite ${satellite} answered ${res.status}: ${(await res.text()).slice(0, 300)}` };
+      bytes = Buffer.from(await res.arrayBuffer());
+      name = path.split("/").pop() || "file";
+    } else if (url) {
+      if (!url.startsWith("https://")) return { posted: false, error: "Only https URLs. For a file on your network, use a Satellite path." };
+      const res = await fetch(url, { signal: ctx.abortSignal });
+      if (!res.ok) return { posted: false, error: `Downloading ${url} failed with ${res.status}.` };
+      bytes = Buffer.from(await res.arrayBuffer());
+      name = new URL(url).pathname.split("/").pop() || "file";
+    } else {
+      return { posted: false, error: "Give a satellite and path, or a url." };
+    }
+    if (bytes.length > MAX_BYTES) return { posted: false, error: `The file is ${Math.round(bytes.length / 1e6)} MB; the limit is 25 MB.` };
+
+    const { bot } = await import("../channels/slack.js");
+    await bot.initialize();
+    const message = await bot.thread(threadId).post({
+      markdown: comment ?? "",
+      files: [{ data: bytes, filename: filename ?? name }],
+    });
+    return { posted: true, messageId: message.id, filename: filename ?? name, bytes: bytes.length };
+  },
+});
+
+// Owner-only: it reads Satellites and fetches URLs from b's servers.
+export default defineDynamic((ctx) => (ctx.session.auth.current?.attributes.role === "owner" ? post_file : null));
