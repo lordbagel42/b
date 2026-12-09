@@ -1,6 +1,6 @@
 // Satellites: dedicated machines b fully controls, reached through a Cloudflare tunnel behind Access.
 import { createCipheriv, createDecipheriv, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import pg from "pg";
+import { db as open } from "./db.js";
 
 export const SATELLITE_PORT = 8790;
 const DOMAIN = "raygen.dev";
@@ -28,14 +28,10 @@ export interface Satellite {
   createdAt: Date;
 }
 
-let pool: pg.Pool | undefined;
-let ready: Promise<void> | undefined;
-
-async function db() {
-  pool ??= new pg.Pool({ connectionString: process.env.POSTGRES_URL, max: 3 });
-  ready ??= pool
-    .query(
-      `create table if not exists satellite (
+const db = () =>
+  open(
+    "satellites",
+    `create table if not exists satellite (
         id text primary key,
         name text not null,
         status text not null,
@@ -65,11 +61,7 @@ async function db() {
         output_tail text
       );
       create index if not exists satellite_activity_recent on satellite_activity (satellite_id, id desc);`,
-    )
-    .then(() => undefined);
-  await ready;
-  return pool;
-}
+  );
 
 function row(r: any): Satellite {
   return {
