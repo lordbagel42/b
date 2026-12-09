@@ -2,9 +2,9 @@ import { defineMemory, defineMemoryProvider } from "eve/memory";
 import { isScheduleAuth } from "eve/schedules";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
-import * as repo from "./lib/memory-repo";
-import { isOwner } from "./lib/owner";
-import * as transcripts from "./lib/transcripts";
+import * as repo from "../lib/memory-repo";
+import { isOwner } from "../lib/owner";
+import * as transcripts from "../lib/transcripts";
 
 type Message = { role: string; content: unknown; kind?: string; metadata?: Record<string, unknown> };
 

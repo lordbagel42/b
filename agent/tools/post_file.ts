@@ -8,12 +8,12 @@ const MAX_BYTES = 25 * 1024 * 1024;
 const post_file = defineTool({
   description:
     "Send a file, such as a screenshot, image, log, or PDF, into this chat or to anyone on Slack, WhatsApp, or iMessage. " +
-    "Take it from a path on one of your Satellites, a file you saved with save_file, or an https URL. Images show inline. " +
+    "Take it from a path on one of your Satellites, a file in your file storage (any file someone sent you is there), or an https URL. Images show inline. " +
     "Where an app can't take attachments (WhatsApp), the file goes as a download link you host for a week. Files up to 25 MB.",
   // All required: DeepSeek drops optional arguments. Pass "" for the ones that don't apply.
   inputSchema: z.object({
     source: z.enum(["satellite", "saved", "url"]).describe("Where the file is."),
-    location: z.string().min(1).describe("The absolute path on the Satellite, the name you saved it under (such as avatars/b.png), or the https URL."),
+    location: z.string().min(1).describe("The absolute path on the Satellite, the file storage path (such as inbox/2026-12-09/a84c7d993f-photo.png), or the https URL."),
     satellite: z.string().describe("Satellite name when source is satellite, else \"\"."),
     filename: z.string().describe("Name to show with the file, or \"\" for the source's name."),
     comment: z.string().describe("A short message to go with it, in markdown, or \"\"."),
@@ -35,12 +35,11 @@ const post_file = defineTool({
       bytes = Buffer.from(await res.arrayBuffer());
       name = location.split("/").pop() || "file";
     } else if (source === "saved") {
-      const { readBytes } = await import("../lib/memory-repo.js");
-      const savedPath = `files/${location.replace(/^\/*(files\/)?/, "")}`;
-      const found = await readBytes(savedPath, ctx.abortSignal);
-      if (!found) return { posted: false, error: `Nothing is saved at ${savedPath}.` };
-      bytes = found;
-      name = savedPath.split("/").pop() || "file";
+      const { get } = await import("@vercel/blob");
+      const found = await get(location, { access: "private", useCache: false, abortSignal: ctx.abortSignal });
+      if (!found || found.statusCode !== 200) return { posted: false, error: `${location} isn't in your file storage. List it with files__list.` };
+      bytes = Buffer.from(await new Response(found.stream).arrayBuffer());
+      name = location.split("/").pop() || "file";
     } else {
       if (!location.startsWith("https://")) return { posted: false, error: "Only https URLs. For a file on your network, use a Satellite path." };
       const res = await fetch(location, { signal: ctx.abortSignal });
