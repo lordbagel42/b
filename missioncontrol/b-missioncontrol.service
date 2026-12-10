@@ -1,0 +1,14 @@
+[Unit]
+Description=b Mission Control TUI dashboard (tmux session 'mc')
+After=network.target
+
+[Service]
+Type=forking
+ExecStartPre=/bin/sh -c '/usr/bin/tmux kill-session -t mc 2>/dev/null || true'
+ExecStart=/usr/bin/tmux new-session -d -s mc -x 180 -y 48 /usr/bin/python3 /opt/b-missioncontrol/mc.py
+ExecStop=/usr/bin/tmux kill-session -t mc
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

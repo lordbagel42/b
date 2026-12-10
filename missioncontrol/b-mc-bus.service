@@ -1,0 +1,12 @@
+[Unit]
+Description=b Mission Control event bus (POST /event -> /var/lib/mc-events/events.jsonl)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/b-missioncontrol/bus.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

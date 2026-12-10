@@ -1,0 +1,13 @@
+[Unit]
+Description=b dashboard kiosk (X + chromium on inspiron physical display)
+ConditionPathExists=/dev/fb0
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/root/kiosk.sh
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
