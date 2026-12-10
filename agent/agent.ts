@@ -4,9 +4,11 @@ import { defineDynamic } from "eve/models";
 import { fireworksCacheProviderOptions } from "./lib/fireworks-cache.js";
 
 // DeepSeek V4.1 Flash reads images too and reasons far less than GLM-5.3-Flash, so replies come back faster.
+// It is no longer the default: on 2026-12-10 the owner made ultrafast (Fireworks, below) the default for
+// every conversation, and a session only drops back to this model when the `ultrafast` tool says so.
 const model = "deepseek/deepseek-v4.1-flash";
 
-// The `ultrafast` tool's option: Fireworks Nexus "auto", set up in the AI Gateway as a private model
+// The default model. Fireworks Nexus "auto", set up in the AI Gateway as a private model
 // behind the virtual model "fireworks", which falls back to DeepSeek V4.1 Flash. Not in the catalog,
 // so eve needs its window; every model Nexus routes to has at least 1M tokens.
 const fireworks = { model: "vmc/fireworks", modelContextWindowTokens: 1_000_000 };
@@ -37,7 +39,10 @@ export default defineAgent({
     const turn = toolCalls(messages.slice(messages.map((message) => message.role).lastIndexOf("user") + 1));
     const needsThought = turn.some((call) => call.toolName === "think") || turn.length >= 3;
     const switched = toolCalls(messages).filter((call) => call.toolName === "ultrafast").at(-1);
-    const ultrafast = (switched?.input as { on?: boolean } | undefined)?.on === true;
+    // Ultrafast is the default: a conversation runs on Fireworks Nexus unless the most recent
+    // `ultrafast` call explicitly turned it off (`on: false`). No call at all also means on. The owner
+    // made it the default on 2026-12-10; any session can still switch away from it, and back.
+    const ultrafast = (switched?.input as { on?: boolean } | undefined)?.on !== false;
     const providerOptions = ultrafast ? fireworksCacheProviderOptions(ctx.session) : undefined;
     return {
       ...(ultrafast ? fireworks : { model }),

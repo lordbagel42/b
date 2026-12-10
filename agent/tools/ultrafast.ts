@@ -3,13 +3,14 @@ import { z } from "zod";
 
 import { isOwner } from "../lib/owner.js";
 
-// Calling this switches the conversation's model (see agent.ts); it does nothing else. Owner-only,
-// since Fireworks bills his Nexus account.
+// Calling this switches the conversation's model away from the default (see agent.ts); it does
+// nothing else. Owner-only, since both models bill his account, and Fireworks bills his Nexus one.
 const ultrafast = defineTool({
   description:
-    "Switch this conversation to ultrafast replies (on) or back to your normal model (off). Ultrafast runs on " +
-    "Fireworks and answers several times faster. Call it only when your owner asks for faster or ultrafast replies, " +
-    "or to go back to normal. It takes effect from your next step and lasts for this conversation.",
+    "Switch this conversation off the default ultrafast model (on: false) or back onto it (on: true). Ultrafast " +
+    "runs on Fireworks and answers several times faster, and it is what every conversation starts on; on: false " +
+    "falls back to the slower normal model. Call it only when your owner asks for the normal/slower model, or to " +
+    "return to ultrafast. It takes effect from your next step and lasts for this conversation.",
   inputSchema: z.object({ on: z.boolean() }),
   async execute({ on }) {
     return { ok: true, ultrafast: on };
