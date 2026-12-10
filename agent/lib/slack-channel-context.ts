@@ -340,7 +340,8 @@ export async function recentChannelContext(input: ChannelContextInput): Promise<
       console.error("slack channel context failed", error);
       snapshot = null;
     }
-    remember(snapshots, key, snapshot ?? { label: `` , threads: [], names: new Map(), at: Date.now() }, CACHE_MAX);
+    // Remember a failure too: a channel b can't read shouldn't cost Slack calls on every ping.
+    remember<Snapshot>(snapshots, key, snapshot ?? { label: "", threads: [], names: new Map(), at: Date.now() }, CACHE_MAX);
   }
   if (!snapshot || snapshot.threads.length === 0) return null;
   return formatChannelContext({

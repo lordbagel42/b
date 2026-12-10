@@ -8,6 +8,7 @@ import {
 } from "eve/channels/slack";
 
 import { ownerSlackId as ownerId, repliesAllowed, slackAuth } from "../lib/owner";
+import { recentChannelContext } from "../lib/slack-channel-context";
 
 // Sent when someone outside the allowlist pings b: no session, no model tokens.
 const GATED_REPLY = "hey! b only replies to his owner these days — nothing personal, he's just expensive to poke :wave:";
@@ -40,6 +41,27 @@ async function senderTag(ctx: SlackInboundMessageContext, userId: string): Promi
   }
 }
 
+// A ping in a channel carries only its own message, so b would answer without knowing what the
+// channel is talking about. Give it the tail of the channel's recent threads as background (see
+// lib/slack-channel-context.ts): best effort, inside a short budget, and never able to hold up or
+// fail the reply. DMs, group DMs, and edits skip it.
+async function channelContext(
+  ctx: SlackInboundMessageContext,
+  message: SlackMessage,
+  addressed: boolean,
+): Promise<string | null> {
+  const channelType = String(message.raw.channel_type ?? "");
+  if (!addressed || ctx.edit || !message.channelId) return null;
+  if (channelType === "im" || channelType === "mpim") return null;
+  return recentChannelContext({
+    request: (operation, body) => ctx.slack.request(operation, body),
+    channelId: message.channelId,
+    triggerTs: message.ts,
+    threadTs: message.threadTs,
+    selfId: process.env.B_SLACK_BOT_USER_ID,
+  });
+}
+
 // One policy for mentions, DMs, and replies in threads b already serves: commands first, then the
 // reply gate, then a turn as the sender with their name and role attached.
 async function accept(ctx: SlackInboundMessageContext, message: SlackMessage, addressed: boolean) {
@@ -60,7 +82,8 @@ async function accept(ctx: SlackInboundMessageContext, message: SlackMessage, ad
     if (addressed && !ctx.edit) await ctx.thread.post(GATED_REPLY);
     return null;
   }
-  return { auth: slackAuth(userId), guidance: await senderTag(ctx, userId) };
+  const [guidance, context] = await Promise.all([senderTag(ctx, userId), channelContext(ctx, message, addressed)]);
+  return { auth: slackAuth(userId), guidance, ...(context ? { context: [context] } : {}) };
 }
 
 // Replies stream into Slack. In a thread that uses Slack's native streaming API
