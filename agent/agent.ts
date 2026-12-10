@@ -2,14 +2,18 @@ import { defineAgent } from "eve";
 import { defineDynamic } from "eve/models";
 
 import { fireworksCacheProviderOptions } from "./lib/fireworks-cache.js";
+import { createUltrafastFallbackModel } from "./lib/model-fallback.js";
+import { clearDemotion, demoteSession, getDemotionExpiry, rootSessionId, selectUltrafast, ultrafastSwitch } from "./lib/model-selection.js";
 
 // DeepSeek V4.1 Flash reads images too and reasons far less than GLM-5.3-Flash, so replies come back faster.
+// It is the non-ultrafast model: what background workers always run, what an explicit
+// `ultrafast` opt-out selects, and what the ultrafast watchdog falls back to.
 const model = "deepseek/deepseek-v4.1-flash";
 
-// The `ultrafast` tool's option: Fireworks Nexus "auto", set up in the AI Gateway as a private model
-// behind the virtual model "fireworks", which falls back to DeepSeek V4.1 Flash. Not in the catalog,
+// Ultrafast is Fireworks Nexus "auto", set up in the AI Gateway as a private model behind
+// the virtual model "fireworks", which falls back to DeepSeek V4.1 Flash. Not in the catalog,
 // so eve needs its window; every model Nexus routes to has at least 1M tokens.
-const fireworks = { model: "vmc/fireworks", modelContextWindowTokens: 1_000_000 };
+const fireworksContextWindowTokens = 1_000_000;
 
 // A chat is one long-lived session per person, so it grows until something stops it. eve's default
 // compaction threshold is 0.9 of the context window, which on a 1M-token model means ~900K before
@@ -23,6 +27,21 @@ const compaction = { threshold: 0.5 };
 // Even its default effort spends a few hundred reasoning tokens on a one-line chat reply, so b
 // answers without reasoning until the turn shows it needs some: b called `think`, or the turn
 // has grown into multi-step tool work. Background workers always reason: nobody waits on them.
+//
+// Model choice, per step (see selectUltrafast in lib/model-selection.ts for the full order):
+// - Background workers (the early return below) always use DeepSeek (`model`) exactly as before.
+// - Otherwise ultrafast (Fireworks Nexus, behind the TTFT watchdog in lib/model-fallback.ts) is
+//   the default for every conversation.
+// - The most recent `ultrafast` tool call in the conversation overrides the default:
+//   { on: false } keeps this conversation on DeepSeek for the rest of it, and a later
+//   { on: true } switches back to ultrafast. An `ultrafast(on: true)` in the same turn clears
+//   any fallback demotion immediately; one from an earlier turn does not (it would otherwise
+//   re-clear the demotion on every later step, since the last switch stays on:true forever).
+// - After the watchdog has actually fallen back to DeepSeek in this conversation, the next
+//   steps/turns start directly on DeepSeek for 5 minutes instead of paying the watchdog
+//   budget again, then ultrafast is tried again. That demotion is best-effort in-process
+//   state (see lib/model-selection.ts): serverless instances are not shared, so it may not
+//   stick across instances.
 export default defineAgent({
   compaction,
   model: defineDynamic(async (ctx) => {
@@ -40,13 +59,29 @@ export default defineAgent({
       );
     const turn = toolCalls(messages.slice(messages.map((message) => message.role).lastIndexOf("user") + 1));
     const needsThought = turn.some((call) => call.toolName === "think") || turn.length >= 3;
-    const switched = toolCalls(messages).filter((call) => call.toolName === "ultrafast").at(-1);
-    const ultrafast = (switched?.input as { on?: boolean } | undefined)?.on === true;
-    const providerOptions = ultrafast ? fireworksCacheProviderOptions(ctx.session) : undefined;
+    const { lastUltrafastOn, clearsDemotion } = ultrafastSwitch(messages);
+    const rootId = rootSessionId(ctx.session);
+    if (clearsDemotion) clearDemotion(rootId);
+    const ultrafast = selectUltrafast({
+      lastUltrafastOn,
+      demotedUntil: getDemotionExpiry(rootId),
+    });
+    const reasoning = needsThought ? "provider-default" : "none";
+    if (!ultrafast) return { model, reasoning };
+    const providerOptions = fireworksCacheProviderOptions(ctx.session);
+    const wrapped = createUltrafastFallbackModel({
+      onFallback: ({ reason, stage, primary, fallback, budgetMs, elapsedMs }) => {
+        demoteSession(rootId);
+        console.log(
+          `model_fallback ${JSON.stringify({ reason, stage, primary, fallback, session: rootId, budgetMs, elapsedMs })}`,
+        );
+      },
+    });
     return {
-      ...(ultrafast ? fireworks : { model }),
+      model: wrapped,
+      modelContextWindowTokens: fireworksContextWindowTokens,
       ...(providerOptions ? { modelOptions: { providerOptions } } : {}),
-      reasoning: needsThought ? "provider-default" : "none",
+      reasoning,
     };
   }),
 });
