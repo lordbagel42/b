@@ -13,7 +13,8 @@
     "eval": "eve eval",
     "start": "eve start",
     "typecheck": "tsc",
-    "test": "tsx --test test/*.test.ts"
+    "test": "tsx --test test/*.test.ts",
+    "voice": "tsx agent/scripts/set-phone-voice.ts"
   },
   "dependencies": {
     "@chat-adapter/slack": "^4.45.0",
