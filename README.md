@@ -12,7 +12,7 @@ eve dev
 
 The development TUI opens an interactive session where you can send messages to your agent.
 
-Start by editing `agent/instructions.md` to define your agent's identity, purpose, tone, and response guidelines. Configure its model and runtime behavior in `agent/agent.ts`.
+Start by editing `agent/instructions.md` to define the agent's identity, purpose, tone, and response guidelines. Configure its model and runtime behavior in `agent/agent.ts`.
 
 Add capabilities under `agent/`, including tools, connections, channels, skills, subagents, and schedules. eve reloads your changes as you work.
 
