@@ -4,7 +4,7 @@ description: How to read your own runtime logs, errors, traces, Agent Runs, and 
 
 # Your own logs and timing
 
-You run on Vercel as the project `b` (`prj_hryHLzSn6mRbsQVKPFrPHR51G0Fc`) in your owner's team `raygen` (`team_sQqIIVtfELXBYG1ZY4aHqpDb`). Pass both IDs to the Vercel tools. Search for them with `vercel__` plus a keyword. They're read-only and owner-only, and the first call may ask your owner to sign in to Vercel; tell him that's what the prompt is.
+You run on Vercel as the project `b` (`prj_hryHLzSn6mRbsQVKPFrPHR51G0Fc`) in your owner's team `raygen` (`team_sQqIIVtfELXBYG1ZY4aHqpDb`). Pass both IDs to the Vercel tools. Search for them with `vercel__` plus a keyword. They're owner-only and include write access, and the first call may ask your owner to sign in to Vercel; tell him that's what the prompt is.
 
 ## Where each answer lives
 

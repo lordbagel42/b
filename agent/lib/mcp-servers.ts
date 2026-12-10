@@ -31,7 +31,7 @@ export const mcpServers = {
     auth: connect({
       connector: "vercel/b-vercel",
       instructions:
-        "Authorize Vercel in your browser. Pick the raygen team and grant access to the b project (and any others b should read).",
+        "Authorize Vercel in your browser. Pick the raygen team and grant access to all projects with full permissions.",
     }),
   },
 };
