@@ -173,6 +173,22 @@ async function relevantNotes(
   });
 }
 
+// Person cards are identity, not recall: the owner's card and the card of everyone mentioned as
+// <@U…> load whole on the owner's turns, whether or not the message matches them. Guests never get
+// them (cards hold phone numbers and the owner's notes); their pronouns come in the sender tag.
+async function peopleCards(said: string, files: { path: string; sha: string }[], signal: AbortSignal) {
+  const { ownerSlackId } = await import("../lib/owner");
+  const ids = [...new Set([ownerSlackId, ...[...said.matchAll(/<@([UW][A-Z0-9]+)/g)].map((m) => m[1])].filter(Boolean))].slice(0, 6);
+  const cardFiles = files.filter((file) => ids.some((id) => file.path === `people/${id}.md`));
+  if (!cardFiles.length) return null;
+  const cards = (await repo.readListed(cardFiles, signal)).map((file) => {
+    const card = file.content.match(/^## Card\n([\s\S]*?)(?=^## |(?![\s\S]))/m)?.[1] ?? file.content;
+    const title = file.content.match(/^# (.*)$/m)?.[1] ?? file.path;
+    return `<file path="${file.path}" section="Card">\n# ${title}\n${card.trim().split("\n").slice(0, 40).join("\n").replaceAll("</file>", "<\\/file>")}\n</file>`;
+  });
+  return `Cards for the people in this message, from your memory, loaded every turn whatever the message says:\n\n${cards.join("\n\n")}`;
+}
+
 // `said` is empty for guests: notes in folders hold the owner's private details, so they never
 // ride along with a guest's message.
 async function recall(parent: AbortSignal, said: string, sessionId: string) {
@@ -194,13 +210,14 @@ async function recall(parent: AbortSignal, said: string, sessionId: string) {
     const root = files.filter((file) => !file.path.includes("/") && /\.md$/i.test(file.path));
     // README.md first: it's b's own map of how the repo is organized.
     root.sort((a, b) => (a.path === "README.md" ? -1 : b.path === "README.md" ? 1 : a.path.localeCompare(b.path)));
-    const [loaded, relevant] = await Promise.all([
+    const [loaded, relevant, people] = await Promise.all([
       timedPhase(phases, "rootRead", () => repo.readListed(root, signal)),
       said
         ? relevantNotes(said, files, sessionId, signal, { queryEmbedding, phraseLookup, phases }).catch(
             (error) => `Matching notes couldn't load: ${(error as Error).message}`,
           )
         : "No matching notes for this message.",
+      said ? timedPhase(phases, "peopleRead", () => peopleCards(said, files, signal)).catch(() => null) : null,
     ]);
 
     let budget = ROOT_BUDGET;
@@ -223,6 +240,8 @@ async function recall(parent: AbortSignal, said: string, sessionId: string) {
       { id: "memory-repo", content: repoMessage },
       // Keyed, so each turn's matches replace the last turn's, and a guest's turn clears the owner's.
       { id: "memory-relevant", content: relevant },
+      // Keyed too, so a guest's turn clears the owner's cards.
+      { id: "memory-people", content: people ?? "No person cards for this message." },
     ];
   } finally {
     // One line per turn so a later observability run can attribute the phases. Phases overlap
