@@ -70,7 +70,13 @@ async function accept(ctx: SlackInboundMessageContext, message: SlackMessage, ad
 // sees. Text that never reaches that point, and narration eve shows in the thread status, fall
 // through to eve's default rendering.
 type Stream = { partId: string; text: string; ts: string | null; sent: number; lastAt: number; native: boolean };
-type StreamState = SlackChannelState & { bStream?: Stream | null; bStreamOff?: boolean; replyThreadTs?: string | null };
+type StreamState = SlackChannelState & {
+  bStream?: Stream | null;
+  bStreamOff?: boolean;
+  replyThreadTs?: string | null;
+  statusShownAt?: number;
+  threadStatus?: { atMs: number; text: string } | null;
+};
 
 const APPEND_INTERVAL_MS = 1000;
 
@@ -91,12 +97,27 @@ export const nativeStreaming = defineSlackRenderer({
     const tasks = card.calls.filter((call) => call.taskId !== undefined);
     return tasks.length > 0 && tasks.every((call) => call.name === "on_satellite") ? null : next(card);
   },
+  // In a channel thread Slack shows every thread status write as another line, so identical
+  // "Thinking..." writes stack. turn.started shows it moments later, so skip the one on receipt.
+  received() {},
   events: {
-    // eve re-sends the thread status ("Thinking...") at every model call to keep it from expiring, and
-    // in a channel thread Slack shows each re-send as another line. Refresh it at most every 90 seconds.
+    // eve re-sends the status at every model call to keep it from expiring, and it forces the re-send
+    // whenever its in-memory "turn just started" mark is gone, which happens because each workflow step
+    // rebuilds the channel state. threadStatus may not be saved yet either, since eve writes the status
+    // in the background. So record the turn's start in state ourselves and refresh at most every 90s.
+    async "turn.started"(event, ctx, next) {
+      (ctx.channel.state as StreamState).statusShownAt = Date.now();
+      await next();
+    },
+    async "turn.paused"(event, ctx, next) {
+      // eve hides the status while paused; let the next model call bring it back.
+      (ctx.channel.state as StreamState).statusShownAt = 0;
+      await next();
+    },
     async "model.started"(event, ctx, next) {
-      const shown = (ctx.channel.state as { threadStatus?: { atMs: number } | null }).threadStatus;
-      if (shown && Date.now() - shown.atMs < 90_000) return;
+      const state = ctx.channel.state as StreamState;
+      const shownAt = Math.max(state.threadStatus?.atMs ?? 0, state.statusShownAt ?? 0);
+      if (Date.now() - shownAt < 90_000) return;
       await next();
     },
     async "content.delta"(event, ctx, next) {
