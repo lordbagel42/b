@@ -8,7 +8,7 @@
 // WAV header before it reaches a transcription model (they want a container, not bare samples), and
 // speech goes out requested as 8 kHz PCM so nothing has to be resampled on the way back.
 
-import { experimental_transcribe as transcribe, streamSpeech } from "ai";
+import { experimental_streamSpeech as streamSpeech, experimental_transcribe as transcribe } from "ai";
 
 /** $0 on the AI Gateway. Batch, not streaming, which is why a turn waits for end of speech. */
 export const STT_MODEL = "fish-audio/transcribe-2-pro";
