@@ -24,6 +24,10 @@ export type Call = {
 // Friendly names for phones on the PBX.
 const ALIASES: Record<string, Target> = {
   "desk phone": { type: "sccp", device: "SEP0C2724317F2E" },
+  desk: { type: "sccp", device: "SEP0C2724317F2E" },
+  // His cell: ringing it is always fine, so call_me treats it as one of his own phones.
+  mobile: { type: "pstn", number: "+12089143391" },
+  "my phone": { type: "pstn", number: "+12089143391" },
 };
 
 export function pbxConfigured(): boolean {
