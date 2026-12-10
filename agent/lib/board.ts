@@ -38,6 +38,15 @@ const db = () =>
     create index if not exists b_task_open on b_task (status, priority, updated_at desc);`,
   );
 
+// pg hands back Date objects for timestamptz, and eve rejects a non-JSON-serializable tool
+// result — so a raw Date here turns every board call into a ToolOutputSerializationError even
+// though the write succeeded. Everything crossing this boundary is an ISO string.
+const iso = (v: unknown): string | null => {
+  if (v == null) return null;
+  if (v instanceof Date) return v.toISOString();
+  return String(v);
+};
+
 const row = (r: any): Task => ({
   id: r.id,
   title: r.title,
@@ -45,9 +54,9 @@ const row = (r: any): Task => ({
   status: r.status,
   priority: Number(r.priority),
   source: r.source,
-  createdAt: r.created_at,
-  updatedAt: r.updated_at,
-  doneAt: r.done_at,
+  createdAt: iso(r.created_at) as string,
+  updatedAt: iso(r.updated_at) as string,
+  doneAt: iso(r.done_at),
 });
 
 /** Open work first, by priority then age; done last when asked for it. */
