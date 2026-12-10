@@ -81,21 +81,35 @@ export function startPhraseLookup(said: string, phases?: RecallPhases): PhraseLo
 /**
  * Cosine similarity of each chunk to the query, from cached embeddings; embeds chunks it hasn't seen.
  * A pre-started queryEmbedding (see startQueryEmbedding) replaces embedding the query here: its
- * vector is awaited first (it started at turn start, so it is usually already settled, and a
- * failure falls back to keywords without touching the database), and only the missing chunks
- * are embedded below. With nothing pre-started, one call covers the query and every new chunk.
+ * vector is awaited before the pool/existence promises started below (it started at turn start,
+ * so it is usually already settled, and a failure falls back to keywords ahead of any database
+ * error), and only the missing chunks are embedded below. With nothing pre-started, one call
+ * covers the query and every new chunk.
  */
 async function similarity(query: string, all: Chunk[], signal: AbortSignal, opts?: { queryEmbedding?: QueryEmbedding; phases?: RecallPhases }) {
   // Mark handled up front, so a rejection can never surface as unhandled before the await below.
   opts?.queryEmbedding?.catch(() => {});
-  let queryVector: number[] | undefined;
-  if (opts?.queryEmbedding) queryVector = await opts.queryEmbedding;
   const { db } = await import("./db.js");
   const { embedMany } = await import("ai");
-  const pool = await db("memory-chunks", SCHEMA);
+  // Start the pool/schema work now so it overlaps the query embedding awaited below; the catch
+  // guards against an unhandled rejection if the embedding fails before the pool is awaited.
+  const dbStartedAt = Date.now();
+  const poolPromise = db("memory-chunks", SCHEMA);
+  poolPromise.catch(() => {});
+  const dbSettled = () => {
+    if (opts?.phases) opts.phases.db = Date.now() - dbStartedAt;
+  };
+  poolPromise.then(dbSettled, dbSettled);
   const ids = await Promise.all(all.map(chunkId));
   const unique = [...new Map(ids.map((id, i) => [id, all[i]!])).entries()];
-  const { rows } = await pool.query(`select id from memory_chunk where id = any($1)`, [unique.map(([id]) => id)]);
+  const havePromise = poolPromise.then((pool) =>
+    pool.query(`select id from memory_chunk where id = any($1)`, [unique.map(([id]) => id)]),
+  );
+  havePromise.catch(() => {});
+  let queryVector: number[] | undefined;
+  if (opts?.queryEmbedding) queryVector = await opts.queryEmbedding;
+  const pool = await poolPromise;
+  const { rows } = await havePromise;
   const have = new Set(rows.map((r) => r.id as string));
   const missing = unique.filter(([id]) => !have.has(id));
   let missingEmbeddings: number[][];
