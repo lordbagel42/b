@@ -95,6 +95,9 @@ export async function pbx<T>(
       method,
       headers: {
         authorization: `Bearer ${process.env.PBX_CALLS_TOKEN}`,
+        // pbx-calls.raygen.dev sits behind Cloudflare Access, like the Satellites.
+        "cf-access-client-id": process.env.B_ACCESS_CLIENT_ID ?? "",
+        "cf-access-client-secret": process.env.B_ACCESS_CLIENT_SECRET ?? "",
         ...(body !== undefined && { "content-type": "application/json" }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
