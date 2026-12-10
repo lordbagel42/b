@@ -73,6 +73,9 @@ function appOf(caller: Caller | null) {
 function who(auth: { current: Caller | null }) {
   const caller = auth.current;
   if (!caller || isScheduleAuth(caller)) return undefined;
+  // b's own background jobs: its briefs to a worker and the worker's reports aren't the owner's words.
+  if (caller.attributes.via === "worker") return "worker (b's own background job, not the owner)";
+  if (caller.attributes.via === "worker-report") return "worker report (b's own background job, not the owner)";
   // Keep the owner's phone number and email out of transcripts and the people notes the dream builds from them.
   if (caller.authenticator === "whatsapp" || caller.authenticator === "imessage" || caller.authenticator === "sms") {
     return `${caller.authenticator}:owner (owner)`;

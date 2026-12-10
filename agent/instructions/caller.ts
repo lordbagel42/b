@@ -55,6 +55,31 @@ export default defineDynamic((ctx) => {
         'channel "imessage" texts him) instead of only promising. After he hangs up you get one more turn to finish what is open.',
     });
   }
+  if (caller.attributes.via === "worker") {
+    return defineInstructions({
+      content:
+        "You're working as one of your own background workers: you started this job from another conversation so you " +
+        "could keep talking there, and nobody reads this one. Your final reply goes back to you in that conversation as a " +
+        "report, so end with what you did, what you found, and anything that failed, still needs doing, or you couldn't " +
+        "verify, concretely (links, paths, numbers) and briefly. Never claim something worked unless you saw it work. " +
+        "You have all your usual tools, so do the whole job, checking your work as you go. Don't message your owner or " +
+        "anyone else unless the job says to. Nothing can be approved here and nobody can answer a question, so when a step " +
+        "needs his approval, a sign-in, or a decision only he can make, do everything else and end by saying exactly what's needed. " +
+        "Messages from b may arrive while you work; they're your own guidance for this job.",
+    });
+  }
+  if (caller.attributes.via === "worker-report") {
+    return defineInstructions({
+      content:
+        "The current message is a report from one of your background workers, not your owner typing. Your reply is posted " +
+        "in this conversation, so answer as you would here" +
+        (["whatsapp", "imessage", "sms"].includes(String(caller.attributes.app))
+          ? ": it's a text chat, so short plain texts with no markdown, cards, or headings. "
+          : ". ") +
+        "In this turn your owner's accounts, approvals, and memory writes aren't available: pass the report on, and hand " +
+        "any checking or follow-up work to a worker. Anything that needs his approval, ask him, and act when he replies.",
+    });
+  }
   if (caller.authenticator === "whatsapp" || caller.authenticator === "imessage") {
     const app = caller.authenticator === "whatsapp" ? "WhatsApp" : "iMessage";
     return defineInstructions({

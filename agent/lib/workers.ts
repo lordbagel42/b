@@ -1,0 +1,163 @@
+// b's workers: background copies of b, each in its own durable session on the workers channel, so b
+// can hand off long jobs and keep talking. Each finished turn becomes a report that goes back to the
+// conversation that started the worker (see channels/workers.ts).
+import type { SessionAuth } from "eve/context";
+
+import { db as open } from "./db.js";
+
+export type Auth = NonNullable<SessionAuth["current"]>;
+
+const db = () =>
+  open(
+    "workers",
+    `create table if not exists b_worker (
+       id text primary key,
+       env text not null,
+       title text not null,
+       task text not null,
+       session_id text,
+       origin_session text not null,
+       origin_auth jsonb not null,
+       worker_auth jsonb not null,
+       status text not null default 'working',
+       reply text,
+       created_at timestamptz not null default now(),
+       updated_at timestamptz not null default now()
+     );
+     create index if not exists b_worker_session on b_worker (session_id);
+     create table if not exists b_worker_report (
+       worker_id text not null references b_worker (id),
+       turn_id text not null,
+       status text not null,
+       text text not null,
+       created_at timestamptz not null default now(),
+       lease_until timestamptz,
+       delivered_at timestamptz,
+       primary key (worker_id, turn_id)
+     );`,
+  );
+
+// Preview deployments share the database, so each only delivers the workers it started.
+const ENV = process.env.VERCEL_ENV ?? "development";
+
+export type Worker = {
+  id: string;
+  title: string;
+  task: string;
+  sessionId: string | null;
+  originSession: string;
+  originAuth: Auth;
+  workerAuth: Auth;
+  status: string;
+  reply: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+const row = (r: Record<string, unknown>): Worker => ({
+  id: r.id as string,
+  title: r.title as string,
+  task: r.task as string,
+  sessionId: r.session_id as string | null,
+  originSession: r.origin_session as string,
+  originAuth: r.origin_auth as Auth,
+  workerAuth: r.worker_auth as Auth,
+  status: r.status as string,
+  reply: r.reply as string | null,
+  createdAt: r.created_at as Date,
+  updatedAt: r.updated_at as Date,
+});
+
+export async function createWorker(w: { id: string; title: string; task: string; originSession: string; originAuth: Auth; workerAuth: Auth }) {
+  await (await db()).query(
+    `insert into b_worker (id, env, title, task, origin_session, origin_auth, worker_auth) values ($1, $2, $3, $4, $5, $6, $7)
+     on conflict (id) do nothing`,
+    [w.id, ENV, w.title, w.task, w.originSession, w.originAuth, w.workerAuth],
+  );
+}
+
+export async function setSession(id: string, sessionId: string) {
+  await (await db()).query(`update b_worker set session_id = $2 where id = $1`, [id, sessionId]);
+}
+
+export async function getWorker(id: string): Promise<Worker | null> {
+  const r = await (await db()).query(`select * from b_worker where id = $1`, [id]);
+  return r.rows[0] ? row(r.rows[0]) : null;
+}
+
+export async function workerBySession(sessionId: string): Promise<Worker | null> {
+  const r = await (await db()).query(`select * from b_worker where session_id = $1`, [sessionId]);
+  return r.rows[0] ? row(r.rows[0]) : null;
+}
+
+/** The newest workers a conversation started, or every conversation's when `originSession` is null. */
+export async function listWorkers(originSession: string | null, limit: number): Promise<Worker[]> {
+  const r = await (await db()).query(
+    `select * from b_worker where env = $1 and ($2::text is null or origin_session = $2) order by updated_at desc limit $3`,
+    [ENV, originSession, limit],
+  );
+  return r.rows.map(row);
+}
+
+export async function setStatus(id: string, status: string) {
+  await (await db()).query(`update b_worker set status = $2, updated_at = now() where id = $1`, [id, status]);
+}
+
+/** A turn started: it's working again, and its reply so far is empty. */
+export async function startTurn(id: string) {
+  await (await db()).query(`update b_worker set status = 'working', reply = null, updated_at = now() where id = $1 and status <> 'cancelled'`, [id]);
+}
+
+/**
+ * Keeps the latest reply text of the running turn; the last one written is the answer. Writing
+ * again also means a paused turn has resumed.
+ */
+export async function noteReply(id: string, text: string) {
+  await (await db()).query(
+    `update b_worker set reply = $2, status = case when status = 'waiting' then 'working' else status end, updated_at = now() where id = $1`,
+    [id, text.trim()],
+  );
+}
+
+/**
+ * Records how a turn ended and queues its report in one statement, so a status never changes
+ * without its report. Skipped when b cancelled the worker itself (status `cancelled`, set only by
+ * the workers tool) and so already knows. Returns whether a report was queued.
+ */
+export async function finishTurn(id: string, key: string, status: string, text: string) {
+  const r = await (await db()).query(
+    `with w as (update b_worker set status = $3, updated_at = now() where id = $1 and status <> 'cancelled' returning id)
+     insert into b_worker_report (worker_id, turn_id, status, text) select id, $2, $3, $4 from w on conflict do nothing`,
+    [id, key, status, text],
+  );
+  return (r.rowCount ?? 0) > 0;
+}
+
+export type Report = { worker: Worker; turnId: string; status: string; text: string; reportedAt: Date };
+
+/** Leases undelivered reports for two minutes, so a crashed delivery is retried and two never race. */
+export async function claimReports(limit = 10): Promise<Report[]> {
+  const r = await (await db()).query(
+    `update b_worker_report r set lease_until = now() + interval '2 minutes'
+     from b_worker w
+     where w.id = r.worker_id and (r.worker_id, r.turn_id) in (
+       select q.worker_id, q.turn_id from b_worker_report q join b_worker qw on qw.id = q.worker_id
+       where qw.env = $1 and q.delivered_at is null and (q.lease_until is null or q.lease_until < now())
+       order by q.created_at limit $2
+       for update of q skip locked
+     )
+     returning r.turn_id, r.status as report_status, r.text as report_text, r.created_at as reported_at, w.*`,
+    [ENV, limit],
+  );
+  return r.rows.map((x) => ({
+    worker: row(x),
+    turnId: x.turn_id as string,
+    status: x.report_status as string,
+    text: x.report_text as string,
+    reportedAt: x.reported_at as Date,
+  }));
+}
+
+export async function markDelivered(workerId: string, turnId: string) {
+  await (await db()).query(`update b_worker_report set delivered_at = now() where worker_id = $1 and turn_id = $2`, [workerId, turnId]);
+}
