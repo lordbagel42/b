@@ -10,21 +10,28 @@ const credentials = defineTool({
     "or as an environment variable in satellite_exec. " +
     "request makes a one-time page where your owner types the value and confirms which hosts it may go to; send him its link in a private chat " +
     "with him, never a shared thread, and you get a message once he saves it. Requesting an existing name replaces it. " +
-    "Never ask anyone to paste a secret into chat. list shows names, hosts, and when each was last used; delete removes one.",
+    "Never ask anyone to paste a secret into chat. " +
+    "import stores a secret you already hold (one you generated or were given by an API) from a file in your sandbox, then deletes the file; " +
+    "write the value to a file without printing it, and never put it in chat. import won't replace an existing credential: delete it first. " +
+    "list shows names, hosts, and when each was last used; delete removes one.",
   inputSchema: z.object({
-    action: z.enum(["list", "request", "delete"]),
+    action: z.enum(["list", "request", "import", "delete"]),
     name: z.string().describe('Upper-case name, also its environment variable name, such as "GITHUB_TOKEN". Pass "" when listing.'),
     description: z.string().max(300).describe('What it is and what it\'s for, shown to your owner on the page. Pass "" unless requesting.'),
     hosts: z
       .array(z.string())
       .max(10)
-      .describe('Hostnames it may be sent to, such as ["api.github.com"] or ["*.example.com"] or a LAN IP. Pass [] unless requesting.'),
+      .describe('Hostnames it may be sent to, such as ["api.github.com"] or ["*.example.com"] or a LAN IP. Pass [] unless requesting or importing.'),
+    path: z.string().describe('import only: the sandbox file holding the value, such as "/tmp/key.txt". Pass "" otherwise.'),
   }),
   availableInSubagents: false,
   // Deleting asks the owner; request and list don't, since he still has to type the value himself.
   approval: ownerApproval((ctx) => ctx.toolInput?.action !== "delete"),
-  label: { start: ({ action, name }) => (action === "list" ? "Checking credentials" : `${action === "request" ? "Requesting" : "Deleting"} ${name}`) },
-  async execute({ action, name, description, hosts }, ctx) {
+  label: {
+    start: ({ action, name }) =>
+      action === "list" ? "Checking credentials" : `${{ request: "Requesting", import: "Storing", delete: "Deleting" }[action]} ${name}`,
+  },
+  async execute({ action, name, description, hosts, path }, ctx) {
     const store = await import("../lib/credentials.js");
     if (action === "list") return { credentials: await store.listCredentials() };
     // An event or a coding agent could be steered into swapping a credential's hosts or value.
@@ -38,6 +45,19 @@ const credentials = defineTool({
     }
     if (!description.trim()) return { error: "Say what the credential is for; your owner sees it on the page." };
     const existing = (await store.listCredentials()).find((c) => c.name === name);
+
+    if (action === "import") {
+      // Replacing one could swap a credential the owner saved for one b chose; deleting asks him first.
+      if (existing) return { error: `${name} already exists. Delete it first (your owner approves that), then import.` };
+      if (!path.trim().startsWith("/")) return { error: "Pass the absolute sandbox path of the file holding the value." };
+      const sandbox = await ctx.getSandbox();
+      const value = (await sandbox.readTextFile({ path: path.trim(), signal: ctx.abortSignal }))?.trim();
+      if (!value) return { error: `${path} doesn't exist or is empty.` };
+      await store.saveCredential({ name, description: description.trim(), hosts: normalized as string[], value });
+      // The stored copy is now the only one; the plaintext file goes.
+      await Promise.resolve(sandbox.run({ command: `rm -f -- '${path.trim().replaceAll("'", "'\\''")}'` })).catch(() => undefined);
+      return { stored: name, hosts: normalized, length: value.length, fileDeleted: path.trim() };
+    }
     const { createPage } = await import("../lib/pages.js");
     const id = await createPage({
       sessionId: ctx.session.id,

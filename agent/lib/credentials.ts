@@ -13,8 +13,9 @@ export interface Credential {
   description: string;
   /** Hosts the owner agreed to send it to, such as api.github.com or *.example.com. */
   hosts: string[];
-  updatedAt: Date;
-  lastUsedAt: Date | null;
+  /** ISO strings, so tool output stays JSON. */
+  updatedAt: string;
+  lastUsedAt: string | null;
 }
 
 const db = () =>
@@ -56,8 +57,8 @@ const row = (r: any): Credential => ({
   name: r.name,
   description: r.description,
   hosts: r.hosts,
-  updatedAt: r.updated_at,
-  lastUsedAt: r.last_used_at,
+  updatedAt: new Date(r.updated_at).toISOString(),
+  lastUsedAt: r.last_used_at ? new Date(r.last_used_at).toISOString() : null,
 });
 
 export async function saveCredential(c: { name: string; description: string; hosts: string[]; value: string }) {
