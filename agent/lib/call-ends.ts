@@ -23,3 +23,30 @@ export async function markHandled(sessionId: string) {
   const r = await (await db()).query(`insert into b_call_end (session_id) values ($1) on conflict do nothing`, [sessionId]);
   return (r.rowCount ?? 0) > 0;
 }
+
+export const UNSENT_PROMISE_MARKER = "[Your last reply promised a message";
+
+// Turns that ended promising a message ("texting you on WhatsApp now") without sending one.
+const promises = () =>
+  open(
+    "unsent-promises",
+    `create table if not exists b_unsent_promise (operation_id text primary key, session_id text not null, auth jsonb, said text not null,
+       created_at timestamptz not null default now(), woken_at timestamptz);`,
+  );
+
+export async function flagUnsentPromise(p: { operationId: string; sessionId: string; auth: unknown; said: string }) {
+  await (await promises()).query(
+    `insert into b_unsent_promise (operation_id, session_id, auth, said) values ($1, $2, $3, $4) on conflict do nothing`,
+    [p.operationId, p.sessionId, JSON.stringify(p.auth ?? null), p.said.slice(0, 500)],
+  );
+}
+
+/** Claims every unsent promise from the last hour; each is returned once. */
+export async function claimUnsentPromises() {
+  const r = await (await promises()).query(
+    `update b_unsent_promise set woken_at = now()
+     where operation_id in (select operation_id from b_unsent_promise where woken_at is null and created_at > now() - interval '1 hour' limit 5)
+     returning session_id, auth, said`,
+  );
+  return r.rows as { session_id: string; auth: unknown; said: string }[];
+}

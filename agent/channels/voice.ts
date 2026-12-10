@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { defineChannel, POST } from "eve/channels";
 
+import { UNSENT_PROMISE_MARKER } from "../lib/call-ends";
 import { bearerMatches, delegateAuth } from "../lib/owner";
 
 // An OpenAI-compatible Chat Completions endpoint for the ElevenLabs phone agent's Custom LLM, so a
@@ -49,6 +50,13 @@ const CALL_ENDED = [
   "If nothing was left open, do nothing and reply with just: nothing open.",
 ].join("\n");
 
+// Starts with the marker memory.ts checks, so this turn is never flagged again.
+const UNSENT_PROMISE = [
+  `${UNSENT_PROMISE_MARKER} (like "texting you now"), but you never called send_message or post_file, so nothing was sent.]`,
+  "Send it now with send_message on the channel you promised. Nobody sees your reply to this turn, only what you send.",
+  "If it was already handled or you didn't actually promise one, reply with just: nothing open.",
+].join("\n");
+
 export default defineChannel({
   routes: [
     // Called every couple of minutes by the call-ends schedule.
@@ -63,6 +71,14 @@ export default defineChannel({
           .send(CALL_ENDED, { auth: delegateAuth("voice") })
           .then(() => woken.push(sessionId))
           .catch((error) => console.error("call-end wake-up failed", sessionId, error));
+      }
+      // Same sweep for text turns that promised a message and sent none (memory.ts flags them).
+      const { claimUnsentPromises } = await import("../lib/call-ends.js");
+      for (const p of await claimUnsentPromises()) {
+        await attachSession(p.session_id)
+          .send(`${UNSENT_PROMISE}\nWhat you said: "${p.said}"`, { auth: p.auth as never })
+          .then(() => woken.push(p.session_id))
+          .catch((error) => console.error("unsent-promise wake-up failed", p.session_id, error));
       }
       return Response.json({ woken });
     }),

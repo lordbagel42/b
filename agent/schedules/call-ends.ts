@@ -1,6 +1,7 @@
 import { defineSchedule } from "eve/schedules";
 
-// Every 2 minutes, wakes phone calls that have ended so b keeps what it promised on them.
+// Every 2 minutes, wakes phone calls that have ended and text turns that promised a message they never
+// sent, so b keeps what it promised.
 // Plain code; a model only runs for a call that actually ended.
 export default defineSchedule({
   cron: "*/2 * * * *",

@@ -35,6 +35,35 @@ function turnLines(messages: readonly Message[], turn: { id: string; input: read
 
 type Caller = Parameters<typeof isScheduleAuth>[0];
 
+// "Texting you on WhatsApp now", "moving this to iMessage", "I'll send it": a message b says it's sending.
+const PROMISES_A_MESSAGE =
+  /\b(texting|messaging|dm'?ing|pinging|sending (you|it|that|this|over)|i'?ll (text|message|dm|ping|send)|moving (this|us|it|the conversation)( over)? to|switching (this |us )?(over )?to)\b/i;
+const SENDS_A_MESSAGE = /\b(send_message|post_file|send_email)\b/;
+
+// b sometimes says it's sending a message and ends the turn without sending it. Flag those turns so
+// the call-ends sweep wakes the conversation to send it (channels/voice.ts).
+async function flagUnsentPromise(ctx: {
+  messages: readonly unknown[];
+  turn: { id: string; input: readonly unknown[] };
+  operationId: string;
+  session: { id: string; auth: { current: Caller | null } };
+}) {
+  const caller = ctx.session.auth.current;
+  // Calls have their own sweep once they go quiet.
+  if (!caller || isScheduleAuth(caller) || appOf(caller) === "voice") return;
+  const messages = ctx.messages as Message[];
+  let start = messages.findIndex((m) => m.metadata?.["eve.turn"] === ctx.turn.id);
+  if (start < 0) start = Math.max(0, messages.lastIndexOf(ctx.turn.input[0] as Message));
+  const turn = messages.slice(start);
+  const { UNSENT_PROMISE_MARKER, flagUnsentPromise: flag } = await import("../lib/call-ends");
+  if (turn.some((m) => m.role === "user" && textOf(m).startsWith(UNSENT_PROMISE_MARKER))) return;
+  const said = textOf([...turn].reverse().find((m) => m.role === "assistant") ?? { role: "assistant", content: "" });
+  if (!PROMISES_A_MESSAGE.test(said)) return;
+  // Tool calls and their inputs, wherever eve puts them, without the reply's own words.
+  if (SENDS_A_MESSAGE.test(JSON.stringify(turn.filter((m) => m.role !== "user")))) return;
+  await flag({ operationId: ctx.operationId, sessionId: ctx.session.id, auth: caller, said });
+}
+
 // The app a conversation is on: slack, imessage, whatsapp, voice, or how a delegate reached b (events, mcp).
 function appOf(caller: Caller | null) {
   if (!caller || isScheduleAuth(caller)) return undefined;
@@ -114,6 +143,7 @@ const provider = defineMemoryProvider({
         },
         ctx.abortSignal,
       );
+      await flagUnsentPromise(ctx).catch((error) => console.error("unsent-promise check failed", error));
     },
   },
   async tools(ctx) {
