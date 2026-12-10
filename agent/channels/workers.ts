@@ -1,4 +1,5 @@
 import { defineChannel, POST, SessionStrandedError } from "eve/channels";
+import { task } from "eve/events";
 import { SessionNotActiveError } from "eve/sessions";
 
 import type { Auth } from "../lib/workers";
@@ -80,6 +81,22 @@ export default defineChannel<undefined, void, Target>({
       const key = `${data.turnId}:${data.awaiting.map((a) => a.interactionId).join(",")}`;
       if (worker && (await finishTurn(worker.id, key, "waiting", worker.reply ?? ""))) {
         ctx.waitUntil(fetch(deliverUrl(), { method: "POST" }));
+      }
+    },
+    // A cancelled code task ends the wait, not fx, which runs detached in the sandbox: kill its
+    // run, or mark it stopped so a launch that hasn't happened yet never starts.
+    async "task.ended"({ data }, ctx) {
+      const ended = task(ctx.view, data.taskId);
+      if (data.outcome !== "cancelled" || ended?.name !== "code") return;
+      try {
+        const sandbox = await ctx.getSandbox();
+        // The run's folder, as tools/code.ts names it.
+        const dir = `${sandbox.resolvePath("code")}/.runs/${ended.callId.replace(/[^\w-]/g, "")}`;
+        await sandbox.run({
+          command: `mkdir -p '${dir}'; touch '${dir}/stop'; [ -f '${dir}/pid' ] && [ ! -f '${dir}/exit' ] && kill -TERM -- -"$(cat '${dir}/pid')"; true`,
+        });
+      } catch (error) {
+        console.error("couldn't stop fx", ctx.session.id, error);
       }
     },
     async "turn.settled"({ data }, ctx) {
