@@ -9,7 +9,7 @@ import { gateway } from "ai";
 //
 // 7000 ms is deliberately above the normal case, not a tight timeout. Production
 // measurement (2026-12-10, last 24 h): Nexus mean time-to-first-token was 1644 ms
-// over 700 calls, yet a 4000 ms budget tripped 11 times in 12 hours (06:00-18:00Z,
+// over 700 calls, yet a 4000 ms budget tripped 12 times in 12 hours (06:00-18:00Z,
 // every trip at 4001-4004 ms) — roughly once an hour on ordinary tail latency, not
 // on pathological spikes. 7 s sits well above that ordinary tail while staying far
 // below the pathological case this watchdog exists for (one production call was

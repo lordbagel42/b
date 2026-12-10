@@ -92,7 +92,7 @@ export function rootSessionId(
 // re-paid — on every step of a turn, without pinning a whole multi-step turn to
 // DeepSeek off one slow call: measured 2026-12-10, DeepSeek's mean request duration
 // was 4479 ms against Nexus's 2747 ms (~1.6x longer), so the old 5-minute demotion
-// turned a single ordinary tail-latency TTFT trip (11 in 12 h at a 4 s budget) into
+// turned a single ordinary tail-latency TTFT trip (12 in 12 h at a 4 s budget) into
 // minutes of slower steps. An `ultrafast(on: true)` in the same turn clears the
 // demotion immediately (clearDemotion, called in agent.ts when ultrafastSwitch
 // says so); one from an earlier turn does not.
