@@ -81,7 +81,7 @@ function who(auth: { current: Caller | null }) {
   // file an email's demands as something he said.
   if (caller.attributes.via === "events") return "events (webhook data, not a person)";
   if (caller.attributes.via === "mcp") return "mcp:owner's coding agent";
-  if (caller.attributes.via === "voice") return "voice:owner (phone call)";
+  if (caller.attributes.via === "voice") return `voice:owner (${caller.attributes.device === "speaker" ? "speaker in his room" : "phone call"})`;
   return `${caller.authenticator}:${caller.principalId} (${String(caller.attributes.role ?? "guest")})`;
 }
 

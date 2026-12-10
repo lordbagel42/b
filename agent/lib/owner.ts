@@ -35,9 +35,10 @@ export function slackAuth(userId: string | undefined) {
 // them, and transcripts don't file its words as his.
 export type Delegate = "events" | "mcp" | "voice";
 
-export function delegateAuth(via: Delegate) {
+// A voice delegate is a phone call unless `device` says it's the speaker in his room (the Inspiron).
+export function delegateAuth(via: Delegate, device?: "speaker") {
   const { attributes, ...auth } = slackAuth(ownerSlackId);
-  return { ...auth, attributes: { ...attributes, via } };
+  return { ...auth, attributes: { ...attributes, via, ...(device && { device }) } };
 }
 
 // Constant-time check of a shared secret from env against `Authorization: Bearer …`.

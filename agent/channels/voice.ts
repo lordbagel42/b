@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { defineChannel, POST } from "eve/channels";
+import { defineChannel, POST, type RouteHandlerArgs } from "eve/channels";
 
 import { UNSENT_PROMISE_MARKER } from "../lib/call-ends";
 import { bearerMatches, delegateAuth } from "../lib/owner";
@@ -23,7 +23,14 @@ type ChatRequest = {
   elevenlabs_extra_body?: { conversation_id?: string; [key: string]: unknown };
 };
 
-const FILLER = "One sec, checking... ";
+// ElevenLabs retries a Custom LLM that streams no text for a few seconds, and empty deltas don't
+// count, so while b works a lone space goes out this often. It's spoken as silence. Each retry
+// re-sent the question to b as a new turn, until ElevenLabs gave up and dropped the call.
+const KEEPALIVE_MS = 2000;
+
+// Said once per answer, before b's first tool call when it hasn't said anything yet, so a slow
+// answer doesn't start with dead air. Saying it before every tool call repeated it a dozen times.
+const FILLER = { call: "One sec, checking... ", speaker: "One sec. " };
 
 function text(message: ChatMessage | undefined) {
   const content = message?.content;
@@ -41,11 +48,13 @@ function conversationKey(body: ChatRequest, messages: ChatMessage[]) {
   return `derived-${createHash("sha256").update(`${body.user_id ?? ""}\n${opening}`).digest("hex").slice(0, 32)}`;
 }
 
+type Device = keyof typeof FILLER;
+
 // The wake-up a call gets once it has gone quiet: nobody hears this turn, so promises made on the
 // call are kept through other apps. ElevenLabs never tells b a call ended, so silence stands in.
 const CALL_ENDED = [
-  "[The phone call above has ended: nothing has been said on it for a few minutes. Nobody hears what you write in this turn.]",
-  "If you told your owner on the call that you'd text him, send details, or do something afterwards, do it now:",
+  "[The voice conversation above (a phone call, or the speaker in his room) has ended: nothing has been said on it for a few minutes. Nobody hears what you write in this turn.]",
+  "If you told your owner during it that you'd text him, send details, or do something afterwards, do it now:",
   'text him with send_message (channel "imessage", to ""), and start any work you promised.',
   "If nothing was left open, do nothing and reply with just: nothing open.",
 ].join("\n");
@@ -56,6 +65,84 @@ const UNSENT_PROMISE = [
   "Send it now with send_message on the channel you promised. Nobody sees your reply to this turn, only what you send.",
   "If it was already handled or you didn't actually promise one, reply with just: nothing open.",
 ].join("\n");
+
+const completions =
+  (device: Device) =>
+  async (request: Request, { from }: RouteHandlerArgs) => {
+    if (!bearerMatches(request, process.env.B_VOICE_TOKEN)) return new Response("unauthorized", { status: 401 });
+    const body = (await request.json()) as ChatRequest;
+    const messages = body.messages ?? [];
+    const latest = text(messages.filter((m) => m.role === "user").at(-1)).trim();
+    if (!latest) return new Response("no user message", { status: 400 });
+
+    const delivery = await from(conversationKey(body, messages)).send(latest, { auth: delegateAuth("voice", device === "speaker" ? "speaker" : undefined) });
+
+    const id = `chatcmpl-${delivery.deliveryId}`;
+    const created = Math.floor(Date.now() / 1000);
+    const model = body.model ?? "b";
+    const encoder = new TextEncoder();
+    const chunk = (delta: { role?: string; content?: string }, finish: string | null = null) =>
+      encoder.encode(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const textParts = new Set<string>();
+        // Whether anything was said yet; the filler only fills silence before the first tool call.
+        let spoke = false;
+        let lastContent = Date.now();
+        const say = (content: string) => {
+          controller.enqueue(chunk({ content }));
+          lastContent = Date.now();
+        };
+        controller.enqueue(chunk({ role: "assistant" }));
+        const keepalive = setInterval(() => {
+          try {
+            if (Date.now() - lastContent >= KEEPALIVE_MS) say(" ");
+          } catch {
+            clearInterval(keepalive); // ElevenLabs hung up
+          }
+        }, 500);
+        try {
+          for await (const event of delivery.stream({ signal: request.signal })) {
+            if (event.type === "content.delta") {
+              if (event.data.kind === "text") textParts.add(event.data.partId);
+              if (!textParts.has(event.data.partId) || !event.data.delta) continue;
+              say(event.data.delta);
+              // Models often write a bare newline before a tool call; that isn't speech.
+              if (event.data.delta.trim()) spoke = true;
+            } else if (event.type === "content.completed" && event.data.kind === "text") {
+              // Text that arrived whole, with no deltas, such as a turn's error notice.
+              if (textParts.has(event.data.partId) || typeof event.data.value !== "string") continue;
+              say(event.data.value);
+              if (event.data.value.trim()) spoke = true;
+            } else if (event.type === "call.requested") {
+              if (!spoke && !event.data.capability.hidden) say(FILLER[device]);
+              spoke = true;
+            } else if (event.type === "turn.paused") {
+              say(" That needs your answer on Slack or iMessage, so I'll wait for you there.");
+              break;
+            } else if (event.type === "turn.settled") {
+              if (event.data.outcome === "failed") say(" Sorry, I hit an error with that.");
+              break;
+            }
+          }
+        } catch (error) {
+          if (!request.signal.aborted) console.error("voice stream failed", error);
+        }
+        clearInterval(keepalive);
+        try {
+          controller.enqueue(chunk({}, "stop"));
+          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          controller.close();
+        } catch {
+          // ElevenLabs hung up or the caller interrupted.
+        }
+      },
+    });
+    return new Response(stream, {
+      headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" },
+    });
+  };
 
 export default defineChannel({
   routes: [
@@ -83,70 +170,8 @@ export default defineChannel({
       return Response.json({ woken });
     }),
 
-    POST("/eve/v1/voice/chat/completions", async (request, { from }) => {
-      if (!bearerMatches(request, process.env.B_VOICE_TOKEN)) return new Response("unauthorized", { status: 401 });
-      const body = (await request.json()) as ChatRequest;
-      const messages = body.messages ?? [];
-      const latest = text(messages.filter((m) => m.role === "user").at(-1)).trim();
-      if (!latest) return new Response("no user message", { status: 400 });
-
-      const delivery = await from(conversationKey(body, messages)).send(latest, { auth: delegateAuth("voice") });
-
-      const id = `chatcmpl-${delivery.deliveryId}`;
-      const created = Math.floor(Date.now() / 1000);
-      const model = body.model ?? "b";
-      const encoder = new TextEncoder();
-      const chunk = (delta: { role?: string; content?: string }, finish: string | null = null) =>
-        encoder.encode(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
-
-      const stream = new ReadableStream<Uint8Array>({
-        async start(controller) {
-          const textParts = new Set<string>();
-          // Whether anything was said since the last tool call, so a slow tool never runs in silence.
-          let spoke = false;
-          controller.enqueue(chunk({ role: "assistant" }));
-          try {
-            for await (const event of delivery.stream({ signal: request.signal })) {
-              if (event.type === "content.delta") {
-                if (event.data.kind === "text") textParts.add(event.data.partId);
-                if (!textParts.has(event.data.partId) || !event.data.delta) continue;
-                controller.enqueue(chunk({ content: event.data.delta }));
-                // Models often write a bare newline before a tool call; that isn't speech.
-                if (event.data.delta.trim()) spoke = true;
-              } else if (event.type === "content.completed" && event.data.kind === "text") {
-                // Text that arrived whole, with no deltas, such as a turn's error notice.
-                if (textParts.has(event.data.partId) || typeof event.data.value !== "string") continue;
-                controller.enqueue(chunk({ content: event.data.value }));
-                if (event.data.value.trim()) spoke = true;
-              } else if (event.type === "call.requested") {
-                if (!spoke && !event.data.capability.hidden) controller.enqueue(chunk({ content: FILLER }));
-                spoke = true;
-              } else if (event.type === "call.settled") {
-                // The next model step gets its own filler if it calls another tool.
-                spoke = false;
-              } else if (event.type === "turn.paused") {
-                controller.enqueue(chunk({ content: " That needs your answer on Slack or iMessage, so I'll wait for you there." }));
-                break;
-              } else if (event.type === "turn.settled") {
-                if (event.data.outcome === "failed") controller.enqueue(chunk({ content: " Sorry, I hit an error with that." }));
-                break;
-              }
-            }
-          } catch (error) {
-            if (!request.signal.aborted) console.error("voice stream failed", error);
-          }
-          try {
-            controller.enqueue(chunk({}, "stop"));
-            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
-            controller.close();
-          } catch {
-            // ElevenLabs hung up or the caller interrupted.
-          }
-        },
-      });
-      return new Response(stream, {
-        headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" },
-      });
-    }),
+    POST("/eve/v1/voice/chat/completions", completions("call")),
+    // The "Hey B" speaker on the Inspiron (speaker/ in this repo), through its own ElevenLabs agent.
+    POST("/eve/v1/speaker/chat/completions", completions("speaker")),
   ],
 });

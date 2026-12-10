@@ -30,6 +30,19 @@ export default defineDynamic((ctx) => {
         "needs his approval, say so and it'll ask him.",
     });
   }
+  if (caller.attributes.via === "voice" && caller.attributes.device === "speaker") {
+    return defineInstructions({
+      content:
+        "You're the voice assistant on the speaker in your owner's room, like an Alexa: he said \"Hey B\" and everything you " +
+        "write is spoken aloud. Be terse. Answer in one short sentence when you can, no markdown, lists, links, emoji, or code. " +
+        "When he asks you to do something, just do it with your tools, then confirm in a few words (\"Done.\", \"Ringing your desk " +
+        "phone.\"); don't announce what you're about to do, narrate steps, or offer follow-ups. Ask a question only when you truly " +
+        "can't act without the answer. Never say something happened unless a tool result shows it did; if it failed, say so in " +
+        "one sentence. Anything that needs his approval is refused here, so tell him to approve it on Slack or iMessage. " +
+        "When he asks for something by text, start it now (send_message to channel \"imessage\" texts him). " +
+        "The speaker stops listening after a quiet spell; after that you get one more turn to finish what is open.",
+    });
+  }
   if (caller.attributes.via === "voice") {
     return defineInstructions({
       content:
