@@ -3,6 +3,7 @@
 // and `serve` exposes exec, files, and fetch to b through a Cloudflare tunnel.
 import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { hostname, networkInterfaces } from "node:os";
 import { dirname } from "node:path";
@@ -208,6 +209,10 @@ async function killJob(id: string) {
 const PORTS = [22, 53, 80, 443, 445, 1883, 3000, 5000, 5432, 6443, 8000, 8006, 8080, 8123, 8443, 9000, 9090, 9100, 32400];
 const HTTP_PORTS = new Set([80, 443, 3000, 5000, 8000, 8006, 8080, 8123, 8443, 9000, 9090]);
 
+// A Satellite on a network it must not sweep (a VPS, where scanning the provider's neighbors breaks their
+// AUP) can turn the survey off: create this empty file. B_SATELLITE_ALLOW_SCAN=1 overrides it explicitly.
+const SCAN_MARKER = "/var/lib/b-satellite/no-scan";
+
 async function run(cmd: string[]) {
   const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore" });
   const out = await new Response(p.stdout).text();
@@ -268,6 +273,11 @@ async function httpBanner(host: string, port: number) {
 }
 
 async function scan() {
+  if (process.env.B_SATELLITE_ALLOW_SCAN !== "1" && existsSync(SCAN_MARKER)) {
+    // Scanning is off here (see SCAN_MARKER). Answer in the usual shape with nothing found, so b's
+    // collector clears what it indexed before instead of treating this as a failure.
+    return { at: new Date().toISOString(), scanning: "disabled", hosts: [], listening: [] };
+  }
   // Wake up the local /24 so the neighbor table is complete. Wider subnets are left alone.
   const own = subnets()[0]?.split("/")[0];
   if (own) {

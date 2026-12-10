@@ -1,6 +1,8 @@
 #!/bin/sh
 # Turns this machine into one of b's Satellites. b gets full control of it, so use a dedicated box.
 # Rerun it on a paired Satellite to update it.
+# On a machine whose network b must not scan (a VPS, where sweeping the provider's neighbors breaks their
+# AUP), also run `touch /var/lib/b-satellite/no-scan`. B_SATELLITE_ALLOW_SCAN=1 overrides that opt-out.
 # usage: curl -fsSL https://b.raygen.dev/eve/v1/satellite/install.sh | sh -s -- --name homelab --labels homelab,kubectl
 set -eu
 
