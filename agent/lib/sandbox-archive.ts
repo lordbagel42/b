@@ -11,9 +11,7 @@ const MAX_AGE_MS = 2 * 60 * 60 * 1000;
 export async function archiveOldSnapshots(limit = 4, maxAgeMs = MAX_AGE_MS) {
   const { Sandbox, Snapshot } = await import("@vercel/sandbox");
   const { put } = await import("@vercel/blob");
-  const credentials = process.env.VERCEL_OIDC_TOKEN
-    ? {}
-    : { token: process.env.VERCEL_TOKEN!, teamId: process.env.VERCEL_TEAM_ID!, projectId: process.env.VERCEL_PROJECT_ID! };
+  const credentials = await sandboxCredentials();
 
   const all = await (await Snapshot.list({ ...credentials })).toArray();
   const due = all
@@ -46,4 +44,16 @@ export async function archiveOldSnapshots(limit = 4, maxAgeMs = MAX_AGE_MS) {
     done.push(result);
   }
   return { checked: all.length, archived: done };
+}
+
+// On Vercel the OIDC token arrives per request (the x-vercel-oidc-token header, read by
+// getVercelOidcToken), not as the VERCEL_OIDC_TOKEN env var, so it's read here while the cron
+// request is still in context. Its claims name the team and project the Sandbox API needs.
+async function sandboxCredentials() {
+  const { VERCEL_TOKEN, VERCEL_TEAM_ID, VERCEL_PROJECT_ID } = process.env;
+  if (VERCEL_TOKEN && VERCEL_TEAM_ID && VERCEL_PROJECT_ID) return { token: VERCEL_TOKEN, teamId: VERCEL_TEAM_ID, projectId: VERCEL_PROJECT_ID };
+  const { getVercelOidcToken } = await import("@vercel/oidc");
+  const token = await getVercelOidcToken();
+  const claims = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString());
+  return { token, teamId: claims.owner_id as string, projectId: claims.project_id as string };
 }
