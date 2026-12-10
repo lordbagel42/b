@@ -126,9 +126,10 @@ merge, not through an API call.
 ## 6. Report
 
 Stay silent when nothing shipped and nothing needs a decision. Otherwise send one short Slack DM to
-your owner: `send_message` with `channel: "slack"`, `to: "D0CQMLNKJN9"` (his DM; his user id is
-`U08R4KDL6UF`). One or two lines: what shipped and the measured delta, or the decision you need. No
-walls of text, no recap of your measurements, no "no changes this run" note.
+your owner: `send_message` with `channel: "slack"` and `to: "U08R4KDL6UF"` — that is his user id, and
+`send_message` opens the DM from it. (His DM channel is `D0CQMLNKJN9` if you ever need it, but the
+tool wants the user id.) One or two lines: what shipped and the measured delta, or the decision you
+need. No walls of text, no recap of your measurements, no "no changes this run" note.
 
 If the Vercel tools fail on every call — an authorization refusal rather than an empty result — then
 say so once in the ledger's `measuring:` line with the date and go no further that run. Do not DM the
