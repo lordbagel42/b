@@ -6,7 +6,8 @@
 //
 // AudioSocket carries signed 16-bit little-endian mono PCM at 8 kHz and nothing else. So PCM in gets a
 // WAV header before it reaches a transcription model (they want a container, not bare samples), and
-// speech goes out requested as 8 kHz PCM so nothing has to be resampled on the way back.
+// speech goes out as PCM, with the sample rate the provider actually used reported back so a mismatch
+// can be caught instead of played down the line as noise.
 
 import { experimental_streamSpeech as streamSpeech, experimental_transcribe as transcribe } from "ai";
 
@@ -68,13 +69,19 @@ export async function transcribePcm(pcm: Uint8Array, signal?: AbortSignal): Prom
   return (result.text ?? "").trim();
 }
 
+/** What the provider actually produced, so a format mismatch is refused rather than played. */
+function describe(format: unknown): string {
+  const f = (format ?? {}) as { type?: string; rate?: number };
+  return `${f.type ?? "unknown"}@${f.rate ?? "?"}`;
+}
+
 /**
- * Speech for one line of text, as PCM frames, with the format the provider actually returned.
+ * Speech for one line of text, as audio chunks with the format the provider actually returned.
  *
- * The 8 kHz rate is requested rather than resampled afterwards: if the provider honours it the bytes go
- * straight out to the phone. A provider that ignores it returns another format, which would be audible
- * garbage on the line rather than an error — so the format comes back with the audio and the caller can
- * refuse it.
+ * The 8 kHz PCM rate is requested rather than resampled afterwards: if the provider honours it, the
+ * bytes go straight out to the phone. A provider that ignores it returns another format, which would
+ * be audible garbage on the line rather than an error, so the format comes back with the audio and the
+ * caller can refuse it.
  */
 export async function* speak(
   text: string,
@@ -88,9 +95,11 @@ export async function* speak(
     outputFormat: { type: "audio/pcm", rate: SAMPLE_RATE },
     abortSignal: signal,
   });
-  const format = `${result.format?.type ?? "unknown"}@${result.format?.rate ?? "?"}`;
-  for await (const chunk of result.audioStream) {
-    const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk as ArrayBufferLike);
-    if (bytes.length) yield { audio: bytes, format };
+  for await (const part of result.fullStream) {
+    if (part.type === "error") {
+      throw part.error instanceof Error ? part.error : new Error(String(part.error));
+    }
+    if (part.type !== "audio" || !part.audio?.length) continue;
+    yield { audio: part.audio, format: describe(part.audioFormat) };
   }
 }
