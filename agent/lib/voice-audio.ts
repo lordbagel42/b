@@ -16,6 +16,9 @@ export const STT_MODEL = "fish-audio/transcribe-2-pro";
 /** $0 on the AI Gateway. */
 export const TTS_MODEL = "fish-audio/s3-pro-free";
 
+/** A male, General American voice from Fish's library. Without one, Fish picks a new voice every call. */
+export const TTS_VOICE = "802e3bc2b27e49c2995d23ef70e6ac89";
+
 /** What AudioSocket expects: slin, 8 kHz, mono, 16-bit. */
 export const SAMPLE_RATE = 8000;
 
@@ -68,7 +71,7 @@ export async function transcribePcm(pcm: Uint8Array, sampleRate = SAMPLE_RATE, s
   // Fish labels its transcripts, as in "<|speaker:0|> [composed] Ringing your desk phone."
   return (result.text ?? "")
     .replace(/<\|[^|]*\|>/g, "")
-    .replace(/\[[a-z _-]+\]/gi, "")
+    .replace(/\[[^\]]*\]/g, "")
     .trim();
 }
 
@@ -104,7 +107,7 @@ function pcmFromWav(wav: Uint8Array): { pcm: Uint8Array; rate: number } {
 export async function speak(text: string, sampleRate = SAMPLE_RATE, signal?: AbortSignal): Promise<Uint8Array> {
   const trimmed = text.trim();
   if (!trimmed) return new Uint8Array();
-  const { audio } = await generateSpeech({ model: TTS_MODEL, text: trimmed, outputFormat: "wav", abortSignal: signal });
+  const { audio } = await generateSpeech({ model: TTS_MODEL, text: trimmed, voice: TTS_VOICE, outputFormat: "wav", abortSignal: signal });
   const { pcm, rate } = pcmFromWav(audio.uint8Array);
   const samples = new Float32Array(pcm.length >> 1);
   const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
