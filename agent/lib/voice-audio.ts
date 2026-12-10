@@ -4,12 +4,11 @@
 // it. Now the bridge is a dumb socket that pumps AudioSocket frames and everything else happens here —
 // which is why the free Fish Audio models matter, and why the formats have to be right.
 //
-// AudioSocket carries signed 16-bit little-endian mono PCM at 8 kHz and nothing else. So PCM in gets a
-// WAV header before it reaches a transcription model (they want a container, not bare samples), and
-// speech goes out as PCM, with the sample rate the provider actually used reported back so a mismatch
-// can be caught instead of played down the line as noise.
+// Everything is signed 16-bit little-endian mono PCM: 8 kHz for AudioSocket on the phone line, 16 kHz
+// for the Hey B speaker. PCM in gets a WAV header before it reaches a transcription model (they want a
+// container, not bare samples), and speech is resampled to the caller's rate on the way out.
 
-import { experimental_streamSpeech as streamSpeech, experimental_transcribe as transcribe } from "ai";
+import { experimental_generateSpeech as generateSpeech, experimental_resampleAudio as resampleAudio, transcribe } from "ai";
 
 /** $0 on the AI Gateway. Batch, not streaming, which is why a turn waits for end of speech. */
 export const STT_MODEL = "fish-audio/transcribe-2-pro";
@@ -63,43 +62,58 @@ export function level(pcm: Uint8Array): number {
   return Math.sqrt(sum / samples);
 }
 
-/** One utterance of 8 kHz PCM as text. Empty when the model hears nothing. */
-export async function transcribePcm(pcm: Uint8Array, signal?: AbortSignal): Promise<string> {
-  const result = await transcribe({ model: STT_MODEL, audio: wavFromPcm(pcm), abortSignal: signal });
-  return (result.text ?? "").trim();
+/** One utterance of PCM as text. Empty when the model hears nothing. */
+export async function transcribePcm(pcm: Uint8Array, sampleRate = SAMPLE_RATE, signal?: AbortSignal): Promise<string> {
+  const result = await transcribe({ model: STT_MODEL, audio: wavFromPcm(pcm, sampleRate), abortSignal: signal });
+  // Fish labels its transcripts, as in "<|speaker:0|> [composed] Ringing your desk phone."
+  return (result.text ?? "")
+    .replace(/<\|[^|]*\|>/g, "")
+    .replace(/\[[a-z _-]+\]/gi, "")
+    .trim();
 }
 
-/** What the provider actually produced, so a format mismatch is refused rather than played. */
-function describe(format: unknown): string {
-  const f = (format ?? {}) as { type?: string; rate?: number };
-  return `${f.type ?? "unknown"}@${f.rate ?? "?"}`;
+/** Bare 16-bit samples and their rate from a PCM WAV file, wherever its data chunk sits. */
+function pcmFromWav(wav: Uint8Array): { pcm: Uint8Array; rate: number } {
+  const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+  const tag = (offset: number) => String.fromCharCode(...wav.subarray(offset, offset + 4));
+  if (tag(0) !== "RIFF" || tag(8) !== "WAVE") throw new Error("speech isn't a WAV file");
+  let rate = 0;
+  for (let offset = 12; offset + 8 <= wav.length; ) {
+    const size = view.getUint32(offset + 4, true);
+    if (tag(offset) === "fmt ") {
+      if (view.getUint16(offset + 8, true) !== 1 || view.getUint16(offset + 10, true) !== 1 || view.getUint16(offset + 22, true) !== 16) {
+        throw new Error("speech isn't 16-bit mono PCM");
+      }
+      rate = view.getUint32(offset + 12, true);
+    } else if (tag(offset) === "data") {
+      // Streamed WAVs leave the size unset (0xffffffff), so the data runs to the end of the file.
+      return { pcm: wav.subarray(offset + 8, Math.min(wav.length, offset + 8 + size)), rate };
+    }
+    offset += 8 + size + (size % 2);
+  }
+  throw new Error("speech WAV has no data");
 }
 
 /**
- * Speech for one line of text, as audio chunks with the format the provider actually returned.
+ * One line of text as 16-bit mono PCM at `sampleRate`.
  *
- * The 8 kHz PCM rate is requested rather than resampled afterwards: if the provider honours it, the
- * bytes go straight out to the phone. A provider that ignores it returns another format, which would
- * be audible garbage on the line rather than an error, so the format comes back with the audio and the
- * caller can refuse it.
+ * Fish's streaming speech fails on the AI Gateway ("Connection error on AI Gateway speech stream"), and
+ * it ignores a requested PCM rate, so this asks for a whole WAV (44.1 kHz, about a second per
+ * sentence) and resamples it. Callers speak sentence by sentence to keep the wait short.
  */
-export async function* speak(
-  text: string,
-  signal?: AbortSignal,
-): AsyncGenerator<{ audio: Uint8Array; format: string }, void, void> {
+export async function speak(text: string, sampleRate = SAMPLE_RATE, signal?: AbortSignal): Promise<Uint8Array> {
   const trimmed = text.trim();
-  if (!trimmed) return;
-  const result = streamSpeech({
-    model: TTS_MODEL,
-    text: trimmed,
-    outputFormat: { type: "audio/pcm", rate: SAMPLE_RATE },
-    abortSignal: signal,
-  });
-  for await (const part of result.fullStream) {
-    if (part.type === "error") {
-      throw part.error instanceof Error ? part.error : new Error(String(part.error));
-    }
-    if (part.type !== "audio" || !part.audio?.length) continue;
-    yield { audio: part.audio, format: describe(part.audioFormat) };
+  if (!trimmed) return new Uint8Array();
+  const { audio } = await generateSpeech({ model: TTS_MODEL, text: trimmed, outputFormat: "wav", abortSignal: signal });
+  const { pcm, rate } = pcmFromWav(audio.uint8Array);
+  const samples = new Float32Array(pcm.length >> 1);
+  const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  for (let i = 0; i < samples.length; i += 1) samples[i] = view.getInt16(i * 2, true) / 32768;
+  const resampled = rate === sampleRate ? samples : resampleAudio(samples, rate, sampleRate);
+  const out = new Uint8Array(resampled.length * 2);
+  const outView = new DataView(out.buffer);
+  for (let i = 0; i < resampled.length; i += 1) {
+    outView.setInt16(i * 2, Math.round(Math.max(-1, Math.min(1, resampled[i])) * 32767), true);
   }
+  return out;
 }

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { WS, defineChannel, type WebSocketMessage, type WebSocketPeer } from "eve/channels";
 
-import { FRAME_BYTES, level, speak, transcribePcm } from "../lib/voice-audio.js";
+import { SAMPLE_RATE, level, speak, transcribePcm } from "../lib/voice-audio.js";
 import { bearerMatches, delegateAuth } from "../lib/owner";
 
 // The phone line, after ElevenLabs.
@@ -14,6 +14,12 @@ import { bearerMatches, delegateAuth } from "../lib/owner";
 //
 // Turn detection is deliberately crude: an energy threshold plus a run of silent frames. That is the
 // part ElevenLabs did best, so expect to tune these constants against a real call.
+//
+// The Hey B speaker on the Inspiron (speaker/ in this repo) uses this socket too, with
+// `?rate=16000&device=speaker`. It finds the end of each utterance itself with an offline recognizer,
+// which copes with a noisy room far better than an energy threshold, and says so with
+// `{"type":"end"}`. In return it gets JSON events, so it knows when b is working and when a turn is over:
+// `{"type":"heard"|"said","text"}` and `{"type":"turn","state":"start"|"end"}`.
 
 /** Louder than this counts as speech. 8 kHz phone audio sits well above it. */
 const SPEECH_LEVEL = 0.012;
@@ -27,11 +33,11 @@ const MIN_UTTERANCE_MS = 350;
 /** Give up on one utterance rather than holding audio forever. */
 const MAX_UTTERANCE_MS = 20_000;
 
-const FRAME_MS = 20;
-const BYTES_PER_MS = 16; // 8 kHz, 16-bit mono
-
 /** Said before the first tool call, so a slow turn doesn't open with dead air. */
-const FILLER = "One moment.";
+const FILLER = { phone: "One moment.", speaker: "One sec." };
+
+/** Up to and including the end of the first full sentence, so speech starts before the reply is done. */
+const SENTENCE = /^[\s\S]*?[.!?](?=\s)/;
 
 const NOTHING_HEARD = new Set(["", "silence", "music", "no speech", "you", "thank you"]);
 
@@ -42,6 +48,9 @@ function isSpeech(transcript: string) {
 }
 
 type Call = {
+  device: "phone" | "speaker";
+  /** Samples per second of the audio both ways: 8000 for the phone line, 16000 for the speaker. */
+  rate: number;
   /** One socket is one b conversation, so the whole call shares context. */
   key: string;
   buffer: Uint8Array[];
@@ -65,7 +74,13 @@ export default defineChannel({
         return { open: (peer: WebSocketPeer) => peer.close(1008, "unauthorized") };
       }
 
+      const params = new URL(request.url).searchParams;
+      const device = params.get("device") === "speaker" ? "speaker" : "phone";
+      const rate = params.get("rate") === "16000" ? 16000 : SAMPLE_RATE;
+      const bytesPerMs = (rate * 2) / 1000;
       const call: Call = {
+        device,
+        rate,
         key: `voice-ws-${randomUUID()}`,
         buffer: [],
         bytes: 0,
@@ -75,16 +90,16 @@ export default defineChannel({
         closed: false,
       };
 
+      // Only the speaker understands these; the phone bridge just pumps audio.
+      const tell = (peer: WebSocketPeer, event: Record<string, string>) => {
+        if (call.device === "speaker" && !call.closed) peer.send(JSON.stringify(event));
+      };
+
       const say = async (peer: WebSocketPeer, text: string) => {
+        if (!text.trim() || call.closed) return;
         try {
-          for await (const { audio, format } of speak(text)) {
-            if (call.closed) return;
-            if (!format.startsWith("audio/pcm")) {
-              console.error("voice TTS returned the wrong format", format);
-              return;
-            }
-            peer.send(audio);
-          }
+          const audio = await speak(text, call.rate);
+          if (!call.closed) peer.send(audio);
         } catch (error) {
           console.error("voice TTS failed", error);
         }
@@ -93,47 +108,71 @@ export default defineChannel({
       const answer = async (peer: WebSocketPeer, utterance: Uint8Array) => {
         let transcript: string;
         try {
-          transcript = await transcribePcm(utterance);
+          transcript = await transcribePcm(utterance, call.rate);
         } catch (error) {
           console.error("voice STT failed", error);
           return;
         }
-        if (!isSpeech(transcript)) return;
+        if (!isSpeech(transcript)) {
+          tell(peer, { type: "turn", state: "end" });
+          return;
+        }
+        tell(peer, { type: "heard", text: transcript });
+        tell(peer, { type: "turn", state: "start" });
 
         let spoke = false;
-        let reply = "";
+        let pending = "";
+        // Only a part's first delta says it's text, so text parts are remembered by ID.
+        const textParts = new Set<string>();
+        // Each finished sentence is spoken while b writes the next one.
+        const sayDone = async (all = false) => {
+          const sentence = all ? pending : pending.match(SENTENCE)?.[0];
+          if (!sentence) return;
+          pending = pending.slice(sentence.length);
+          if (!sentence.trim()) return;
+          tell(peer, { type: "said", text: sentence.trim() });
+          await say(peer, sentence);
+        };
         try {
           // The same door the ElevenLabs Custom LLM used: a delegated owner turn keyed to this call.
-          const delivery = await from(call.key).send(transcript, { auth: delegateAuth("voice") });
+          const auth = delegateAuth("voice", call.device === "speaker" ? "speaker" : undefined);
+          const delivery = await from(call.key).send(transcript, { auth });
           for await (const event of delivery.stream()) {
             if (call.closed) break;
-            if (event.type === "content.delta" && event.data.kind === "text" && event.data.delta) {
-              reply += event.data.delta;
+            if (event.type === "content.delta") {
+              if (event.data.kind === "text") textParts.add(event.data.partId);
+              if (!textParts.has(event.data.partId) || !event.data.delta) continue;
+              pending += event.data.delta;
               if (event.data.delta.trim()) spoke = true;
-            } else if (event.type === "call.requested" && !spoke) {
-              // A tool call before any words: say something so the line isn't silent.
-              spoke = true;
-              await say(peer, FILLER);
+              while (SENTENCE.test(pending)) await sayDone();
+            } else if (event.type === "call.requested") {
+              // Words written before a tool call are said now; a tool call before any words gets the
+              // filler so the line isn't silent.
+              if (!spoke && !event.data.capability.hidden) {
+                spoke = true;
+                pending = `${FILLER[call.device]} `;
+              }
+              await sayDone(true);
             } else if (event.type === "turn.paused") {
-              reply += " That needs an answer in text, so I'll follow up there.";
+              pending += " That needs an answer in text, so I'll follow up there.";
               break;
             } else if (event.type === "turn.settled") {
-              if (event.data.outcome === "failed") reply += " Sorry, that one broke.";
+              if (event.data.outcome === "failed") pending += " Sorry, that one broke.";
               break;
             }
           }
         } catch (error) {
           console.error("voice turn failed", error);
-          return;
         }
-        // The filler covered the silent part already; say the rest.
-        if (reply.trim()) await say(peer, reply);
+        await sayDone(true);
+        tell(peer, { type: "turn", state: "end" });
       };
 
       const flush = (peer: WebSocketPeer) => {
-        if (call.bytes < MIN_UTTERANCE_MS * BYTES_PER_MS) {
+        if (call.bytes < MIN_UTTERANCE_MS * bytesPerMs) {
           call.buffer = [];
           call.bytes = 0;
+          tell(peer, { type: "turn", state: "end" });
           return;
         }
         const utterance = new Uint8Array(call.bytes);
@@ -151,24 +190,35 @@ export default defineChannel({
 
       return {
         open(peer: WebSocketPeer) {
-          // Greet, so the caller knows the line is live before they speak.
-          call.queue = call.queue.then(() => say(peer, "Hey.")).catch(() => undefined);
+          // Greet, so the caller knows the line is live before they speak. The speaker chimes instead.
+          if (call.device === "phone") call.queue = call.queue.then(() => say(peer, "Hey.")).catch(() => undefined);
         },
 
         message(peer: WebSocketPeer, message: WebSocketMessage) {
           if (call.closed) return;
-          // Control messages from the bridge (JSON) are ignored; only audio counts.
-          if (typeof message.data === "string") return;
+          // eve hands every frame over as bytes; a text frame's raw data is still a string.
+          if (typeof message.rawData === "string") {
+            // The speaker marks the end of each utterance; other control messages are ignored.
+            if (call.device === "speaker" && message.rawData.includes('"end"')) flush(peer);
+            return;
+          }
 
           const frame = message.uint8Array();
+          if (call.device === "speaker") {
+            // The speaker sends only what it heard and says where it ends.
+            call.buffer.push(frame);
+            call.bytes += frame.length;
+            if (call.bytes >= MAX_UTTERANCE_MS * bytesPerMs) flush(peer);
+            return;
+          }
           const heard = level(frame) >= SPEECH_LEVEL;
 
           call.buffer.push(frame);
           call.bytes += frame.length;
-          call.silenceMs = heard ? 0 : call.silenceMs + FRAME_MS;
+          call.silenceMs = heard ? 0 : call.silenceMs + frame.length / bytesPerMs;
           if (heard) call.speaking = true;
 
-          const tooLong = call.bytes >= MAX_UTTERANCE_MS * BYTES_PER_MS;
+          const tooLong = call.bytes >= MAX_UTTERANCE_MS * bytesPerMs;
           if (tooLong || (call.speaking && call.silenceMs >= END_SILENCE_MS)) {
             call.speaking = false;
             call.silenceMs = 0;
@@ -176,7 +226,7 @@ export default defineChannel({
             return;
           }
           // Don't hold audio while nobody is talking.
-          if (!call.speaking && call.bytes > FRAME_BYTES * 50) {
+          if (!call.speaking && call.bytes > bytesPerMs * 1000) {
             call.buffer = [];
             call.bytes = 0;
           }
