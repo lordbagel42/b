@@ -56,6 +56,21 @@ async function sendContent(spaceId: string, senderId: string, content: object, p
   );
 }
 
+// Photon has bursts of 502s that drop a reply outright. Retry one text at a time on a 5xx, so texts that
+// already went out are never sent twice; a 4xx won't get better and throws at once. Short waits, since eve
+// stops waiting for a channel handler after 30 seconds.
+async function postWithRetry(thread: Thread, text: string) {
+  for (const delay of [1_000, 3_000, 6_000, 0]) {
+    try {
+      return await thread.post({ markdown: text });
+    } catch (error) {
+      if (!delay || !/\b5\d\d\b/.test(String((error as Error)?.message ?? error))) throw error;
+      console.warn("photon post failed, retrying", { delay, error: String(error).slice(0, 200) });
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
 // Each paragraph becomes its own text, like a person sending several short messages. A fenced code
 // block stays in one message even when it has blank lines.
 function texts(markdown: string) {
@@ -94,7 +109,7 @@ export const { bot, channel, send } = chatSdkChannel({
       const reply = data.phase === "reply";
       try {
         for (const text of texts(data.value)) {
-          await channel.thread.post({ markdown: text });
+          await postWithRetry(channel.thread, text);
           channel.state.saidSomething = true;
         }
       } catch (error) {
