@@ -1,7 +1,11 @@
 import type { Found } from "../atlas.js";
 import type { Satellite } from "../satellites.js";
 
-/** A fixed survey of one Satellite's network: its own services, LAN neighbors, and what they answer on. */
+/**
+ * A fixed survey of one Satellite's network: its own services, LAN neighbors, and what they answer on.
+ * A Satellite told not to scan (one on a VPS it must not sweep) answers `scanning: "disabled"`; it then
+ * reports nothing, which makes `record` mark the hosts it found on earlier runs as gone.
+ */
 export async function collect(sat: Satellite): Promise<Found[]> {
   const { callSatellite } = await import("../satellites.js");
   const res = await callSatellite(sat, "/v1/scan", { body: {}, signal: AbortSignal.timeout(120_000) });
@@ -15,9 +19,11 @@ export async function collect(sat: Satellite): Promise<Found[]> {
   }
   if (!res.ok) throw new Error(`scan failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
   const scan = (await res.json()) as {
+    scanning?: "disabled";
     listening: { address: string; process?: string }[];
     hosts: { ip: string; mac?: string; name?: string; open: number[]; http: Record<string, { status: number; server?: string; title?: string; location?: string }> }[];
   };
+  if (scan.scanning === "disabled") return [];
   const found: Found[] = [];
   for (const l of scan.listening) {
     found.push({ key: l.address, kind: "local-service", name: `${l.process ?? "?"} on ${l.address}`, data: l });
