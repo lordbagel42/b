@@ -24,7 +24,7 @@ export type McEvent = {
   /** Stable key: `<source>:<row id>` so the TUI can dedupe without trusting timestamps. */
   key: string;
   ts: string;
-  tag: "CMD" | "TASK" | "BUG" | "FLEET";
+  tag: "CMD" | "TASK" | "BUG" | "MSG" | "FLEET";
   msg: string;
   level: "info" | "warn";
 };
@@ -87,7 +87,12 @@ async function attachActivity(fleet: FleetMember[]) {
   });
 }
 
-/** Recent real events, newest last, from commands, the board, and filed reports. */
+/**
+ * Recent real events, newest last: every command a helper ran, every board change, every filed
+ * report, and — the point of the mission log — every message b received and every line it said.
+ * The conversation is the thing the owner actually wants to watch, so it is part of this feed
+ * rather than a separate panel.
+ */
 async function recentEvents(since: string | null, limit = 60): Promise<McEvent[]> {
   const pool = await open(
     "satellites",
@@ -100,6 +105,19 @@ async function recentEvents(since: string | null, limit = 60): Promise<McEvent[]
       finished_at timestamptz,
       exit_code int,
       output_tail text
+    );`,
+  );
+  // b_message is created by lib/messages.ts the first time something is logged; a cold process may
+  // reach this query before that has ever run, so make sure it exists here too.
+  await open(
+    "messages",
+    `create table if not exists b_message (
+      id bigserial primary key,
+      at timestamptz not null default now(),
+      dir text not null,
+      channel text not null,
+      who text,
+      text text not null
     );`,
   );
   const after = since ?? new Date(Date.now() - 30 * 60_000).toISOString();
@@ -125,9 +143,18 @@ async function recentEvents(since: string | null, limit = 60): Promise<McEvent[]
               null::int as exit_code
          from b_report r
         where r.updated_at > $1
+     ), msg as (
+       select 'MSG' as tag, ('m:' || m.id) as key, m.at as ts,
+              case when m.dir = 'in' then '← ' else '→ ' end
+                || coalesce(nullif(m.channel, ''), 'message')
+                || case when m.who is null or m.who = '' then '' else ' ' || m.who end
+                || ': ' || left(m.text, 180) as msg,
+              null::int as exit_code
+         from b_message m
+        where m.at > $1
      )
      select * from (
-       select * from cmd union all select * from task union all select * from report
+       select * from cmd union all select * from task union all select * from report union all select * from msg
      ) e order by ts desc limit $2`,
     [after, limit],
   );
