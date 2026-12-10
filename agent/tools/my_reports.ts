@@ -9,7 +9,7 @@ const my_reports = defineTool({
   async execute() {
     const { listReports } = await import("../lib/reports.js");
     return {
-      reports: (await listReports(30)).map((r) => ({ id: r.id, kind: r.kind, title: r.title, status: r.status, note: r.note ?? undefined, filed: r.createdAt, updated: r.updatedAt })),
+      reports: (await listReports(30)).map((r) => ({ id: r.id, kind: r.kind, title: r.title, status: r.status, note: r.note ?? undefined, filed: r.createdAt.toISOString(), updated: r.updatedAt.toISOString() })),
     };
   },
 });

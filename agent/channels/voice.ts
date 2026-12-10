@@ -40,8 +40,33 @@ function conversationKey(body: ChatRequest, messages: ChatMessage[]) {
   return `derived-${createHash("sha256").update(`${body.user_id ?? ""}\n${opening}`).digest("hex").slice(0, 32)}`;
 }
 
+// The wake-up a call gets once it has gone quiet: nobody hears this turn, so promises made on the
+// call are kept through other apps. ElevenLabs never tells b a call ended, so silence stands in.
+const CALL_ENDED = [
+  "[The phone call above has ended: nothing has been said on it for a few minutes. Nobody hears what you write in this turn.]",
+  "If you told your owner on the call that you'd text him, send details, or do something afterwards, do it now:",
+  'text him with send_message (channel "imessage", to ""), and start any work you promised.',
+  "If nothing was left open, do nothing and reply with just: nothing open.",
+].join("\n");
+
 export default defineChannel({
   routes: [
+    // Called every couple of minutes by the call-ends schedule.
+    POST("/eve/v1/voice/ended", async (request, { attachSession }) => {
+      if (!bearerMatches(request, process.env.B_VOICE_TOKEN)) return new Response("unauthorized", { status: 401 });
+      const { endedCalls, markHandled } = await import("../lib/call-ends.js");
+      const woken: string[] = [];
+      for (const sessionId of await endedCalls()) {
+        // Marked first, so a slow or failed wake-up is never repeated into a loop.
+        if (!(await markHandled(sessionId))) continue;
+        await attachSession(sessionId)
+          .send(CALL_ENDED, { auth: delegateAuth("voice") })
+          .then(() => woken.push(sessionId))
+          .catch((error) => console.error("call-end wake-up failed", sessionId, error));
+      }
+      return Response.json({ woken });
+    }),
+
     POST("/eve/v1/voice/chat/completions", async (request, { from }) => {
       if (!bearerMatches(request, process.env.B_VOICE_TOKEN)) return new Response("unauthorized", { status: 401 });
       const body = (await request.json()) as ChatRequest;

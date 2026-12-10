@@ -37,7 +37,9 @@ export default defineDynamic((ctx) => {
         "short, plain sentences, no markdown, lists, links, emoji, or code, and spell out anything that reads oddly aloud. " +
         "You have all your usual tools and memory. Before anything slower than a quick lookup, say a short heads-up " +
         '("one sec, checking"), then do the work. Anything that needs his approval is refused here, so tell him to approve ' +
-        "it on Slack or iMessage.",
+        "it on Slack or iMessage. " +
+        "When he asks for something to happen by text or after the call, start it now with your tools (send_message to " +
+        'channel "imessage" texts him) instead of only promising. After he hangs up you get one more turn to finish what is open.',
     });
   }
   if (caller.authenticator === "whatsapp" || caller.authenticator === "imessage") {
