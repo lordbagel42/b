@@ -15,7 +15,9 @@ export type PageElement =
   | { type: "link"; label: string; url: string }
   | { type: "divider" }
   // Only the credentials tool adds this: its value is encrypted into the credential store and never sent to the conversation.
-  | { type: "secret"; id: string; label: string; credential: string; description: string; hosts: string[] };
+  | { type: "secret"; id: string; label: string; credential: string; description: string; hosts: string[] }
+  // Only a call handoff adds this: the page's buttons answer that open approval or question directly.
+  | { type: "answer"; interactionId: string };
 
 export interface Page {
   id: string;

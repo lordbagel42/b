@@ -108,13 +108,15 @@ export function ownerApproval(runsFreely: (ctx: ApprovalContext) => boolean = ()
       if (!isOwner(ctx.session.auth.current)) return { type: "denied" as const, reason: "Only b's owner can use this." };
       const hints = ctx.toolAnnotations;
       if (hints?.readOnlyHint === true || hints?.destructiveHint === false || runsFreely(ctx)) return "not-applicable" as const;
-      if (ctx.session.auth.current?.attributes.via) {
+      // On a call the approval is texted to his phone (lib/call-handoff.ts); other delegates can't ask anyone.
+      const via = ctx.session.auth.current?.attributes.via;
+      if (via && via !== "voice") {
         return { type: "denied" as const, reason: "This needs your owner's approval, which he can only give himself on Slack, WhatsApp, or iMessage: ask him there." };
       }
       return "user-approval" as const;
     },
     response: ({ response }: { response: { principal: Principal } }) =>
-      isOwner(response.principal) && response.principal?.authenticator !== "sms"
+      isOwner(response.principal) && response.principal?.authenticator !== "sms" && !(response.principal as { attributes?: { via?: unknown } })?.attributes?.via
         ? { status: "allowed" as const }
         : { status: "rejected" as const, reason: "Only b's owner can approve this." },
   };

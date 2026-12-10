@@ -35,16 +35,9 @@ const credentials = defineTool({
     const store = await import("../lib/credentials.js");
     if (action === "list") return { credentials: await store.listCredentials() };
     // An event or a coding agent could be steered into swapping a credential's hosts or value.
-    // A phone call may request one: he still types the value and checks its hosts on the page himself.
+    // A call works like any chat with him: pages and approvals go to his phone by text.
     const via = ctx.session.auth.current?.attributes.via;
-    if (via && !(via === "voice" && action === "request")) {
-      return {
-        error:
-          via === "voice"
-            ? `On a phone call you can only request a credential, not ${action} one; do that from Slack, WhatsApp, or iMessage.`
-            : "Credentials can't be changed from an event or a coding agent; ask your owner on Slack or WhatsApp.",
-      };
-    }
+    if (via && via !== "voice") return { error: "Credentials can't be changed from an event or a coding agent; ask your owner on Slack or WhatsApp." };
     if (!store.validName(name)) return { error: "Use an upper-case name of letters, digits, and underscores, such as GITHUB_TOKEN, other than PATH, HOME, or USER." };
     if (action === "delete") return (await store.deleteCredential(name)) ? { deleted: name } : { error: `No credential named ${name}.` };
 

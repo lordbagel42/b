@@ -178,4 +178,14 @@ export default defineChannel({
     // The "Hey B" speaker on the Inspiron (speaker/ in this repo), through its own ElevenLabs agent.
     POST("/eve/v1/speaker/chat/completions", completions("speaker")),
   ],
+  // Approvals, choices, and sign-ins a call can't show are texted to the owner (lib/call-handoff.ts).
+  events: {
+    "interaction.opened"(event, ctx) {
+      ctx.waitUntil(
+        import("../lib/call-handoff.js")
+          .then(({ handOff }) => handOff(ctx.session.id, event.data))
+          .catch((error) => console.error("call handoff failed", error)),
+      );
+    },
+  },
 });

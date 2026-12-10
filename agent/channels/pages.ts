@@ -9,6 +9,8 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 
 function field(e: PageElement): string {
   switch (e.type) {
+    case "answer":
+      return "";
     case "text":
       return `<p class="${e.style ?? "plain"}">${esc(e.text).replace(/\n/g, "<br>")}</p>`;
     case "field":
@@ -175,6 +177,20 @@ export default defineChannel({
       const action = String(form.get("action") ?? "");
       const button = page.elements.find((e) => e.type === "button" && e.id === action);
       if (!button || button.type !== "button") return html(page, `<p class="muted">Tap one of the buttons.</p>`, 400);
+      // A call handoff: the tap answers the request the turn is waiting on, as the owner.
+      const answer = page.elements.find((e) => e.type === "answer");
+      if (answer?.type === "answer") {
+        if (!(await closePage(page.id))) return html(page, pageBody((await getPage(page.id)) ?? page));
+        const { ownerSlackId, slackAuth } = await import("../lib/owner.js");
+        try {
+          await attachSession(page.sessionId).respond([{ interactionId: answer.interactionId, optionId: button.id }], { auth: slackAuth(ownerSlackId) });
+        } catch (error) {
+          console.error("call handoff answer failed", error);
+          return html(page, `<p class="muted">That request already closed, so nothing changed.</p>`, 410);
+        }
+        await recordTap(page.id, button.label);
+        return html(page, pageBody({ ...page, closedAt: new Date() }, button.label));
+      }
       // A secret goes straight into the credential store; the conversation only hears that it was saved.
       const saved: string[] = [];
       for (const e of page.elements) {

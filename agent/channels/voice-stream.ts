@@ -179,7 +179,7 @@ export default defineChannel({
               }
               await sayDone(true);
             } else if (event.type === "turn.paused") {
-              pending += " That needs an answer in text, so I'll follow up there.";
+              pending += " I've texted you to confirm.";
               break;
             } else if (event.type === "turn.settled") {
               if (event.data.outcome === "failed") pending += " Sorry, that one broke.";
@@ -284,4 +284,14 @@ export default defineChannel({
       };
     }),
   ],
+  // Approvals, choices, and sign-ins a call can't show are texted to the owner (lib/call-handoff.ts).
+  events: {
+    "interaction.opened"(event, ctx) {
+      ctx.waitUntil(
+        import("../lib/call-handoff.js")
+          .then(({ handOff }) => handOff(ctx.session.id, event.data))
+          .catch((error) => console.error("call handoff failed", error)),
+      );
+    },
+  },
 });
