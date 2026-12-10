@@ -14,7 +14,7 @@ import { offloadContent } from "eve/tools";
 // approval gate — the same reasoning as the Firecrawl connection.
 export default defineMcpClientConnection({
   url: "https://mcp.brownie.sh/mcp",
-  description: "Brownie: agentic web access for read-only public web tasks — reading pages, searching, and comparing sites.",
+  description: "Brownie: agentic web access for read-only public web tasks: reading pages, searching, and comparing sites.",
   instanceKey: "brownie",
   protocolVersionDiscovery: false,
   auth: connect({

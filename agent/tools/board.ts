@@ -10,7 +10,7 @@ const board = defineTool({
   description:
     "b's task board: the list behind the NEXT UP panel on the TUI, and the thing subagents will read and write. " +
     'action "list" shows open tasks (pass status to see next, doing, blocked, or done). "add" creates one, ' +
-    '"update" patches one, "done" closes one. Put real promises here — work you said you would do, and anything ' +
+    '"update" patches one, "done" closes one. Put real promises here: work you said you would do, and anything ' +
     "your owner asked for that isn't finished yet.",
   // All required: DeepSeek drops optional arguments. Empty string / 0 means "not given".
   inputSchema: z.object({

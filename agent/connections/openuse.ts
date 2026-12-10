@@ -17,7 +17,7 @@ import { offloadContent } from "eve/tools";
 export default defineMcpClientConnection({
   url: "https://openuse.sh/mcp",
   description:
-    "openuse: see and drive my owner's Mac — desktop apps, screen, keyboard and mouse via the macOS " +
+    "openuse: see and drive my owner's Mac: desktop apps, screen, keyboard and mouse via the macOS " +
     "accessibility tree, plus a dedicated Chrome profile with his signed-in sessions.",
   instanceKey: "openuse",
   protocolVersionDiscovery: false,

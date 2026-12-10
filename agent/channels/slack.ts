@@ -10,7 +10,7 @@ import {
 import { ownerSlackId as ownerId, repliesAllowed, slackAuth } from "../lib/owner";
 
 // Sent when someone outside the allowlist pings b: no session, no model tokens.
-const GATED_REPLY = "hey! b only replies to his owner these days — nothing personal, he's just expensive to poke :wave:";
+const GATED_REPLY = "hey! b only replies to his owner these days. nothing personal, he's just expensive to poke :wave:";
 
 const RESET = /^\s*\/?reset\s*$/i;
 // Owner-only bail-out: "leave", "leave thread", "leave this thread", "stop listening", with or
@@ -53,7 +53,7 @@ async function accept(ctx: SlackInboundMessageContext, message: SlackMessage, ad
   }
   if (!ctx.edit && userId === ownerId && LEAVE.test(message.text)) {
     await ctx.end({ reason: "owner left the thread" }).catch(() => undefined);
-    await ctx.thread.post("left. i won't see anything else in this thread — @ me fresh if you need me back.");
+    await ctx.thread.post("left. i won't see anything else in this thread. @ me fresh if you need me back.");
     return null;
   }
   if (!repliesAllowed(userId)) {

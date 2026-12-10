@@ -36,7 +36,7 @@ const dream = defineWorkflowTool({
   description:
     "Read a long stretch of your own conversations and get back what belongs in long-term memory. Use it in the dream: " +
     "it hands the whole window to a long-context reader (SubQ Savant) instead of paging through it a few hundred lines at a time. " +
-    "Results come back as findings — new facts, likely corrections, contradictions, patterns — which you then apply with your memory tools. " +
+    "Results come back as findings (new facts, likely corrections, contradictions, patterns), which you then apply with your memory tools. " +
     "Pass since as the last cursor and maxChars 0 for the default budget (~1.4M tokens), or a big number for a deep pass.",
   // All required: DeepSeek drops optional arguments. Empty string / 0 means "not given".
   inputSchema: z.object({
