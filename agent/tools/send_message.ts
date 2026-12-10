@@ -10,17 +10,27 @@ export default defineTool({
     "Never use it to answer in this conversation: your reply already goes here, so it would arrive twice. " +
     "Pass channel \"current\" to use the app this conversation is on. On Slack, `to` is a user ID like U08R4KDL6UF for a DM, or a channel ID like C0123ABC. " +
     "On WhatsApp `to` is a phone number like +12085550123; on iMessage a phone number or Apple ID email. WhatsApp and iMessage only reach people who have messaged you there before. On SMS `to` is any phone number like +12085550123. " +
-    "Pass to \"\" to message the person you're talking to, or your owner on another app. Only your owner can have you message anyone other than themselves.",
+    "Pass to \"\" to message the person you're talking to, or your owner on another app. Only your owner can have you message anyone other than themselves. " +
+    "On Slack, pass thread_ts (a thread's root ts, from slack_read or a message link) with a channel ID in `to` to reply inside that thread instead of posting top-level.",
   // Both required: DeepSeek drops optional arguments.
   inputSchema: z.object({
     channel: z.enum(["current", ...APPS]).describe("Which app to send through. \"current\" is the one this conversation is on."),
     to: z.string().describe("Recipient on that app, or \"\" for the person you're talking to (your owner when you're on a different app)."),
     text: z.string().min(1).describe("The message, in markdown."),
+    thread_ts: z.string().describe('Slack only: the root ts of a thread to reply in, such as "1796933117.245189", or "" to post top-level.'),
   }),
-  async execute({ channel, to, text }, ctx) {
+  async execute({ channel, to, text, thread_ts }, ctx) {
     const { currentChat, post, resolve } = await import("../lib/outbound.js");
     const destination = await resolve(ctx.session.auth.current, channel, to);
     if ("error" in destination) return { sent: false, error: destination.error };
+    const thread = thread_ts.trim();
+    if (thread) {
+      if (destination.app !== "slack" || !/^[CGD][A-Z0-9]+$/.test(destination.to)) {
+        return { sent: false, error: "thread_ts works only on Slack with a channel ID (C…, G…, or D…) in `to`. Nothing was sent." };
+      }
+      if (!/^\d+\.\d+$/.test(thread)) return { sent: false, error: `${thread} isn't a Slack ts like 1796933117.245189. Nothing was sent.` };
+      destination.threadId = `slack:${destination.to}:${thread}`;
+    }
     // b's reply already posts to this chat, so a send here arrives twice: once from the tool, once as the reply.
     const here = await currentChat(ctx.session.auth.current, ctx.channel?.metadata);
     if (here?.app === destination.app && here.threadId === destination.threadId) {
