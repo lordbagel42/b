@@ -49,6 +49,10 @@ const compaction = { threshold: 0.5 };
 export default defineAgent({
   compaction,
   model: defineDynamic(async (ctx) => {
+    // A command he's said before, word for word, runs its ability with no model call (lib/dispatch.ts).
+    const { dispatchModel } = await import("./lib/dispatch.js");
+    const dispatched = await dispatchModel(ctx);
+    if (dispatched) return dispatched;
     if (ctx.session.auth.current?.attributes.via === "worker") return { model, reasoning: "provider-default" };
     const messages = await ctx.messages();
     const toolCalls = (from: typeof messages) =>

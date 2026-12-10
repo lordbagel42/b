@@ -1,0 +1,53 @@
+// Instant commands: when the owner says, word for word, a command an ability already answered, b
+// runs that ability without asking a model what to do. The turn still goes through eve as usual
+// (history, transcripts, the voice channel speaking the reply), but its "model" is a script: first
+// it calls do_<slug> with the saved arguments, then it says the saved reply. A failure hands the
+// turn back to the real model, which sees the error and recovers.
+//
+// Only exact phrases dispatch. "Turn on the lights" and "turn off the lights" sit next to each other
+// in any embedding, so fuzzy matching would sooner or later flip the wrong switch.
+
+import type { DynamicModelContext } from "eve/models";
+
+import { isOwner } from "./owner.js";
+
+type Part = { type?: string; toolCallId?: string; toolName?: string; output?: { type?: string; value?: unknown } };
+type Message = { role: string; content: unknown };
+
+// Workers and webhooks don't speak for him; evals do, to check this very path.
+const NOT_HIM = new Set(["worker", "worker-report", "events"]);
+
+export async function dispatchModel(ctx: DynamicModelContext) {
+  const caller = ctx.session.auth.current;
+  if (!ctx.turn || !caller || !isOwner(caller) || NOT_HIM.has(String(caller.attributes.via))) return null;
+  const input = ctx.turn.input;
+  const hit = await ctx
+    .memo(["dispatch", ctx.turn.id], async () => {
+      const { onlyText } = await import("./said.js");
+      const { findPhrase, phraseOf } = await import("./abilities.js");
+      const text = onlyText(input);
+      const phrase = text && phraseOf(text);
+      return phrase ? await findPhrase(phrase) : null;
+    })
+    .catch((error) => (console.error("phrase lookup failed", error), null));
+  if (!hit) return null;
+
+  const messages = (await ctx.messages()) as Message[];
+  const turn = messages.slice(messages.map((m) => m.role).lastIndexOf("user") + 1);
+  const parts = turn.flatMap((m) => (Array.isArray(m.content) ? (m.content as Part[]) : []));
+  const calls = parts.filter((p) => p.type === "tool-call");
+  const tool = `do_${hit.slug}`.slice(0, 64);
+  const { mockModel } = await import("eve/evals");
+  if (!calls.length) {
+    console.log(`dispatch ${JSON.stringify({ phrase: hit.phrase, slug: hit.slug })}`);
+    return mockModel({ modelId: "dispatch", provider: "b", respond: () => ({ toolCalls: [{ name: tool, input: hit.args }] }) });
+  }
+  const result = parts.find((p) => p.type === "tool-result" && p.toolCallId === calls[0]!.toolCallId);
+  const output = result?.output?.type === "json" ? (result.output.value as { ok?: unknown; reply?: unknown }) : undefined;
+  if (calls.length === 1 && calls[0]!.toolName === tool && output?.ok === true) {
+    const reply = (typeof output.reply === "string" && output.reply) || hit.reply || "Done.";
+    return mockModel({ modelId: "dispatch", provider: "b", respond: () => reply });
+  }
+  // It failed, or the model took over already: the real model handles the rest.
+  return null;
+}

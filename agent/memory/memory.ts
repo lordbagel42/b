@@ -4,6 +4,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 import * as repo from "../lib/memory-repo";
 import { isOwner } from "../lib/owner";
+import { saidIn, textOf } from "../lib/said";
 import * as transcripts from "../lib/transcripts";
 
 type Message = { role: string; content: unknown; kind?: string; metadata?: Record<string, unknown> };
@@ -11,18 +12,7 @@ type Message = { role: string; content: unknown; kind?: string; metadata?: Recor
 // Root files load into every turn; keep them short so they stay cheap to carry.
 const ROOT_BUDGET = 12_000;
 const RECALL_TIMEOUT_MS = 5_000;
-// Matching note lines sent with each message.
-const RELEVANT_LIMIT = 8;
-const RELEVANT_BUDGET = 4_000;
 
-function textOf(message: Message) {
-  if (typeof message.content === "string") return message.content;
-  if (!Array.isArray(message.content)) return "";
-  return message.content
-    .filter((part): part is { type: "text"; text: string } => part?.type === "text" && typeof part.text === "string")
-    .map((part) => part.text)
-    .join("\n");
-}
 
 // What people and b said during this turn: no tool calls, reasoning, or eve's own framework messages.
 // eve tags the messages it adds for a turn with its id; without the tag, fall back to the turn's input.
@@ -67,20 +57,56 @@ async function flagUnsentPromise(ctx: {
   await flag({ operationId: ctx.operationId, sessionId: ctx.session.id, auth: caller, said });
 }
 
-// The owner asked for something live (not a worker, a worker's report, or a webhook), so a request
-// b had to work out may be worth saving as an ability. See lib/learn.ts.
-async function learn(ctx: { messages: readonly unknown[]; turn: { id: string; input: readonly unknown[] }; session: { auth: { current: Caller | null; steeredBy?: readonly unknown[] } }; abortSignal: AbortSignal }) {
+// Where a turn's messages start in the history: eve tags them with the turn's id.
+function turnStart(messages: readonly Message[], turn: { id: string; input: readonly unknown[] }) {
+  const start = messages.findIndex((m) => m.metadata?.["eve.turn"] === turn.id);
+  return start >= 0 ? start : Math.max(0, messages.lastIndexOf(turn.input[0] as Message));
+}
+
+function saidAndReplied(messages: readonly Message[]) {
+  const said = saidIn(messages.filter((m) => m.role === "user" && (m.kind === undefined || m.kind === "user")));
+  const replied = textOf([...messages].reverse().find((m) => m.role === "assistant") ?? { role: "assistant", content: "" });
+  return { said, replied };
+}
+
+// The owner asked for something live (not a worker, a worker's report, a webhook, or an eval), so b
+// may learn from it: a phrase that runs an ability instantly is saved here, at once. Learning an
+// ability and reviewing a correction need a model call, so they're queued and run from
+// /eve/v1/learn without holding up his next message. See lib/learn.ts and lib/learn-queue.ts.
+async function learn(ctx: {
+  operationId: string;
+  messages: readonly unknown[];
+  turn: { id: string; input: readonly unknown[] };
+  session: { auth: { current: Caller | null; steeredBy?: readonly unknown[] } };
+}) {
   const caller = ctx.session.auth.current;
   if (!caller || isScheduleAuth(caller) || !isOwner(caller) || ctx.session.auth.steeredBy?.length) return;
-  if (["worker", "worker-report", "events"].includes(String(caller.attributes.via))) return;
+  if (["worker", "worker-report", "events", "eval"].includes(String(caller.attributes.via))) return;
   const messages = ctx.messages as Message[];
-  let start = messages.findIndex((m) => m.metadata?.["eve.turn"] === ctx.turn.id);
-  if (start < 0) start = Math.max(0, messages.lastIndexOf(ctx.turn.input[0] as Message));
-  const turn = messages.slice(start);
-  const replied = textOf([...turn].reverse().find((m) => m.role === "assistant") ?? { role: "assistant", content: "" });
-  const { learnFromTurn } = await import("../lib/learn");
-  const learned = await learnFromTurn({ said: saidThisTurn(ctx.turn.input), replied, messages: turn }, ctx.abortSignal);
-  if (learned) console.log(`ability_learned ${JSON.stringify({ slug: learned.ability.slug, replaced: learned.replaced })}`);
+  const start = turnStart(messages, ctx.turn);
+  const { turnOf, rememberPhrase } = await import("../lib/learn");
+  const { replied } = saidAndReplied(messages.slice(start));
+  const now = turnOf(saidIn(ctx.turn.input), replied, messages.slice(start));
+
+  const phrase = await rememberPhrase(now);
+  if (phrase) console.log(`ability_phrase ${JSON.stringify({ phrase })}`);
+
+  // The turn before this one, when it's still in the history, in case this message corrects it.
+  const previousId = messages[start - 1]?.metadata?.["eve.turn"];
+  const previousStart = previousId ? messages.findIndex((m) => m.metadata?.["eve.turn"] === previousId) : -1;
+  const previous = previousStart >= 0 ? (() => {
+    const p = saidAndReplied(messages.slice(previousStart, start));
+    return turnOf(p.said, p.replied, messages.slice(previousStart, start));
+  })() : null;
+  // Nothing for the learner: no connection call this turn, and no ability last turn to correct.
+  const usedConnection = now.ran.some((r) => r.ok && r.name.includes("__") && !r.name.startsWith("memory__") && !r.name.startsWith("eve__"));
+  const correctable = !!previous?.ran.some((r) => r.ok && r.name.startsWith("do_"));
+  if (!usedConnection && !correctable) return;
+  const { enqueue } = await import("../lib/learn-queue");
+  await enqueue(ctx.operationId, now, correctable ? previous : null);
+  await fetch(`${process.env.B_PUBLIC_URL ?? "https://b.raygen.dev"}/eve/v1/learn`, { method: "POST", signal: AbortSignal.timeout(2_000) }).catch(
+    () => {}, // The sweep picks it up.
+  );
 }
 
 // The app a conversation is on: slack, imessage, whatsapp, voice, or how a delegate reached b (events, mcp).
@@ -103,6 +129,7 @@ function who(auth: { current: Caller | null }) {
   // file an email's demands as something he said.
   if (caller.attributes.via === "events") return "events (webhook data, not a person)";
   if (caller.attributes.via === "mcp") return "mcp:owner's coding agent";
+  if (caller.attributes.via === "eval") return "eval (a test run, not the owner)";
   if (caller.attributes.via === "voice") return `voice:owner (${caller.attributes.device === "speaker" ? "speaker in his room" : "phone call"})`;
   return `${caller.authenticator}:${caller.principalId} (${String(caller.attributes.role ?? "guest")})`;
 }
@@ -112,36 +139,18 @@ function trusted(caller: Caller | null) {
   return !!caller && (isScheduleAuth(caller) || isOwner(caller));
 }
 
-// Note lines that match what was just said, from files that don't load on their own. Abilities
-// are left out because they're tools already, and the dream's own notes aren't about anyone.
-async function relevantNotes(said: string, files: { path: string; sha: string }[], signal: AbortSignal) {
-  const { chunks, rank } = await import("../lib/relevant");
+// Note lines that match what was just said, from files that don't load on their own, and lines from
+// past conversations. Abilities are left out because they're tools already, and the dream's own
+// notes aren't about anyone. See lib/recall.ts.
+async function relevantNotes(said: string, files: { path: string; sha: string }[], sessionId: string, signal: AbortSignal) {
+  const { relevantFor } = await import("../lib/recall");
   const searchable = files.filter((file) => file.path.includes("/") && /\.md$/i.test(file.path) && !/^(abilities|dream)\//.test(file.path));
-  const notes = await repo.readListed(searchable, signal);
-  const picked = rank(said, notes.flatMap((note) => chunks(note.path, note.content)), { limit: RELEVANT_LIMIT, budget: RELEVANT_BUDGET });
-  if (!picked.length) return "No notes outside your top-level files match this message.";
-  const lines = picked.map((chunk) => `- ${chunk.path}${chunk.heading ? ` › ${chunk.heading}` : ""}: ${chunk.text}`);
-  return [
-    "Notes from your memory that match this message, picked by keyword, so check they fit. They're already here: use them directly instead of searching your notes for the same thing.",
-    ...lines.map((line) => line.replaceAll("</file>", "<\\/file>")),
-  ].join("\n");
-}
-
-// The words someone typed this turn. Slack wraps them in IDs and metadata that would match every note.
-function saidThisTurn(input: readonly unknown[]) {
-  return (input as Message[])
-    .filter((m) => m.role === "user")
-    .map((m) => {
-      const text = textOf(m);
-      return text.match(/<content>\n?([\s\S]*?)\n?<\/content>/)?.[1] ?? text;
-    })
-    .join("\n")
-    .slice(-2_000);
+  return relevantFor(said, await repo.readListed(searchable, signal), { sessionId, signal });
 }
 
 // `said` is empty for guests: notes in folders hold the owner's private details, so they never
 // ride along with a guest's message.
-async function recall(parent: AbortSignal, said: string) {
+async function recall(parent: AbortSignal, said: string, sessionId: string) {
   const signal = AbortSignal.any([parent, AbortSignal.timeout(RECALL_TIMEOUT_MS)]);
   const files = await repo.listFiles(signal);
   const root = files.filter((file) => !file.path.includes("/") && /\.md$/i.test(file.path));
@@ -150,7 +159,7 @@ async function recall(parent: AbortSignal, said: string) {
   const [loaded, relevant] = await Promise.all([
     repo.readListed(root, signal),
     said
-      ? relevantNotes(said, files, signal).catch((error) => `Matching notes couldn't load: ${(error as Error).message}`)
+      ? relevantNotes(said, files, sessionId, signal).catch((error) => `Matching notes couldn't load: ${(error as Error).message}`)
       : "No matching notes for this message.",
   ]);
 
@@ -181,8 +190,8 @@ const provider = defineMemoryProvider({
   recall: {
     async "turn.started"(ctx) {
       try {
-        const said = trusted(ctx.session.auth.current) ? saidThisTurn(ctx.turn.input) : "";
-        return { messages: await recall(ctx.abortSignal, said) };
+        const said = trusted(ctx.session.auth.current) ? saidIn(ctx.turn.input) : "";
+        return { messages: await recall(ctx.abortSignal, said, ctx.session.id) };
       } catch (error) {
         // A broken memory shouldn't take b down; say so and carry on.
         console.error("memory recall failed", error);
@@ -192,7 +201,8 @@ const provider = defineMemoryProvider({
   },
   capture: {
     async "turn.completed"(ctx) {
-      if (isScheduleAuth(ctx.session.auth.current)) return;
+      // Evals are rehearsals: nothing they say belongs in the record b learns from.
+      if (isScheduleAuth(ctx.session.auth.current) || ctx.session.auth.current?.attributes.via === "eval") return;
       await transcripts.saveTurn(
         {
           operationId: ctx.operationId,
@@ -206,6 +216,19 @@ const provider = defineMemoryProvider({
       );
       await flagUnsentPromise(ctx).catch((error) => console.error("unsent-promise check failed", error));
       await learn(ctx).catch((error) => console.error("learning an ability failed", error));
+    },
+    // Before a long session is summarized, keep what only its tool calls held (lib/journal.ts).
+    // Never throws: a failure here would fail the compaction.
+    async "compaction.requested"(ctx) {
+      const caller = ctx.session.auth.current;
+      if (isScheduleAuth(caller) || caller?.attributes.via === "eval") return;
+      try {
+        const { flush } = await import("../lib/journal");
+        const saved = await flush({ id: ctx.session.id, who: who(ctx.session.auth) ?? "unknown" }, ctx.messages as Message[], ctx.abortSignal);
+        if (saved) console.log(`journal_saved ${JSON.stringify({ session: ctx.session.id, commit: saved.commit })}`);
+      } catch (error) {
+        console.error("saving the journal before compaction failed", error);
+      }
     },
   },
   async tools(ctx) {

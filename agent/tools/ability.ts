@@ -1,34 +1,47 @@
 import { defineDynamic, defineTool, type ToolContext } from "eve/tools";
 import { z } from "zod";
-import type { AbilityCall } from "../lib/abilities.js";
+import type { Ability, AbilityCall, AbilityParam } from "../lib/abilities.js";
+import { mcpServers, type McpServerName } from "../lib/mcp-servers.js";
 import { isOwner } from "../lib/owner.js";
 
 // Learned abilities: procedures b grew onto itself, stored as Markdown in the memory repo with run
 // history in Postgres. An ability that saved the exact MCP calls that did the job also becomes its
 // own tool, do_<slug>, which replays those calls in one step: "turn on the lights" is one tool call
-// instead of a note search, a tool search, and a guess at the arguments.
+// instead of a note search, a tool search, and a guess at the arguments. Parameters fill {{slots}}
+// in the saved calls, so one ability covers on and off, or any brightness.
+
+const SERVERS = Object.keys(mcpServers) as McpServerName[];
+
+const paramSchema = z.object({
+  name: z.string().regex(/^\w+$/),
+  type: z.enum(["string", "number", "boolean"]),
+  enum: z.array(z.string()).describe("For strings, the only values allowed, such as [\"On\", \"Off\"]; [] for any."),
+  description: z.string(),
+});
 
 const ability = defineTool({
   description: `Your learned abilities: procedures you worked out once and can now repeat without thinking
 it through again. An ability with saved calls is also its own tool, do_<slug>, that replays them in one step;
-call that directly when the request matches. New ones are also learned on their own after you finish a
-multi-step job, so check the list before growing a duplicate.
+call that directly when the request matches. New ones are learned on their own after you do something with
+a connection, and a command your owner repeats word for word runs one without you, so check the list before
+growing a duplicate.
 
-  - action "list": every ability you have, with run counts.
-  - action "show": one ability in full, including its steps, saved calls, and the check that proved it.
+  - action "list": every ability you have, with run counts and whether it's retired.
+  - action "show": one ability in full, including its saved calls, parameters, and the check that proved it.
   - action "grow": save a new ability, or replace one that's wrong. Give the steps, what each one checks,
     and the call that proved it works. When the whole job is one or more MCP calls (such as executor's
-    \`call\` with an exact path and input), put them in \`run\`, copied exactly from the calls that
-    worked, so it becomes a do_ tool. When your owner corrects what an ability did ("no, only the strip"),
-    grow it again with the fix, or prune it.
+    \`call\` with an exact path and input, or a home-assistant tool), put them in \`run\`, copied exactly from
+    the calls that worked, so it becomes a do_ tool. Put {{name}} where a value changes between uses (On/Off
+    in a tool name, a brightness) and declare it in \`params\`. When your owner corrects what an ability did
+    ("no, only the strip"), grow it again with the fix, or prune it. Growing a retired one brings it back.
   - action "run": record a by-hand replay of an ability without saved calls (ok or not), so a broken one
-    shows up instead of being trusted. do_ tools record their own runs.
+    shows up instead of being trusted. do_ tools record their own runs; two failures in a row retire one.
   - action "prune": delete an ability that is wrong or no longer needed.`,
   inputSchema: z
     .object({
       action: z.enum(["list", "show", "grow", "run", "prune"]),
-      slug: z.string().optional().describe("Lowercase letters, digits and dashes, e.g. lights-on."),
-      name: z.string().optional().describe('Short human name, e.g. "Turn on the strip light in raygen\'s room".'),
+      slug: z.string().optional().describe("Lowercase letters, digits and dashes, e.g. strip-light."),
+      name: z.string().optional().describe('Short human name, e.g. "Switch the strip light in raygen\'s room".'),
       when: z.string().optional().describe("One line: the requests this answers, in the words people use."),
       steps: z
         .array(
@@ -42,13 +55,15 @@ multi-step job, so check the list before growing a duplicate.
       run: z
         .array(
           z.object({
-            server: z.string().describe("The connection, such as executor or atom."),
+            server: z.string().describe(`The connection: ${SERVERS.join(", ")}.`),
             tool: z.string().describe("The MCP tool name without the connection prefix, such as call."),
-            input: z.record(z.string(), z.unknown()).describe("The exact arguments that worked."),
+            input: z.record(z.string(), z.unknown()).describe("The exact arguments that worked, with {{param}} slots."),
           }),
         )
         .optional()
         .describe("For grow: MCP calls that do the whole job, replayed in order by do_<slug>."),
+      params: z.array(paramSchema).optional().describe("For grow: the values do_<slug> takes, filled into {{name}} slots in run."),
+      reply: z.string().optional().describe('For grow: what to say after it works, with {{param}} slots, such as "Lights {{state}}."'),
       requires: z.array(z.string()).optional().describe("Tools, hosts or commands the steps assume exist."),
       check: z.string().optional().describe("The command or tool call that proved this works, and what it printed."),
       ok: z.boolean().optional().describe('For action "run": did the replay work?'),
@@ -75,7 +90,9 @@ multi-step job, so check the list before growing a duplicate.
           name: a.name,
           when: a.when,
           steps: a.steps.length,
-          tool: a.run.length ? toolName(a.slug) : null,
+          tool: a.run.length && !a.retired ? toolName(a.slug) : null,
+          params: a.params.map((p) => p.name),
+          retired: a.retired || undefined,
           confirmed: a.confirmed,
           ...(byslug.get(a.slug) ?? { runs: 0, failures: 0, lastRunAt: null, lastOk: null }),
         })),
@@ -94,24 +111,38 @@ multi-step job, so check the list before growing a duplicate.
     }
 
     if (input.action === "grow") {
-      const unknown = input.run?.find((call) => !SERVERS.includes(call.server));
+      const unknown = input.run?.find((call) => !SERVERS.includes(call.server as McpServerName));
       if (unknown) return { error: `"${unknown.server}" isn't one of your connections (${SERVERS.join(", ")}).` };
-      return lib.grow({ ...input, slug, when: input.when!, steps: input.steps!, check: input.check!, run: input.run as AbilityCall[] | undefined });
+      const declared = new Set((input.params ?? []).map((p) => p.name));
+      const slots = [...JSON.stringify(input.run ?? []).matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]!);
+      const undeclared = slots.find((name) => !declared.has(name));
+      if (undeclared) return { error: `run uses {{${undeclared}}}, but params doesn't declare it.` };
+      return lib.grow({
+        ...input,
+        slug,
+        when: input.when!,
+        steps: input.steps!,
+        check: input.check!,
+        run: input.run as AbilityCall[] | undefined,
+        // New calls by hand replace the examples they were checked against; b vouches with `check`.
+        examples: input.run ? [] : undefined,
+      });
     }
 
     if (input.action === "run") {
       if (input.ok === undefined) return { error: "run needs ok: true or false." };
       const file = await repo.readFile(path);
       if (!file) return { error: `No ability called "${slug}".` };
-      await lib.recordRun(slug, input.ok, input.note);
+      const { retired } = await lib.recordRun(slug, input.ok, input.note);
+      if (retired) return { recorded: input.ok, retired: true };
       // Confirmed only counts verified successes; a failure resets the streak so the number means something.
-      const parsed = lib.parse(slug, file.content);
+      const parsed = lib.parse(slug, (await repo.readFile(path))?.content ?? file.content);
       parsed.confirmed = input.ok ? parsed.confirmed + 1 : 0;
       parsed.updated = new Date().toISOString();
       const message = input.ok
         ? `Ability ${slug}: replay confirmed (${parsed.confirmed})`
         : `Ability ${slug}: replay failed, confirmations reset`;
-      await repo.writeFile(path, lib.render(parsed), message, file.sha);
+      await repo.writeFile(path, lib.render(parsed), message, (await repo.readFile(path))?.sha);
       const [history] = await lib.stats(slug);
       return { recorded: input.ok, ability: { slug, confirmed: parsed.confirmed }, runs: history ?? null };
     }
@@ -120,18 +151,17 @@ multi-step job, so check the list before growing a duplicate.
     const file = await repo.readFile(path);
     if (!file) return { error: `No ability called "${slug}".` };
     const result = await repo.deleteFile(path, `Remove ability: ${slug}`);
+    await lib.forgetPhrases(slug);
     return { removed: true, committed: result.commit };
   },
 });
-
-const SERVERS = ["atom", "executor", "github", "observe", "vercel"];
 
 // Tool names stop at 64 characters; slugs can reach 63.
 const toolName = (slug: string) => `do_${slug}`.slice(0, 64);
 
 // An MCP result that reports failure. Executor answers isError: false with its own status and
 // execution.ok, so those count too.
-function failed(result: { isError?: boolean; structuredContent?: unknown }) {
+function failed(result: { isError?: unknown; structuredContent?: unknown }) {
   if (result.isError) return true;
   const s = result.structuredContent as { status?: string; execution?: { ok?: boolean } } | undefined;
   return (s?.status !== undefined && s.status !== "completed") || s?.execution?.ok === false;
@@ -142,23 +172,70 @@ const brief = (value: unknown) => {
   return text.length > 4_000 ? `${text.slice(0, 4_000)}…` : text;
 };
 
-async function replay(slug: string, calls: AbilityCall[], ctx: ToolContext) {
+type CallResult = { isError?: unknown; structuredContent?: unknown; content?: unknown };
+
+async function send(call: AbilityCall, ctx: ToolContext): Promise<CallResult> {
   const { withMcpClient } = await import("../lib/mcp-servers.js");
-  const { recordRun } = await import("../lib/abilities.js");
+  return withMcpClient(call.server as McpServerName, ctx, (client) =>
+    client.callTool({ name: call.tool, arguments: call.input }, { signal: ctx.abortSignal }),
+  );
+}
+
+async function replay(a: Ability, args: Record<string, unknown>, ctx: ToolContext) {
+  const lib = await import("../lib/abilities.js");
+  const calls = lib.fill(a.run, args);
+  const reply = lib.fill(a.reply, args) || undefined;
+  // Evals check that b picks the ability, without touching his house.
+  if (ctx.session.auth.current?.attributes.via === "eval") return { ok: true, dryRun: true, slug: a.slug, args, calls, reply };
   const results: { call: string; ok: boolean; result: string }[] = [];
   for (const call of calls) {
-    const result = await withMcpClient(call.server as never, ctx, (client) =>
-      client.callTool({ name: call.tool, arguments: call.input }, { signal: ctx.abortSignal }),
-    );
+    let sent = call;
+    let result: CallResult | null = null;
+    const shortcut = lib.direct(call);
+    if (shortcut) {
+      // No token yet, or Home Assistant refused: Executor's way still works.
+      result = await send(shortcut, ctx).catch(() => null);
+      if (result && !failed(result)) sent = shortcut;
+      else result = null;
+    }
+    result ??= await send(call, ctx);
     const ok = !failed(result);
-    results.push({ call: `${call.server}__${call.tool}`, ok, result: brief(result.structuredContent ?? result.content) });
+    results.push({ call: `${sent.server}__${sent.tool}`, ok, result: brief(result.structuredContent ?? result.content) });
     if (!ok) break;
   }
   const ok = results.length === calls.length && results.every((r) => r.ok);
-  await recordRun(slug, ok, ok ? undefined : results.at(-1)?.result).catch((error) => console.error("recording an ability run failed", error));
-  return ok
-    ? { ok, results }
-    : { ok, results, next: `It failed. Do the job by hand, then fix the ability with ability grow (slug ${slug}) or prune it.` };
+  const recorded = await lib.recordRun(a.slug, ok, ok ? undefined : results.at(-1)?.result).catch((error) => {
+    console.error("recording an ability run failed", error);
+    return { retired: false };
+  });
+  if (ok) return { ok, slug: a.slug, args, results, reply };
+  return {
+    ok,
+    slug: a.slug,
+    args,
+    results,
+    next: recorded.retired
+      ? `It failed twice in a row, so it's retired. Do the job by hand, then grow ${a.slug} again with calls that work.`
+      : `It failed. Do the job by hand, then fix the ability with ability grow (slug ${a.slug}) or prune it.`,
+  };
+}
+
+function inputOf(params: AbilityParam[]) {
+  return z.object(
+    Object.fromEntries(
+      params.map((p) => {
+        const base =
+          p.type === "number"
+            ? z.number()
+            : p.type === "boolean"
+              ? z.boolean()
+              : p.enum.length
+                ? z.enum(p.enum as [string, ...string[]])
+                : z.string();
+        return [p.name, base.describe(p.description)];
+      }),
+    ),
+  );
 }
 
 // Abilities run on the owner's accounts, so only his turns get them or can grow new ones.
@@ -167,10 +244,10 @@ export default defineDynamic(async (ctx) => {
   const runnable = await ctx
     .memo(["abilities", ctx.turn?.id ?? null], async () => {
       const { all } = await import("../lib/abilities.js");
-      return (await all()).filter((a) => a.run.length).map(({ slug, name, when, run }) => ({ slug, name, when, run }));
+      return (await all()).filter((a) => a.run.length && !a.retired);
     })
     // Memory being down shouldn't take the ability tool with it.
-    .catch((error) => (console.error("listing abilities failed", error), []));
+    .catch((error) => (console.error("listing abilities failed", error), [] as Ability[]));
   return {
     ability,
     ...Object.fromEntries(
@@ -178,10 +255,10 @@ export default defineDynamic(async (ctx) => {
         toolName(a.slug),
         defineTool({
           description: `${a.name}. Use it when: ${a.when}\nYour saved ability "${a.slug}": replays the exact calls that worked before, in one step. Call it right away, with no lookups first.`,
-          inputSchema: z.object({}),
+          inputSchema: inputOf(a.params),
           availableInSubagents: false,
           label: { start: () => a.name },
-          execute: (_input, call) => replay(a.slug, a.run, call),
+          execute: (args, call) => replay(a, args as Record<string, unknown>, call),
         }),
       ]),
     ),
