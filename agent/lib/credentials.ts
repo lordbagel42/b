@@ -167,3 +167,19 @@ export async function redactAll() {
     return (text: string) => text;
   }
 }
+
+/**
+ * A connection's bearer token: the environment variable if the deployment sets one, else the stored
+ * credential of the same name, but only when its approved hosts cover the connection's URL. The value
+ * goes into the connection's request headers and never reaches the model.
+ */
+export async function connectionToken(name: string, url: string) {
+  const fromEnv = process.env[name];
+  if (fromEnv) return { token: fromEnv };
+  const stored = await loadCredentials([name]).catch(() => null);
+  const credential = stored?.get(name);
+  if (!credential) throw new Error(`${name} isn't set. Save it with the credentials tool (request, or import a key you hold).`);
+  const host = new URL(url).hostname;
+  if (!hostAllowed(host, credential.hosts)) throw new Error(`${name} isn't approved for ${host}; it may only go to ${credential.hosts.join(", ")}.`);
+  return { token: credential.value };
+}

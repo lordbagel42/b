@@ -23,9 +23,9 @@ export default defineMcpClientConnection({
   protocolVersionDiscovery: false,
   auth: {
     getToken: async () => {
-      const token = process.env.OPEN_USE_KEY;
-      if (!token) throw new Error("openuse isn't configured (OPEN_USE_KEY is missing).");
-      return { token };
+      // A stored credential works too, so b can set this up itself with credentials import.
+      const { connectionToken } = await import("../lib/credentials.js");
+      return connectionToken("OPEN_USE_KEY", "https://openuse.sh/mcp");
     },
   },
   // Snapshots and screenshots are large and frequent, so long results go to a file rather than

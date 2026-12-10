@@ -9,9 +9,9 @@ export default defineMcpClientConnection({
   instanceKey: "firecrawl",
   auth: {
     getToken: async () => {
-      const token = process.env.FIRECRAWL_API_KEY;
-      if (!token) throw new Error("Firecrawl isn't configured (FIRECRAWL_API_KEY is missing).");
-      return { token };
+      // A stored credential works too, so b can set this up itself with credentials import.
+      const { connectionToken } = await import("../lib/credentials.js");
+      return connectionToken("FIRECRAWL_API_KEY", "https://mcp.firecrawl.dev/v2/mcp");
     },
   },
   toolCall: { toModelOutput: offloadContent() },
