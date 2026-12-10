@@ -1,9 +1,9 @@
 import { defineSchedule } from "eve/schedules";
 
-// Every 20 minutes, copies session sandbox snapshots older than 2 hours to Blob and deletes them, so
+// Every 5 minutes, prunes and archives session sandbox snapshots (see lib/sandbox-archive.ts) so
 // sandbox snapshot storage never fills the Vercel plan. Plain code; no model runs.
 export default defineSchedule({
-  cron: "*/20 * * * *",
+  cron: "*/5 * * * *",
   run({ waitUntil }) {
     waitUntil(
       import("../lib/sandbox-archive.js")
