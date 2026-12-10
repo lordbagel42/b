@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """b's speaker: say "Hey B" near this machine and talk with b out loud, like a smart speaker.
 
-Vosk listens for the wake phrase offline. On a wake it chimes and opens a conversation with the
-"b (Inspiron speaker)" ElevenLabs agent, whose Custom LLM is b itself, so b keeps its memory and
-tools. The conversation ends after a quiet spell and the speaker goes back to listening.
+Vosk listens for the wake phrase offline. On a wake it chimes and opens b's voice socket
+(/eve/v1/voice/stream), where b transcribes, runs the turn with its memory and tools, and speaks
+the answer. Vosk also finds where each thing you say ends, and only those utterances are sent. The
+conversation ends after a quiet spell and the speaker goes back to listening.
 
 The mic is muted while b talks, so b never hears itself through the speakers: to cut b off, wait
-for it to finish. Mic audio said right after the wake phrase is kept and sent once the
-conversation connects, so "Hey B, what time is it" works in one breath.
+for it to finish. Audio from just before the wake was confirmed is sent with the first utterance,
+so "Hey B, what time is it" works in one breath.
 
 It serves what it's doing on STATUS_PORT for the mission-control TUI: waiting (for "Hey B"),
 connecting, listening (with when it gives up), thinking, or speaking, plus the recent transcript.
@@ -25,20 +26,21 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pyaudio
-from elevenlabs.client import ElevenLabs
-from elevenlabs.conversational_ai.conversation import AudioInterface, Conversation
 from vosk import KaldiRecognizer, Model, SetLogLevel
+from websockets.exceptions import ConnectionClosed
+from websockets.sync.client import connect
 
 RATE = 16000
 CHUNK = 1600  # 100 ms
-AGENT_ID = os.environ["B_SPEAKER_AGENT_ID"]
-API_KEY = os.environ.get("ELEVENLABS_API_KEY") or None  # only needed once the agent requires auth
+TOKEN = os.environ["B_VOICE_TOKEN"]
+SOCKET = os.environ.get("B_SPEAKER_URL", "wss://b.raygen.dev") + "/eve/v1/voice/stream?rate=16000&device=speaker"
 MODEL = os.environ.get("B_SPEAKER_VOSK_MODEL", "/opt/b-speaker/vosk-model")
 IDLE_SECONDS = float(os.environ.get("B_SPEAKER_IDLE_SECONDS", "15"))  # quiet time that ends a conversation
 ANSWER_SECONDS = 120  # how long to wait for b to answer something it was asked
 # GET /status returns what the speaker is doing, for the mission-control TUI on the b VM. LAN only.
 STATUS_PORT = int(os.environ.get("B_SPEAKER_STATUS_PORT", "8791"))
 ECHO_TAIL = 0.4  # seconds the mic stays muted after b's audio, for buffering and room echo
+PREROLL = 10  # chunks (1 s) kept before speech starts, so its first syllable isn't clipped
 
 # Restricting Vosk to a few phrases makes it fast and accurate. The extra words are decoys: without
 # them, near misses such as "baby" or "hey babe" are forced onto "hey b".
@@ -91,7 +93,7 @@ WAKE_CHIME = tone(660, 990)
 DONE_CHIME = tone(990, 660)
 
 
-class Speaker(AudioInterface):
+class Speaker:
     """Owns the mic and speakers for the whole run; each conversation borrows them."""
 
     def __init__(self):
@@ -99,7 +101,6 @@ class Speaker(AudioInterface):
         self.mic = pa.open(format=pyaudio.paInt16, channels=1, rate=RATE, input=True, frames_per_buffer=CHUNK)
         self.out = pa.open(format=pyaudio.paInt16, channels=1, rate=RATE, output=True, frames_per_buffer=CHUNK)
         self.queue: queue.Queue[tuple[bytes, bool]] = queue.Queue()
-        self.listener = None
         self.agent_busy = False
         self.muted_until = 0.0
         self.last_output = 0.0
@@ -114,23 +115,9 @@ class Speaker(AudioInterface):
     def chime(self, sound):
         self.queue.put((sound, False))
 
-    # AudioInterface, called by the ElevenLabs conversation.
-    def start(self, input_callback):
-        self.listener = input_callback
-
-    def stop(self):
-        self.listener = None
-
     def output(self, audio):
         self.agent_busy = True
         self.queue.put((audio, True))
-
-    def interrupt(self):
-        try:
-            while True:
-                self.queue.get_nowait()
-        except queue.Empty:
-            pass
 
     def _play(self):
         while True:
@@ -176,74 +163,65 @@ class Status:
         self.doc = {**self.doc, "lines": [*self.doc["lines"], {"t": time.time(), "who": who, "text": text}][-20:]}
 
 
-def converse(client, model, speaker, status, recent):
+def converse(model, speaker, status, recent):
     speaker.chime(WAKE_CHIME)
-    ended = threading.Event()
+    status.set("connecting")
     state = {"last": time.monotonic(), "waiting": False}
-    # Counts speech still in progress as activity, so a long sentence isn't cut off: ElevenLabs only
-    # reports what was said once the speaker finishes.
-    speech = KaldiRecognizer(model, RATE)
+    with connect(SOCKET, additional_headers={"authorization": f"Bearer {TOKEN}"}, max_size=None) as ws:
 
-    def heard(text):
-        if not re.search(r"\w", text):
-            return  # ElevenLabs sends "..." for silence
-        log.info("you: %s", text)
-        status.line("you", text)
-        state.update(last=time.monotonic(), waiting=True)
+        def receive():
+            try:
+                for message in ws:
+                    if isinstance(message, bytes):
+                        speaker.output(message)
+                        continue
+                    event = json.loads(message)
+                    if event.get("type") in ("heard", "said"):
+                        who = "you" if event["type"] == "heard" else "b"
+                        log.info("%s: %s", who, event["text"])
+                        status.line(who, event["text"])
+                    elif event.get("type") == "turn":
+                        state.update(last=time.monotonic(), waiting=event["state"] == "start")
+            except ConnectionClosed as closed:
+                log.info("socket closed: %s", closed)
 
-    def answered(text):
-        log.info("b: %s", text)
-        status.line("b", text)
-        state["last"] = time.monotonic()
-
-    # b's turn starts and stops here. agent_response can't tell: ElevenLabs sends it after b's first
-    # sentence when b pauses to use a tool, and the speaker used to hang up mid-answer.
-    def responding(text, part):
-        if part.value in ("start", "stop"):
-            state.update(last=time.monotonic(), waiting=part.value == "start")
-
-    conversation = Conversation(
-        client,
-        AGENT_ID,
-        user_id="inspiron",
-        requires_auth=API_KEY is not None,
-        audio_interface=speaker,
-        callback_user_transcript=heard,
-        callback_agent_response=answered,
-        callback_agent_chat_response_part=responding,
-        callback_disconnect=lambda details: ended.set(),
-    )
-    conversation.start_session()
-    # What was said before the conversation connected, starting a second before the wake was
-    # confirmed: Vosk confirms "hey b" a beat late, and the request often follows without a pause.
-    early = list(recent)
-    while not ended.is_set():
-        audio = speaker.read()
-        if speaker.muted():
-            audio = bytes(len(audio))
-        else:
+        threading.Thread(target=receive, daemon=True).start()
+        speech = KaldiRecognizer(model, RATE)
+        # The audio from before the wake was confirmed often holds the request itself.
+        utterance = list(recent)
+        for chunk in utterance:
+            speech.AcceptWaveform(chunk)
+        preroll = deque(maxlen=PREROLL)
+        while True:
+            audio = speaker.read()
+            if speaker.muted():
+                audio = bytes(len(audio))
             done = speech.AcceptWaveform(audio)
-            if json.loads(speech.Result() if done else speech.PartialResult())["text" if done else "partial"]:
+            words = json.loads(speech.Result())["text"] if done else json.loads(speech.PartialResult())["partial"]
+            if words and not utterance:
+                utterance = list(preroll)  # speech just started
+            if utterance:
+                utterance.append(audio)
                 state["last"] = time.monotonic()
-        if speaker.listener:
-            for chunk in early:
-                speaker.listener(chunk)
-            early.clear()
-            speaker.listener(audio)
-        elif len(early) < 100:
-            early.append(audio)
-        quiet = time.monotonic() - max(state["last"], speaker.last_output)
-        if not speaker.listener:
-            status.set("connecting")
-        elif speaker.agent_busy:
-            status.set("speaking")
-        elif state["waiting"]:
-            status.set("thinking")
-        else:
-            status.set("listening", closes_in=IDLE_SECONDS - quiet)
-        if not speaker.agent_busy and quiet > (ANSWER_SECONDS if state["waiting"] else IDLE_SECONDS):
-            conversation.end_session()
-    conversation.wait_for_session_end()
+            else:
+                preroll.append(audio)
+            if done:
+                if words:
+                    # Vosk heard the end of something said: send it, and b answers it.
+                    for chunk in utterance:
+                        ws.send(chunk)
+                    ws.send(json.dumps({"type": "end"}))
+                    state.update(last=time.monotonic(), waiting=True)
+                utterance = []
+            quiet = time.monotonic() - max(state["last"], speaker.last_output)
+            if speaker.agent_busy:
+                status.set("speaking")
+            elif state["waiting"]:
+                status.set("thinking")
+            else:
+                status.set("listening", closes_in=IDLE_SECONDS - quiet)
+            if not speaker.agent_busy and not utterance and quiet > (ANSWER_SECONDS if state["waiting"] else IDLE_SECONDS):
+                break
     speaker.chime(DONE_CHIME)
 
 
@@ -253,7 +231,6 @@ def main():
     status = Status()
     model = Model(MODEL)
     speaker = Speaker()
-    client = ElevenLabs(api_key=API_KEY)
     log.info('listening for "Hey B"')
     while True:
         status.set("waiting")
@@ -269,7 +246,7 @@ def main():
                 break
         log.info("wake")
         try:
-            converse(client, model, speaker, status, recent)
+            converse(model, speaker, status, recent)
         except Exception:
             log.exception("conversation failed")
             time.sleep(2)
