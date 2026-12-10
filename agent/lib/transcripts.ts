@@ -124,6 +124,31 @@ export async function search(
   return { hits: await run(anyOf.join(" or ")), matched: "any word" };
 }
 
+// Lines from other conversations that contain every meaningful word of `text`, for recall. Only the
+// owner's own words and b's replies: not workers, webhooks, his coding agent, or guests.
+export async function related(query: { text: string; excludeSession: string; limit: number }, signal?: AbortSignal) {
+  // Postgres stems the words itself.
+  const { words: meaningful } = await import("./relevant.js");
+  const words = [...new Set(meaningful(query.text))];
+  // One word matches too much of the record to be worth carrying.
+  if (words.length < 2) return [];
+  signal?.throwIfAborted();
+  const client = await db();
+  const { rows } = await client.query(
+    `SELECT created_at, session_id, place, app, author, role, text
+     FROM b_transcript, plainto_tsquery('english', $1) q
+     WHERE search @@ q
+       AND session_id <> $2
+       AND created_at > now() - interval '90 days'
+       AND (app IS NULL OR app NOT IN ('worker', 'worker-report', 'events', 'mcp', 'eval'))
+       AND (role = 'assistant' OR author LIKE '%(owner)' OR author LIKE 'voice:owner %')
+     ORDER BY ts_rank(search, q) DESC, created_at DESC
+     LIMIT $3`,
+    [words.join(" "), query.excludeSession, query.limit],
+  );
+  return rows.map(hit);
+}
+
 // The most recent conversations, newest first, with who spoke and how each ended, so b can pick
 // up "our iMessage conversation" from another app.
 export async function recent(query: { app?: string; hours: number; limit: number }, signal?: AbortSignal) {

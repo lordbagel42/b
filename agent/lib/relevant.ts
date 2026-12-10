@@ -3,23 +3,49 @@
 // way; without it, a note b wrote ("strip light means light.h612d") sat in a file b never opened
 // and every call started from scratch.
 //
-// Plain BM25 over note chunks: a chunk is one line (a bullet or a paragraph line, as b writes
-// notes), carrying its file and nearest heading so a snippet makes sense on its own.
+// This file is the keyword half: BM25 over note chunks. lib/recall.ts adds embeddings and past
+// conversations. A chunk is one line of a note (b writes notes as bullets) carrying its file and
+// nearest heading, so a snippet makes sense on its own; a very long line splits at sentences.
 
 export type Chunk = { path: string; heading: string; text: string };
 
 const STOP = new Set(
-  "a an and are as at be but by can do does for from had has have he her his how i i'm if in is it it's its just like me my no not of on or our she so that the their them then there they this to too um uh up us was we what when where which who why will with would you your yeah okay ok please hey b can you could".split(
+  "a about an and any are as at be but by can do does for from get got had has have he her his how i i'm if in is it it's its just know let like me my no not of on or our she so some tell that the their them then there they this to too um uh up us was we what when where which who why will with would you your yeah okay ok please hey b can you could".split(
     " ",
   ),
 );
 
-// Lowercase words with a crude plural/verb ending strip, so "lights" finds "light" and "turned" finds "turn".
-export function terms(text: string) {
+/** The meaningful words of a text, lowercase, without filler. */
+export function words(text: string) {
   return (text.toLowerCase().match(/[a-z0-9][a-z0-9._-]*/g) ?? [])
     .map((word) => word.replace(/[._-]+$/, ""))
-    .filter((word) => word.length > 1 && !STOP.has(word))
-    .map((word) => (word.length > 4 ? word.replace(/(ing|ed|es|s)$/, "") : word));
+    .filter((word) => word.length > 1 && !STOP.has(word));
+}
+
+// Words with a crude plural/verb ending strip, so "lights" finds "light" and "turned" finds "turn".
+export function terms(text: string) {
+  return words(text).map((word) => (word.length > 4 ? word.replace(/(ing|ed|es|s)$/, "") : word));
+}
+
+const LONG = 500;
+const PIECE = 400;
+
+// A long line becomes pieces of whole sentences, each under PIECE characters where it can be.
+function pieces(line: string) {
+  if (line.length <= LONG) return [line];
+  // Split after sentence punctuation followed by a space, so ".200" and "1.2" stay whole.
+  const sentences = line.split(/(?<=[.;!?])\s+/);
+  const out: string[] = [];
+  let current = "";
+  for (const sentence of sentences.map((s) => s.trim()).filter(Boolean)) {
+    if (current && current.length + sentence.length + 1 > PIECE) {
+      out.push(current);
+      current = "";
+    }
+    current = current ? `${current} ${sentence}` : sentence;
+  }
+  if (current) out.push(current);
+  return out;
 }
 
 export function chunks(path: string, content: string): Chunk[] {
@@ -33,21 +59,21 @@ export function chunks(path: string, content: string): Chunk[] {
       heading = h[1]!.trim();
       continue;
     }
-    out.push({ path, heading, text: line });
+    for (const text of pieces(line)) out.push({ path, heading, text });
   }
   return out;
 }
 
-/** The `limit` chunks that best match `query`, best first, within `budget` characters. */
-export function rank(query: string, all: Chunk[], opts: { limit: number; budget: number }) {
+/** BM25 score of each chunk for `query`, in the chunks' order; 0 where nothing matches. */
+export function bm25(query: string, all: Chunk[]) {
   const want = [...new Set(terms(query))];
-  if (!want.length || !all.length) return [];
+  if (!want.length || !all.length) return all.map(() => 0);
   const docs = all.map((chunk) => terms(`${chunk.heading} ${chunk.text}`));
   const avg = docs.reduce((sum, doc) => sum + doc.length, 0) / docs.length || 1;
   const df = new Map(want.map((term) => [term, docs.filter((doc) => doc.includes(term)).length]));
   const k1 = 1.2;
   const b = 0.75;
-  const scored = docs.map((doc, i) => {
+  return docs.map((doc) => {
     let score = 0;
     for (const term of want) {
       const tf = doc.filter((word) => word === term).length;
@@ -56,12 +82,18 @@ export function rank(query: string, all: Chunk[], opts: { limit: number; budget:
       const idf = Math.log(1 + (docs.length - n + 0.5) / (n + 0.5));
       score += (idf * tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * doc.length) / avg));
     }
-    return { chunk: all[i]!, score };
+    return score;
   });
+}
+
+/** The best-scoring chunks, best first, up to `limit` and `budget` characters. */
+export function pick(all: Chunk[], scores: number[], opts: { limit: number; budget: number; min: number }) {
   const picked: Chunk[] = [];
   let used = 0;
-  for (const { chunk, score } of scored.filter((s) => s.score > 0).sort((x, y) => y.score - x.score)) {
+  const order = scores.map((score, i) => ({ score, i })).filter((s) => s.score > opts.min).sort((x, y) => y.score - x.score);
+  for (const { i } of order) {
     if (picked.length >= opts.limit) break;
+    const chunk = all[i]!;
     if (used + chunk.text.length > opts.budget) continue;
     picked.push(chunk);
     used += chunk.text.length;
