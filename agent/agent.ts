@@ -9,10 +9,20 @@ const model = "deepseek/deepseek-v4.1-flash";
 // so eve needs its window; every model Nexus routes to has at least 1M tokens.
 const fireworks = { model: "vmc/fireworks", modelContextWindowTokens: 1_000_000 };
 
+// A chat is one long-lived session per person, so it grows until something stops it. eve's default
+// compaction threshold is 0.9 of the context window, which on a 1M-token model means ~900K before
+// the first summary — in practice, never. At 0.5 the session summarizes once it passes ~500K,
+// which keeps prefill short and prompt-cache effective while still leaving more context than any
+// single conversation needs. The durable record lives in memory notes, not in the raw turns: the
+// dream re-reads the transcripts and keeps the notes current, so compacting away the oldest turns
+// no longer loses anything that mattered.
+const compaction = { threshold: 0.5 };
+
 // Even its default effort spends a few hundred reasoning tokens on a one-line chat reply, so b
 // answers without reasoning until the turn shows it needs some: b called `think`, or the turn
 // has grown into multi-step tool work. Background workers always reason: nobody waits on them.
 export default defineAgent({
+  compaction,
   model: defineDynamic(async (ctx) => {
     if (ctx.session.auth.current?.attributes.via === "worker") return { model, reasoning: "provider-default" };
     const messages = await ctx.messages();
