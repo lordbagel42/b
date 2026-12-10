@@ -297,17 +297,24 @@ async function gather(input: ChannelContextInput): Promise<Snapshot | null> {
     call(input.request, "conversations.history", { channel: input.channelId, limit: HISTORY_LIMIT }, deadline),
     channelLabel(input.request, input.channelId, deadline),
   ]);
-  const threads = pickThreads(threadsFromHistory((history?.messages ?? []) as SlackMessageLike[]), [input.triggerTs]);
-  if (threads.length === 0) return null;
-  const tailed = await Promise.all(
-    threads.map((thread) => withReplies(input.request, input.channelId, thread, currentThreadTs, deadline)),
+  const all = threadsFromHistory((history?.messages ?? []) as SlackMessageLike[]);
+  // Replies cost a call each, so only the threads worth showing get them: not the one that pinged b.
+  const chosen = pickThreads(all, [input.triggerTs]);
+  if (chosen.length === 0) return null;
+  const tailed = new Map<string, ChannelThread>();
+  const fetched = await Promise.all(
+    chosen.map((thread) => withReplies(input.request, input.channelId, thread, currentThreadTs, deadline)),
   );
+  for (const thread of fetched) tailed.set(thread.root.ts ?? "", thread);
+  // Every thread history mentioned stays in the snapshot, so a ping a moment later in the same
+  // channel can still see the one it triggered first.
+  const threads = all.map((thread) => tailed.get(thread.root.ts ?? "") ?? thread);
   const userIds = new Set<string>();
-  for (const thread of tailed) {
+  for (const thread of threads) {
     if (thread.root.user) userIds.add(thread.root.user);
     for (const reply of thread.replies) if (reply.user) userIds.add(reply.user);
   }
-  return { label, threads: tailed, names: await resolveNames(input.request, userIds, deadline), at: Date.now() };
+  return { label, threads, names: await resolveNames(input.request, userIds, deadline), at: Date.now() };
 }
 
 export type ChannelContextInput = {
