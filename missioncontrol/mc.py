@@ -54,6 +54,17 @@ MC_CONFIG = "/etc/b-satellite/config.json"   # satellite id + pairing secret
 POLL_S = 5.0
 
 
+# --- the "Hey B" speaker on the Inspiron serves what it's doing here ---------------------------
+SPEAKER_URL = "http://192.168.0.8:8791/status"
+VOICE_STATES = {
+    "starting": ("…", "yellow", "starting up"),
+    "waiting": ("◌", "dim", 'say "Hey B"'),
+    "connecting": ("◎", "yellow", "connecting"),
+    "listening": ("●", "bright_green", "listening"),
+    "thinking": ("◆", "bright_magenta", "b is working on it"),
+    "speaking": ("▶", "bright_cyan", "b is talking"),
+}
+
 # ---------------------------------------------------------------- helpers
 
 
@@ -157,7 +168,9 @@ class MissionControl(App):
     #hdr-up    { width: auto; color: #d75fd7; }
     #hdr-bolt  { width: auto; margin-right: 2; }
     #cols { height: 1fr; layout: horizontal; }
-    #sys    { width: 25%; }
+    #left   { width: 25%; height: 1fr; }
+    #sys    { height: 1fr; }
+    #voice  { height: 1fr; border-title-color: #ffaf00; }
     #center { width: 1fr; }
     #right  { width: 23%; }
     .col { border: round $accent; background: #0d141d; padding: 0 1; height: 1fr; }
@@ -202,6 +215,8 @@ class MissionControl(App):
         self._seen = set()
         self._seen_order = []
         self.pi_rtt = None
+        # the "Hey B" speaker on the Inspiron (speaker/ in the b repo)
+        self.voice = None
 
     # ---------------------------------------------------- compose / mount
     def compose(self) -> ComposeResult:
@@ -212,11 +227,13 @@ class MissionControl(App):
             yield Static("", id="hdr-up")
             yield Static("⚡", id="hdr-bolt")
         with Static(id="cols"):
-            with Static(id="sys", classes="col"):
-                yield Static("", id="cpu")
-                yield Static("CPU HISTORY 60s", id="sparklbl")
-                yield Sparkline([], id="spark")
-                yield Static("", id="res")
+            with Static(id="left"):
+                with Static(id="sys", classes="col"):
+                    yield Static("", id="cpu")
+                    yield Static("CPU HISTORY 60s", id="sparklbl")
+                    yield Sparkline([], id="spark")
+                    yield Static("", id="res")
+                yield Static("", id="voice", classes="col")
             with Static(id="center"):
                 yield RichLog(markup=True, id="mlog", classes="col")
             with Static(id="right"):
@@ -226,7 +243,7 @@ class MissionControl(App):
 
     def on_mount(self) -> None:
         # titles on the four panels
-        titles = {"#sys": "SYSTEM", "#mlog": "MISSION LOG",
+        titles = {"#sys": "SYSTEM", "#voice": "VOICE · HEY B", "#mlog": "MISSION LOG",
                   "#fleet": "FLEET", "#todo": "NEXT UP"}
         for sel, title in titles.items():
             self.query_one(sel).border_title = title
@@ -243,6 +260,7 @@ class MissionControl(App):
         self.set_interval(30.0, self.net_delta)
         self.set_interval(60.0, self.heartbeat)
         self.run_worker(self.mc_poll(), group="mcpoll", exclusive=False)
+        self.run_worker(self.voice_poll(), group="voice", exclusive=False)
         # probe pi immediately rather than waiting for the first 30s tick
         self.run_worker(self._probe_fleet(), exclusive=False)
         # live event mirror: tail events.jsonl forever
@@ -577,6 +595,48 @@ class MissionControl(App):
         elif rtt and rtt[0] is False:
             out.append(Text.assemble(("   pi ", "dim"), ("unreachable", "bright_red")))
         return Text("\n").join(out)
+
+    # ---------------------------------------------------- voice (Inspiron speaker)
+    async def voice_poll(self) -> None:
+        """Worker: fetch the speaker's state twice a second; None while it can't be reached."""
+        def fetch():
+            with urllib.request.urlopen(SPEAKER_URL, timeout=2) as r:
+                return json.loads(r.read().decode())
+        while True:
+            try:
+                self.voice = await asyncio.to_thread(fetch)
+            except Exception:
+                self.voice = None
+            self.query_one("#voice", Static).update(self.render_voice())
+            await asyncio.sleep(0.5)
+
+    def render_voice(self) -> Text:
+        """What the speaker is doing right now, then the latest lines of the conversation that fit."""
+        v = self.voice
+        if v is None:
+            return Text.assemble(("○ ", "bright_red"), ("speaker offline", "dim"))
+        mark, colour, label = VOICE_STATES.get(v.get("state"), ("?", "dim", v.get("state", "?")))
+        head = Text.assemble((f"{mark} ", colour), (label, f"bold {colour}"))
+        if v.get("state") == "listening" and v.get("closes_at"):
+            head.append(f" · stops in {max(0, int(v['closes_at'] - time.time()))}s", "dim")
+        elif v.get("state") == "waiting" and v.get("since"):
+            head.append(f" · idle {int((time.time() - v['since']) // 60)}m", "dim")
+        size = self.query_one("#voice", Static).content_size
+        width, rows = max(10, size.width), max(1, size.height - 2)
+        lines, used = [], 0
+        for line in reversed(v.get("lines") or []):
+            who = "you" if line.get("who") == "you" else "b"
+            text = f"{who} › {line.get('text', '')}"
+            need = -(-len(text) // width)  # wrapped rows, rounded up
+            if used + need > rows:
+                break
+            used += need
+            old = time.time() - line.get("t", 0) > 300
+            lines.insert(0, Text.assemble(
+                (f"{who} › ", "dim" if old else ("bright_yellow" if who == "you" else "bright_cyan")),
+                (line.get("text", ""), "dim" if old else ""),
+            ))
+        return Text("\n").join([head, Text(), *lines])
 
     def render_todo(self) -> Text:
         """NEXT UP is the board: open tasks, most important first."""
