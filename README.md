@@ -12,9 +12,30 @@ eve dev
 
 The development TUI opens an interactive session where you can send messages to your agent.
 
-Start by editing `agent/instructions.md` to define the agent's identity, purpose, tone, and response guidelines. Configure its model and runtime behavior in `agent/agent.ts`.
+Start by editing `agent/instructions.md` to define your agent's identity, purpose, tone, and response guidelines. Configure its model and runtime behavior in `agent/agent.ts`.
 
 Add capabilities under `agent/`, including tools, connections, channels, skills, subagents, and schedules. eve reloads your changes as you work.
+
+## The phone voice
+
+Calls are answered by an ElevenLabs Conversational AI agent that streams each turn to
+`agent/channels/voice.ts` (the Custom LLM route), so the thinking and tools are this app's while
+ElevenLabs supplies ears, mouth and turn taking.
+
+The **voice itself lives on ElevenLabs' side**, so changing how b sounds on a call is not a code
+change. What is in the repo is the preset: `agent/lib/phone-voice.ts` records which voice, model and
+delivery settings the agent should use, and one command pushes it.
+
+```bash
+pnpm voice --list          # the presets, and which one is the default
+pnpm voice                 # apply the default
+pnpm voice george          # apply another preset
+pnpm voice --dry-run george  # show the request without sending it
+```
+
+It needs `ELEVENLABS_API_KEY` (a Conversational AI scoped key is enough) and prints what ElevenLabs
+reports back, so a silent no-op shows up as a mismatch instead of a mystery. The agent ID is
+`PHONE_AGENT_ID` in the same file; `--agent <id>` overrides it for a trial agent.
 
 ## Learn more
 
