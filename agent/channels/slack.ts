@@ -92,6 +92,13 @@ export const nativeStreaming = defineSlackRenderer({
     return tasks.length > 0 && tasks.every((call) => call.name === "on_satellite") ? null : next(card);
   },
   events: {
+    // eve re-sends the thread status ("Thinking...") at every model call to keep it from expiring, and
+    // in a channel thread Slack shows each re-send as another line. Refresh it at most every 90 seconds.
+    async "model.started"(event, ctx, next) {
+      const shown = (ctx.channel.state as { threadStatus?: { atMs: number } | null }).threadStatus;
+      if (shown && Date.now() - shown.atMs < 90_000) return;
+      await next();
+    },
     async "content.delta"(event, ctx, next) {
       const { slack, state: raw } = ctx.channel;
       const state = raw as StreamState;
