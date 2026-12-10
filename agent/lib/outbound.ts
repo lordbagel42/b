@@ -1,5 +1,7 @@
 // Where b's outbound messages and files go: Slack, WhatsApp, iMessage, or SMS, picked the same way for
 // send_message and post_file.
+import { isScheduleAuth } from "eve/schedules";
+
 import { isOwner as isOwnerPrincipal, ownerSmsNumber } from "./owner";
 
 export type App = "slack" | "whatsapp" | "imessage" | "sms";
@@ -13,7 +15,10 @@ const OWNER_HANDLE: Record<App, string | undefined> = {
   sms: ownerSmsNumber,
 };
 
-type Caller = { authenticator?: string; principalId?: string; attributes?: Record<string, unknown> } | null | undefined;
+type Caller =
+  | { authenticator?: string; principalId?: string; principalType?: string; attributes?: Record<string, unknown> }
+  | null
+  | undefined;
 type File = { data: Buffer; filename: string };
 export type Destination = { app: App; threadId: string; to: string };
 
@@ -26,9 +31,16 @@ export async function resolve(caller: Caller, app: App | "current", to: string):
   const chosen = app === "current" ? callerApp : app;
   if (!chosen) return { error: "This conversation isn't on Slack, WhatsApp, iMessage, or SMS; name the app." };
   const owner = isOwnerPrincipal(caller) || caller?.attributes?.role === "owner";
-  const target = to.trim() || (chosen === callerApp ? caller?.principalId : owner ? OWNER_HANDLE[chosen] : undefined);
+  // A scheduled run is b acting for itself, with nobody in the conversation. It may report to the
+  // owner and to nobody else: the handle comes from his own env, never from the call. That is what
+  // lets the optimizer DM him a line about what it shipped without opening a door to anyone.
+  const scheduled = isScheduleAuth(caller as Parameters<typeof isScheduleAuth>[0]);
+  const target = to.trim() || (chosen === callerApp ? caller?.principalId : owner || scheduled ? OWNER_HANDLE[chosen] : undefined);
   if (!target) return { error: `No recipient on ${chosen}: pass \`to\`.` };
-  if (!owner && target !== caller?.principalId) {
+  if (scheduled && target !== OWNER_HANDLE[chosen]) {
+    return { error: "A scheduled run can only message your owner. Nothing was sent." };
+  }
+  if (!owner && !scheduled && target !== caller?.principalId) {
     return { error: "Only your owner can have you message other people. You can message the person you're talking to." };
   }
   if (chosen === "slack") {
