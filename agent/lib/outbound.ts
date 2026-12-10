@@ -65,6 +65,20 @@ export async function resolve(caller: Caller, app: App | "current", to: string):
 }
 
 /**
+ * The chat this conversation's replies post into: the Photon chat, the SMS number, or the Slack
+ * thread b is answering in. Null when replies don't go to a chat, such as on a call or for a worker.
+ */
+export async function currentChat(caller: Caller, metadata: unknown): Promise<{ app: App; threadId: string } | null> {
+  const meta = metadata as { adapterName?: string | null; threadId?: string | null } | undefined;
+  const photonApp = (["whatsapp", "imessage"] as const).find((a) => a === caller?.authenticator);
+  if (meta?.adapterName === "photon" && meta.threadId && photonApp) return { app: photonApp, threadId: meta.threadId };
+  if (caller?.authenticator === "sms" && caller.principalId) return { app: "sms", threadId: caller.principalId };
+  const { slackThreadId } = await import("./slack-bot.js");
+  const threadId = await slackThreadId(metadata);
+  return threadId ? { app: "slack", threadId } : null;
+}
+
+/**
  * Posts text and files to a chat thread. Where the app refuses attachments, each file goes as a
  * download link b hosts for a week instead, so a file reaches every app.
  */

@@ -7,6 +7,7 @@ export default defineTool({
   description:
     "Send a message to someone or somewhere through one of your channels, outside the current conversation: Slack, WhatsApp, iMessage, or SMS. " +
     "Use it when asked to DM someone, message a person, or post in a channel, such as \"dm me this\" or \"text me on iMessage\". " +
+    "Never use it to answer in this conversation: your reply already goes here, so it would arrive twice. " +
     "Pass channel \"current\" to use the app this conversation is on. On Slack, `to` is a user ID like U08R4KDL6UF for a DM, or a channel ID like C0123ABC. " +
     "On WhatsApp `to` is a phone number like +12085550123; on iMessage a phone number or Apple ID email. WhatsApp and iMessage only reach people who have messaged you there before. On SMS `to` is any phone number like +12085550123. " +
     "Pass to \"\" to message the person you're talking to, or your owner on another app. Only your owner can have you message anyone other than themselves.",
@@ -17,9 +18,14 @@ export default defineTool({
     text: z.string().min(1).describe("The message, in markdown."),
   }),
   async execute({ channel, to, text }, ctx) {
-    const { post, resolve } = await import("../lib/outbound.js");
+    const { currentChat, post, resolve } = await import("../lib/outbound.js");
     const destination = await resolve(ctx.session.auth.current, channel, to);
     if ("error" in destination) return { sent: false, error: destination.error };
+    // b's reply already posts to this chat, so a send here arrives twice: once from the tool, once as the reply.
+    const here = await currentChat(ctx.session.auth.current, ctx.channel?.metadata);
+    if (here?.app === destination.app && here.threadId === destination.threadId) {
+      return { sent: false, error: "That's this conversation, and your reply already goes there. Nothing was sent: write it as your reply instead." };
+    }
     const { messageId } = await post(destination.app, destination.threadId, text);
     return { sent: true, channel: destination.app, to: destination.to, messageId };
   },
