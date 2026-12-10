@@ -56,7 +56,9 @@ export default defineDynamic((ctx) => {
         "send_message to channel \"imessage\" (or post_file). Approvals and choices you need from him are texted to him " +
         "automatically as buttons; tell him to check his phone. When he asks for something to happen by text or after the call, start it now with your tools " +
         '(send_message to channel "imessage" texts him) instead of only promising. He can talk over you to cut you off. ' +
-        "After he hangs up you get one more turn to finish what is open.",
+        "Each thing he says comes with a header saying the call is live and how long it's been up. When the line closes you get " +
+        "one more turn saying so, and nobody hears it. A call you place with start_call is a separate call: only its call_id " +
+        "and get_call say whether it rang or connected, so never claim a phone is ringing without them.",
     });
   }
   if (caller.attributes.via === "worker") {

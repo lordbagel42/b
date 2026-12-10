@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { defineChannel, POST, type RouteHandlerArgs } from "eve/channels";
 
-import { UNSENT_PROMISE_MARKER } from "../lib/call-ends";
+import { UNSENT_PROMISE_MARKER, callEnded } from "../lib/call-ends";
 import { bearerMatches, delegateAuth } from "../lib/owner";
 
 // An OpenAI-compatible Chat Completions endpoint for the ElevenLabs phone agent's Custom LLM, so a
@@ -54,12 +54,7 @@ type Device = keyof typeof FILLER;
 
 // The wake-up a call gets once it has gone quiet: nobody hears this turn, so promises made on the
 // call are kept through other apps. ElevenLabs never tells b a call ended, so silence stands in.
-const CALL_ENDED = [
-  "[The voice conversation above (a phone call, or the speaker in his room) has ended: nothing has been said on it for a few minutes. Nobody hears what you write in this turn.]",
-  "If you told your owner during it that you'd text him, send details, or do something afterwards, do it now:",
-  'text him with send_message (channel "imessage", to ""), and start any work you promised.',
-  "If nothing was left open, do nothing and reply with just: nothing open.",
-].join("\n");
+const CALL_ENDED = callEnded();
 
 // Starts with the marker memory.ts checks, so this turn is never flagged again.
 const UNSENT_PROMISE = [

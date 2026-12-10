@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { WS, defineChannel, type WebSocketMessage, type WebSocketPeer } from "eve/channels";
 
 import { SAMPLE_RATE, level, speak, transcribePcm } from "../lib/voice-audio.js";
+import { callEnded } from "../lib/call-ends";
 import { bearerMatches, delegateAuth } from "../lib/owner";
 
 // The phone line, after ElevenLabs.
@@ -70,7 +71,19 @@ type Call = {
   turns: number;
   hushed: number;
   closed: boolean;
+  /** When the line connected, and the b conversation once the first turn starts one. */
+  startedAt: number;
+  sessionId?: string;
+  ended?: boolean;
 };
+
+// What b knows about the call it's on, read before what was said on each turn.
+function callHeader(call: Call) {
+  const since = new Date(call.startedAt).toISOString().slice(11, 16);
+  const minutes = Math.round((Date.now() - call.startedAt) / 60_000);
+  const what = call.device === "speaker" ? "speaker in his room" : `phone call ${call.key.slice(-8)}`;
+  return `[${what}: connected at ${since} UTC, ${minutes} min ago; he's on the line and just said:]`;
+}
 
 export default defineChannel({
   routes: [
@@ -102,6 +115,20 @@ export default defineChannel({
         turns: 0,
         hushed: 0,
         closed: false,
+        startedAt: Date.now(),
+      };
+
+      // The phone line closing is the end of the call: b hears it at once instead of from the sweep.
+      const ended = (how: string) => {
+        if (call.device !== "phone" || call.ended || !call.sessionId) return;
+        call.ended = true;
+        const minutes = Math.max(1, Math.round((Date.now() - call.startedAt) / 60_000));
+        const auth = delegateAuth("voice");
+        const sessionId = call.sessionId;
+        from(call.key)
+          .send(callEnded(`${how} at ${new Date().toISOString().slice(11, 16)} UTC, after about ${minutes} min`), { auth, turnPolicy: "queue" })
+          .then(() => import("../lib/call-ends.js").then(({ markHandled }) => markHandled(sessionId)))
+          .catch((error) => console.error("call-end turn failed", error));
       };
 
       // Only the speaker understands these; the phone bridge just pumps audio.
@@ -160,7 +187,8 @@ export default defineChannel({
         try {
           // The same door the ElevenLabs Custom LLM used: a delegated owner turn keyed to this call.
           const auth = delegateAuth("voice", call.device === "speaker" ? "speaker" : undefined);
-          const delivery = await from(call.key).send(transcript, { auth });
+          const delivery = await from(call.key).send(`${callHeader(call)}\n${transcript}`, { auth, answerText: transcript });
+          call.sessionId ??= delivery.sessionId;
           for await (const event of delivery.stream()) {
             // Cut off: stop talking. The turn itself carries on, so whatever b was doing still happens.
             if (call.closed || hushed()) break;
@@ -275,11 +303,13 @@ export default defineChannel({
 
         close() {
           call.closed = true;
+          ended("The line closed: he hung up or the call dropped,");
         },
 
         error(_peer: WebSocketPeer, error: Error) {
           call.closed = true;
           console.error("voice socket error", error);
+          ended("The call dropped on a connection error");
         },
       };
     }),
