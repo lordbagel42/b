@@ -106,12 +106,12 @@ function renderText(message: SlackMessageLike, names: ReadonlyMap<string, string
   return truncate(resolved, MAX_MESSAGE_CHARS);
 }
 
-/** Who said it, as a name the model can use. */
+/** Who said it, as a name the model can use. b's own messages read as "b". */
 function speakerOf(message: SlackMessageLike, names: ReadonlyMap<string, string>, self: ReadonlySet<string>): string {
   if (message.user) {
+    if (self.has(message.user)) return "b";
     const known = names.get(message.user);
     if (known) return known;
-    if (self.has(message.user)) return "b";
   }
   return message.bot_profile?.name ?? message.username ?? message.user ?? "someone";
 }
@@ -200,8 +200,9 @@ function withinDeadline<T>(work: Promise<T>, deadline: number): Promise<T | null
   const left = deadline - Date.now();
   if (left <= 0) return Promise.resolve(null);
   return new Promise((resolve) => {
+    // The timer stays referenced on purpose: even when nothing else holds the event loop open, the
+    // caller gets its answer at the deadline instead of waiting on a Slack call that never returns.
     const timer = setTimeout(() => resolve(null), left);
-    (timer as { unref?: () => void }).unref?.();
     const done = (value: T | null) => {
       clearTimeout(timer);
       resolve(value);
