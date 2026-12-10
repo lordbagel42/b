@@ -8,14 +8,18 @@ will read a reply, so just do the work with your memory and dream tools.
 
 You dream every two hours now, and each dream reads back to the last one, so there is rarely much new
 to cover. Once a day — a run that starts between 03:00 and 03:59 Boise time — the dream is deeper and
-reads a much wider window. The reading is done by a separate long-context model (SubQ Savant, 4M
-tokens), which is free on the AI Gateway right now; that is why the windows can be this large.
+reads a wider window.
+
+The reading is done by a separate model, the dreamer subagent, not by the model you talk on. It is on
+DeepSeek V4.1 Flash's 1M-token window right now, because SubQ Savant (4M) 503s on the AI Gateway
+(r_30e45a1a0e). The budgets below are sized to 1M; when the dreamer moves back to Savant, both it and
+these `maxChars` values can roughly quadruple.
 
 1. Read `dream/notes.md` (create it if missing). Its `last dream:` line is your cursor; with no cursor,
    start from `2000-01-01T00:00:00Z`.
 
 2. Call `dream` with that cursor as `since`, `""` for `until`, and `maxChars`: `0` on a routine run, or
-   `14000000` on the deep run. It returns a findings report — new facts, likely corrections,
+   `3500000` on the deep run. It returns a findings report — new facts, likely corrections,
    contradictions, patterns — each bullet already carrying its date and source. It reads the whole
    window in one pass, so do not also page through the same conversations with
    `memory__read_conversations`; use that only to check a specific line the report is unsure about.
