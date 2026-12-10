@@ -2,7 +2,6 @@ import { isScheduleAuth } from "eve/schedules";
 import { defineDynamic, defineWorkflowTool } from "eve/tools";
 import { z } from "zod";
 
-import { briefFor } from "../lib/dream.js";
 import type { TranscriptWindow } from "../lib/dream.js";
 import { isOwner } from "../lib/owner.js";
 
@@ -11,6 +10,28 @@ import { isOwner } from "../lib/owner.js";
 // longest context available. So the reading happens on SubQ Savant (4M tokens, and free on the AI
 // Gateway while that lasts) and the writing lands here, where memory's own tools live. b still talks
 // on its normal model; nothing about a conversation changes.
+//
+// lib/dream.ts imports pg, and this tool wraps a workflow: a static import of it would pull Node
+// builtins into the workflow driver body and fail the build. So it is reached only through the
+// dynamic import inside gather, which is a step. Keep this file free of database imports.
+
+/** The message the dreamer receives: what the window is, then the window itself. */
+function briefFor(window: TranscriptWindow, opts: { deep: boolean }) {
+  return [
+    `A dream run. Window: ${window.from} to ${window.through}.`,
+    `${window.lines} lines, about ${window.tokens.toLocaleString()} tokens, ${opts.deep ? "deep pass" : "routine pass"}.`,
+    window.truncated
+      ? "The window was cut short by the size budget, so it does not reach the present; say so in your report."
+      : "The window reaches the present.",
+    opts.deep
+      ? "This is the deep pass: be thorough, and prefer completeness over brevity."
+      : "This is a routine pass: report only what a note would still say in a month.",
+    "",
+    "--- TRANSCRIPT ---",
+    window.text,
+  ].join("\n");
+}
+
 const dream = defineWorkflowTool({
   description:
     "Read a long stretch of your own conversations and get back what belongs in long-term memory. Use it in the dream: " +
@@ -56,7 +77,7 @@ const dream = defineWorkflowTool({
   },
 });
 
-/** Reading the transcripts is a database trip, so it runs as a step. */
+/** Reading the transcripts is a database trip, so it runs as a step — the only door to pg. */
 async function gather(since: string, until: string, maxChars: number): Promise<TranscriptWindow> {
   "use step";
   const { readWindow } = await import("../lib/dream.js");

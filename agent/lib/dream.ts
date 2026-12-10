@@ -6,6 +6,10 @@
 // guess at what it missed. Savant reads up to 4M tokens in one request, so a dream can take a whole
 // day (or several, on the deep pass) without summarizing it away first, and the notes then come from
 // the source rather than from a summary of the source.
+//
+// This module reaches Postgres, so it must never be imported into a workflow's driver body: the dream
+// tool only touches it through a dynamic import inside a "use step" function. Importing it statically
+// next to "use workflow" fails the build, because eve's workflow bundle refuses Node.js builtins.
 
 import { between, type TranscriptHit } from "./transcripts.js";
 
@@ -101,21 +105,4 @@ export async function readWindow(opts: {
     truncated,
     text,
   };
-}
-
-/** The message the dreamer receives: what the window is, then the window itself. */
-export function briefFor(window: TranscriptWindow, opts: { deep: boolean }) {
-  return [
-    `A dream run. Window: ${window.from} to ${window.through}.`,
-    `${window.lines} lines, about ${window.tokens.toLocaleString()} tokens, ${opts.deep ? "deep pass" : "routine pass"}.`,
-    window.truncated
-      ? "The window was cut short by the size budget, so it does not reach the present; say so in your report."
-      : "The window reaches the present.",
-    opts.deep
-      ? "This is the deep pass: be thorough, and prefer completeness over brevity."
-      : "This is a routine pass: report only what a note would still say in a month.",
-    "",
-    "--- TRANSCRIPT ---",
-    window.text,
-  ].join("\n");
 }
