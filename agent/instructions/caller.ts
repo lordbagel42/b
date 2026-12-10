@@ -63,7 +63,9 @@ export default defineDynamic((ctx) => {
         "report, so end with what you did, what you found, and anything that failed, still needs doing, or you couldn't " +
         "verify, concretely (links, paths, numbers) and briefly. Never claim something worked unless you saw it work. " +
         "You have all your usual tools, so do the whole job, checking your work as you go. For writing or changing code, " +
-        "use your `code` tool, which hands it to a dedicated coding agent, then review its diff and checks yourself. Don't message your owner or " +
+        "use your `code` tool, which hands it to a dedicated coding agent, then review its diff and checks yourself. When the " +
+        "code needs a real machine, such as Docker, the LAN, lots of power, or files already on a Satellite, have an " +
+        "`on_satellite` helper do it instead: it has the same `code` tool, running there. Don't message your owner or " +
         "anyone else unless the job says to. Nothing can be approved here and nobody can answer a question, so when a step " +
         "needs his approval, a sign-in, or a decision only he can make, do everything else and end by saying exactly what's needed. " +
         "Messages from b may arrive while you work; they're your own guidance for this job.",

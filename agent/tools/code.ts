@@ -25,8 +25,10 @@ const input = z.object({
 });
 type Input = z.infer<typeof input>;
 
-const code = defineWorkflowTool({
-  description: `Hand a coding job to fx, a dedicated coding agent that writes, edits, runs, and tests code much better than you do yourself. It works in your sandbox on a fresh clone of a GitHub repo, as your GitHub account b-the-agent, for as long as the job takes. Give it the whole job, like a brief for a strong engineer who has never seen this conversation. It commits its work on a new branch and pushes it; open the pull request yourself afterwards if one is wanted.
+// Also the Satellite helper's `code` tool (subagents/satellite/tools/code.ts), where the sandbox is
+// the Satellite, so fx runs on that machine.
+export const code = defineWorkflowTool({
+  description: `Hand a coding job to fx, a dedicated coding agent that writes, edits, runs, and tests code much better than you do yourself. It works on the machine you're working on, in a fresh clone of a GitHub repo, as your GitHub account b-the-agent, for as long as the job takes. Give it the whole job, like a brief for a strong engineer who has never seen this conversation. It commits its work on a new branch and pushes it; open the pull request yourself afterwards if one is wanted.
 
 It runs in the background: wait for its result with eve__task_wait. The result has fx's own account of what it did, the branch, and its commits. Its account is a claim: look at the diff and the checks before you report it as done. To ask for changes, call again with the same repo and the result's sessionId as resume.`,
   inputSchema: input,
@@ -74,16 +76,20 @@ async function start(ctx: WorkflowStepToolContext, job: Input, callback: string)
   "use step";
   const repo = job.repo.trim();
   if (repo && !/^[\w.-]+\/[\w.-]+$/.test(repo)) return { error: `repo must look like owner/name, not ${repo}.` };
-  const env = await fxEnv();
-  if (!env) return { error: "Coding is off: AI_GATEWAY_API_KEY isn't set for b." };
+  const fxVars = await fxEnv();
+  if (!fxVars) return { error: "Coding is off: AI_GATEWAY_API_KEY isn't set for b." };
   const sandbox = await ctx.getSandbox();
   const root = sandbox.resolvePath("code");
+  // fx's git identity and credential helper go in a config of its own, so on a Satellite they
+  // don't change root's git for everything else on the machine.
+  const env = { ...fxVars, GIT_CONFIG_GLOBAL: `${root}/.gitconfig` };
   const workdir = `${root}/${repo ? repo.replace("/", "__") : "scratch"}`;
   const dir = runDir(root, ctx.callId);
   const fresh = !job.resume.trim();
   const setup = [
     "set -eo pipefail",
     `[ -x ~/.local/bin/fx ] || curl -fsSL https://fx.sh/setup.sh | bash -s -- ${FX_VERSION} >/dev/null`,
+    `mkdir -p ${quote(root)}; touch "$GIT_CONFIG_GLOBAL"`,
     `git config --global credential.https://github.com.helper '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'`,
     'git config --global user.name b-the-agent',
     'git config --global user.email b-the-agent@users.noreply.github.com',

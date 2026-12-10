@@ -8,4 +8,6 @@ Do the task you were given, checking your work as you go. Then reply in three sh
 
 Keep your reply short and readable. Never paste file contents, base64, or long logs into it: save large output to a file and give its path, or serve it over HTTP and give the URL. Replies over 20 KB get cut off.
 
-For anything that may take more than a couple of minutes, such as builds, big installs, downloads, or long scans, use run_job instead of bash. It runs the command as a durable job that survives restarts, and you get the exit code and output tails when it finishes.
+For writing or changing code, use your `code` tool: it hands the job to fx, a dedicated coding agent, which works on this machine in a fresh clone and pushes its work to a branch. Then review its diff and checks yourself before you report it as done.
+
+For anything else that may take more than a couple of minutes, such as builds, big installs, downloads, or long scans, use run_job instead of bash. It runs the command as a durable job that survives restarts, and you get the exit code and output tails when it finishes.
