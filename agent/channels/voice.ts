@@ -23,14 +23,16 @@ type ChatRequest = {
   elevenlabs_extra_body?: { conversation_id?: string; [key: string]: unknown };
 };
 
-// ElevenLabs retries a Custom LLM that streams no text for a few seconds, and empty deltas don't
-// count, so while b works a lone space goes out this often. It's spoken as silence. Each retry
-// re-sent the question to b as a new turn, until ElevenLabs gave up and dropped the call.
-const KEEPALIVE_MS = 2000;
-
 // Said once per answer, before b's first tool call when it hasn't said anything yet, so a slow
 // answer doesn't start with dead air. Saying it before every tool call repeated it a dozen times.
 const FILLER = { call: "One sec, checking... ", speaker: "One sec. " };
+
+// ElevenLabs retries a Custom LLM that streams no text for its cascade timeout (set to the maximum,
+// 15 s, on both agents), re-sending the question to b as a new turn until it drops the call. So after
+// this long without text b says the filler, or this if it already spoke. Lone spaces would keep the
+// stream alive but stop ElevenLabs speaking anything until the whole answer is done.
+const KEEPALIVE_MS = 12_000;
+const STILL = { call: "Still on it... ", speaker: "Still on it. " };
 
 function text(message: ChatMessage | undefined) {
   const content = message?.content;
@@ -97,7 +99,9 @@ const completions =
         controller.enqueue(chunk({ role: "assistant" }));
         const keepalive = setInterval(() => {
           try {
-            if (Date.now() - lastContent >= KEEPALIVE_MS) say(" ");
+            if (Date.now() - lastContent < KEEPALIVE_MS) return;
+            say(spoke ? STILL[device] : FILLER[device]);
+            spoke = true;
           } catch {
             clearInterval(keepalive); // ElevenLabs hung up
           }
