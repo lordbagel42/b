@@ -23,7 +23,10 @@ export default defineMcpClientConnection({
   protocolVersionDiscovery: false,
   auth: {
     getToken: async () => {
-      // A stored credential works too, so b can set this up itself with credentials import.
+      // The stored credential is tried when the env var is unset, and only if its approved hosts cover
+      // this URL — which is what lets b set itself up with credentials import and no human pasting a
+      // key into a dashboard. Reaching the relay through credential_fetch instead would work, but it
+      // stops for approval on every POST, which is every tool call.
       const { connectionToken } = await import("../lib/credentials.js");
       return connectionToken("OPEN_USE_KEY", "https://openuse.sh/mcp");
     },
