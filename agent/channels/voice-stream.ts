@@ -18,7 +18,7 @@ import { bearerMatches, delegateAuth } from "../lib/owner";
 // The Hey B speaker on the Inspiron (speaker/ in this repo) uses this socket too, with
 // `?rate=16000&device=speaker`. It finds the end of each utterance itself with an offline recognizer,
 // which copes with a noisy room far better than an energy threshold, and says so with
-// `{"type":"end"}`. In return it gets JSON events, so it knows when b is working and when a turn is over:
+// `{"type":"end"}`, or `{"type":"stop"}` when "Hey B" cut b off mid-answer. In return it gets JSON events, so it knows when b is working and when a turn is over:
 // `{"type":"heard"|"said","text"}` and `{"type":"turn","state":"start"|"end"}`.
 
 /** Louder than this counts as speech. 8 kHz phone audio sits well above it. */
@@ -59,6 +59,9 @@ type Call = {
   speaking: boolean;
   /** Utterances are answered in order, one at a time. */
   queue: Promise<void>;
+  /** Numbers utterances as they're queued; those up to `hushed` were cut off with "Hey B". */
+  turns: number;
+  hushed: number;
   closed: boolean;
 };
 
@@ -87,6 +90,8 @@ export default defineChannel({
         silenceMs: 0,
         speaking: false,
         queue: Promise.resolve(),
+        turns: 0,
+        hushed: 0,
         closed: false,
       };
 
@@ -105,15 +110,22 @@ export default defineChannel({
         }
       };
 
-      const answer = async (peer: WebSocketPeer, utterance: Uint8Array) => {
+      const answer = async (peer: WebSocketPeer, utterance: Uint8Array, turn: number) => {
+        const hushed = () => turn <= call.hushed;
+        // Nobody would hear it: the line is gone, or he cut b off before it got to this one.
+        if (call.closed || hushed()) {
+          tell(peer, { type: "turn", state: "end" });
+          return;
+        }
         let transcript: string;
         try {
           transcript = await transcribePcm(utterance, call.rate);
         } catch (error) {
           console.error("voice STT failed", error);
+          tell(peer, { type: "turn", state: "end" });
           return;
         }
-        if (!isSpeech(transcript)) {
+        if (call.closed || !isSpeech(transcript)) {
           tell(peer, { type: "turn", state: "end" });
           return;
         }
@@ -129,7 +141,7 @@ export default defineChannel({
           const sentence = all ? pending : pending.match(SENTENCE)?.[0];
           if (!sentence) return;
           pending = pending.slice(sentence.length);
-          if (!sentence.trim()) return;
+          if (!sentence.trim() || hushed()) return;
           tell(peer, { type: "said", text: sentence.trim() });
           await say(peer, sentence);
         };
@@ -138,7 +150,8 @@ export default defineChannel({
           const auth = delegateAuth("voice", call.device === "speaker" ? "speaker" : undefined);
           const delivery = await from(call.key).send(transcript, { auth });
           for await (const event of delivery.stream()) {
-            if (call.closed) break;
+            // Cut off: stop talking. The turn itself carries on, so whatever b was doing still happens.
+            if (call.closed || hushed()) break;
             if (event.type === "content.delta") {
               if (event.data.kind === "text") textParts.add(event.data.partId);
               if (!textParts.has(event.data.partId) || !event.data.delta) continue;
@@ -169,10 +182,11 @@ export default defineChannel({
       };
 
       const flush = (peer: WebSocketPeer) => {
+        // Every utterance gets exactly one "turn end", in order, so the speaker can count what's open.
         if (call.bytes < MIN_UTTERANCE_MS * bytesPerMs) {
           call.buffer = [];
           call.bytes = 0;
-          tell(peer, { type: "turn", state: "end" });
+          call.queue = call.queue.then(() => tell(peer, { type: "turn", state: "end" }));
           return;
         }
         const utterance = new Uint8Array(call.bytes);
@@ -183,8 +197,9 @@ export default defineChannel({
         }
         call.buffer = [];
         call.bytes = 0;
+        const turn = ++call.turns;
         call.queue = call.queue
-          .then(() => answer(peer, utterance))
+          .then(() => answer(peer, utterance, turn))
           .catch((error) => console.error("voice queue failed", error));
       };
 
@@ -198,8 +213,9 @@ export default defineChannel({
           if (call.closed) return;
           // eve hands every frame over as bytes; a text frame's raw data is still a string.
           if (typeof message.rawData === "string") {
-            // The speaker marks the end of each utterance; other control messages are ignored.
+            // The speaker marks the end of each utterance, and says "stop" when it's cut b off.
             if (call.device === "speaker" && message.rawData.includes('"end"')) flush(peer);
+            if (call.device === "speaker" && message.rawData.includes('"stop"')) call.hushed = call.turns;
             return;
           }
 
