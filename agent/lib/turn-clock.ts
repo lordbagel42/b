@@ -4,9 +4,17 @@
 // another instance simply has no entry here, and callers treat that as "unknown".
 //
 // Synchronous and never-throwing: losing a measurement is fine, breaking a turn is not.
+//
+// The Map lives on globalThis under a fixed key, NOT in a module-level variable: the eve
+// bundler emits two separate tree-shaken copies of this module into different chunks (the
+// instrumentation chunk keeps beginTurn, the resolver chunk keeps only offsetMs), and a
+// module-level Map would then be two different Maps that never see each other's writes.
+// Both bundle copies resolve the same globalThis key at module-evaluation time, so they
+// share one Map in the same process. Do not "simplify" this back to a module-level Map.
 
 const MAX_TRACKED_TURNS = 200;
-const startedAtByTurn = new Map<string, number>();
+const startedAtByTurn: Map<string, number> =
+  (globalThis as { __b_turn_clock__?: Map<string, number> }).__b_turn_clock__ ??= new Map();
 
 const keyOf = (sessionId: string, turnId: string) => `${sessionId}:${turnId}`;
 

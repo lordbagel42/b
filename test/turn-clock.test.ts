@@ -35,3 +35,46 @@ test("the registry clears wholesale past 200 entries instead of growing without 
   assert.equal(typeof offsetMs("clock-session-bounded", "clock-turn-last"), "number");
   endTurn("clock-session-bounded", "clock-turn-last");
 });
+
+// The eve bundler emits two tree-shaken copies of turn-clock.ts into different chunks (the
+// instrumentation chunk keeps beginTurn, the resolver chunk keeps only offsetMs), so in
+// production this module exists twice per process and the copies must rendezvous on the
+// shared globalThis store. A query string makes Node/tsx load a distinct module record
+// from the same file, which simulates the dual-bundle-copy situation honestly.
+async function loadTurnClockCopy(copy: string) {
+  const specifier = new URL(`../agent/lib/turn-clock.ts?copy=${copy}`, import.meta.url).href;
+  return (await import(specifier)) as typeof import("../agent/lib/turn-clock.ts");
+}
+
+test("two module instances of turn-clock share one store, in both directions", async () => {
+  const copyA = await loadTurnClockCopy("a");
+  const copyB = await loadTurnClockCopy("b");
+  assert.notStrictEqual(
+    copyA.beginTurn,
+    copyB.beginTurn,
+    "query-string imports must be distinct module records",
+  );
+
+  assert.doesNotThrow(() => copyA.beginTurn("clock-session-dual", "clock-turn-dual"));
+  assert.equal(typeof copyB.offsetMs("clock-session-dual", "clock-turn-dual"), "number");
+  copyB.endTurn("clock-session-dual", "clock-turn-dual");
+  assert.equal(copyA.offsetMs("clock-session-dual", "clock-turn-dual"), undefined);
+
+  copyB.beginTurn("clock-session-dual", "clock-turn-dual-2");
+  assert.equal(typeof copyA.offsetMs("clock-session-dual", "clock-turn-dual-2"), "number");
+  copyA.endTurn("clock-session-dual", "clock-turn-dual-2");
+  assert.equal(copyB.offsetMs("clock-session-dual", "clock-turn-dual-2"), undefined);
+});
+
+test("the bounded clear is shared across module instances and never throws", async () => {
+  const copyA = await loadTurnClockCopy("bounded-a");
+  const copyB = await loadTurnClockCopy("bounded-b");
+  assert.doesNotThrow(() => {
+    for (let i = 0; i <= 202; i += 1) copyA.beginTurn("clock-session-dual-bounded", `clock-turn-${i}`);
+    copyA.beginTurn("clock-session-dual-bounded", "clock-turn-last");
+  });
+  assert.equal(copyB.offsetMs("clock-session-dual-bounded", "clock-turn-0"), undefined);
+  assert.equal(typeof copyB.offsetMs("clock-session-dual-bounded", "clock-turn-last"), "number");
+  assert.doesNotThrow(() => copyB.endTurn("clock-session-dual-bounded", "clock-turn-last"));
+  assert.equal(copyA.offsetMs("clock-session-dual-bounded", "clock-turn-last"), undefined);
+});
