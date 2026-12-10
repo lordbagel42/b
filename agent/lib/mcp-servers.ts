@@ -10,6 +10,8 @@ const envToken = (name: string, service: string) => ({
   },
 });
 
+export const HOME_ASSISTANT_MCP = "https://homeassistant.bagelindustries.com/api/mcp";
+
 export const mcpServers = {
   atom: {
     url: "https://atom.raygen.dev/mcp",
@@ -25,6 +27,17 @@ export const mcpServers = {
     url: "https://atom-observe-mcp--raygen.onamp.dev/mcp",
     auth: envToken("OBSERVE_MCP_TOKEN", "Observe"),
     protocolVersionDiscovery: false,
+  },
+  // His Home Assistant's own MCP server, one hop instead of two through Executor's app (about 0.2 s
+  // instead of 3.5). The long-lived token lives in b's credential store as HOME_ASSISTANT_TOKEN.
+  "home-assistant": {
+    url: HOME_ASSISTANT_MCP,
+    auth: {
+      getToken: async () => {
+        const { connectionToken } = await import("./credentials.js");
+        return connectionToken("HOME_ASSISTANT_TOKEN", HOME_ASSISTANT_MCP);
+      },
+    },
   },
   vercel: {
     url: "https://mcp.vercel.com",
