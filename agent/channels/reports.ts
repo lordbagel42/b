@@ -26,6 +26,8 @@ export default defineChannel({
         .filter(Boolean)
         .join("\n");
       try {
+        // A report filed from a Slack reaction has no conversation to answer in; the owner hears instead.
+        if (!report.sessionId) throw new Error("no filing conversation");
         await attachSession(report.sessionId).send(text, { auth: report.auth as never });
         return Response.json({ ok: true, delivered: "conversation" });
       } catch {

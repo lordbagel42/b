@@ -14,26 +14,19 @@ export default defineTool({
     details: z.string().min(1).max(8000).describe("What happened or what's wanted, expected behavior, error messages, steps."),
   }),
   async execute({ kind, title, details }, ctx) {
-    const url = process.env.B_ISSUE_WEBHOOK_URL;
-    if (!url) throw new Error("Issue reporting isn't configured (B_ISSUE_WEBHOOK_URL is missing).");
     const caller = ctx.session.auth.current;
     const reports = await import("../lib/reports.js");
-    const id = await reports.fileReport({ kind, title, details, sessionId: ctx.session.id, auth: caller });
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json", "idempotency-key": `${ctx.session.id}:${ctx.callId}` },
-      body: JSON.stringify({
-        id,
-        kind,
-        title,
-        details,
-        sessionId: ctx.session.id,
-        reporter: caller ? `${caller.authenticator}:${caller.principalId} (${caller.attributes.role ?? "unknown"})` : "unknown",
-        where: ctx.channel?.metadata ?? null,
-      }),
+    // The owner's :bug: reaction files through the same function (lib/bug-reaction.ts).
+    const id = await reports.submitReport({
+      kind,
+      title,
+      details,
+      sessionId: ctx.session.id,
+      auth: caller,
+      idempotencyKey: `${ctx.session.id}:${ctx.callId}`,
+      where: ctx.channel?.metadata ?? null,
       signal: ctx.abortSignal,
     });
-    if (!response.ok) throw new Error(`Report failed: HTTP ${response.status}`);
     if (caller?.attributes.role !== "owner") return { reported: true, id };
     const stillOpen = (await reports.listReports(30)).filter((r) => r.status === "open" && r.id !== id).map((r) => ({ id: r.id, kind: r.kind, title: r.title }));
     return { reported: true, id, stillOpen };

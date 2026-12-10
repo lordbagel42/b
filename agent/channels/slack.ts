@@ -8,6 +8,7 @@ import {
 } from "eve/channels/slack";
 
 import { ownerSlackId as ownerId, repliesAllowed, slackAuth } from "../lib/owner";
+import { handleBugReaction } from "../lib/bug-reaction";
 
 // Sent when someone outside the allowlist pings b: no session, no model tokens.
 const GATED_REPLY = "hey! b only replies to his owner these days. nothing personal, he's just expensive to poke :wave:";
@@ -225,6 +226,12 @@ export default slackChannel({
   // Only allowed people answer approvals and questions, under the same identity as their messages.
   onAnswers: (_ctx, submission) =>
     repliesAllowed(submission.user.id) ? { auth: slackAuth(submission.user.id) } : null,
+  // Raw Events API callbacks no message hook handles. The owner's :bug: reaction on any message
+  // files it through report_issue's path (lib/bug-reaction.ts). eve has already verified the Slack
+  // signature and answered Slack by the time this runs, so a slow report never triggers a retry.
+  async onEvent(ctx, event) {
+    await handleBugReaction({ event, slack: ctx.slack });
+  },
   async onInteraction(action, ctx) {
     if (action.actionId === "sat_pair" || action.actionId === "sat_decline") {
       return pairingClick(action.actionId, action.value, action.user.id, action.messageTs, ctx.slack);
