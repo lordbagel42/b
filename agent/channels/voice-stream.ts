@@ -33,6 +33,10 @@ const MIN_UTTERANCE_MS = 350;
 /** Give up on one utterance rather than holding audio forever. */
 const MAX_UTTERANCE_MS = 20_000;
 
+/** The caller talking this long over b cuts it off. Louder than plain speech, so line echo of b can't. */
+const BARGE_MS = 400;
+const BARGE_LEVEL = SPEECH_LEVEL * 2;
+
 /** Said before the first tool call, so a slow turn doesn't open with dead air. */
 const FILLER = { phone: "One moment.", speaker: "One sec." };
 
@@ -57,6 +61,9 @@ type Call = {
   bytes: number;
   silenceMs: number;
   speaking: boolean;
+  /** Phone only: when what b has sent so far finishes playing, and how long the caller has talked over it. */
+  playingUntil: number;
+  bargeMs: number;
   /** Utterances are answered in order, one at a time. */
   queue: Promise<void>;
   /** Numbers utterances as they're queued; those up to `hushed` were cut off with "Hey B". */
@@ -89,6 +96,8 @@ export default defineChannel({
         bytes: 0,
         silenceMs: 0,
         speaking: false,
+        playingUntil: 0,
+        bargeMs: 0,
         queue: Promise.resolve(),
         turns: 0,
         hushed: 0,
@@ -100,11 +109,14 @@ export default defineChannel({
         if (call.device === "speaker" && !call.closed) peer.send(JSON.stringify(event));
       };
 
-      const say = async (peer: WebSocketPeer, text: string) => {
+      const say = async (peer: WebSocketPeer, text: string, hushed = () => false) => {
         if (!text.trim() || call.closed) return;
         try {
           const audio = await speak(text, call.rate);
-          if (!call.closed) peer.send(audio);
+          // Cut off while this sentence was being voiced.
+          if (call.closed || hushed()) return;
+          peer.send(audio);
+          call.playingUntil = Math.max(Date.now(), call.playingUntil) + audio.length / bytesPerMs;
         } catch (error) {
           console.error("voice TTS failed", error);
         }
@@ -143,7 +155,7 @@ export default defineChannel({
           pending = pending.slice(sentence.length);
           if (!sentence.trim() || hushed()) return;
           tell(peer, { type: "said", text: sentence.trim() });
-          await say(peer, sentence);
+          await say(peer, sentence, hushed);
         };
         try {
           // The same door the ElevenLabs Custom LLM used: a delegated owner turn keyed to this call.
@@ -227,7 +239,20 @@ export default defineChannel({
             if (call.bytes >= MAX_UTTERANCE_MS * bytesPerMs) flush(peer);
             return;
           }
-          const heard = level(frame) >= SPEECH_LEVEL;
+          const loudness = level(frame);
+          const heard = loudness >= SPEECH_LEVEL;
+
+          // Talking over b cuts it off, like on a real call: stop this answer and drop what the bridge
+          // still has queued to play. What the caller says carries on as the next utterance.
+          if (Date.now() < call.playingUntil) {
+            call.bargeMs = loudness >= BARGE_LEVEL ? call.bargeMs + frame.length / bytesPerMs : 0;
+            if (call.bargeMs >= BARGE_MS) {
+              call.hushed = call.turns;
+              call.playingUntil = 0;
+              call.bargeMs = 0;
+              peer.send(JSON.stringify({ type: "clear" }));
+            }
+          }
 
           call.buffer.push(frame);
           call.bytes += frame.length;

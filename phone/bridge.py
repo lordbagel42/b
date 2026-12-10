@@ -55,6 +55,8 @@ async def handle(reader, writer):
                 async for message in ws:
                     if isinstance(message, bytes):
                         playback.extend(message)  # b's speech, a sentence at a time
+                    elif '"clear"' in message:
+                        playback.clear()  # the caller talked over b
                 log.info("call %s: b closed the socket", call_id)
 
             async def to_asterisk():
