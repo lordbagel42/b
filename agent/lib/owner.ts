@@ -33,7 +33,9 @@ export function slackAuth(userId: string | undefined) {
 // or his coding agent over MCP. It has all his tools and sign-ins, so b can act on events. `via`
 // marks it, so approvals, which need him to tap, are refused instead of hanging where nobody sees
 // them, and transcripts don't file its words as his.
-export type Delegate = "events" | "mcp" | "voice";
+// An eval is a test run against the live agent (evals/): it acts as him so his abilities show up, but
+// its do_ calls only dry-run and nothing it says is learned from.
+export type Delegate = "events" | "mcp" | "voice" | "eval";
 
 // A voice delegate is a phone call unless `device` says it's the speaker in his room (the Inspiron).
 export function delegateAuth(via: Delegate, device?: "speaker") {
