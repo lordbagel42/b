@@ -4,7 +4,7 @@ import { WS, defineChannel, type WebSocketMessage, type WebSocketPeer } from "ev
 
 import { SAMPLE_RATE, level, speak, transcribePcm } from "../lib/voice-audio.js";
 import { callEnded } from "../lib/call-ends";
-import { bearerMatches, delegateAuth } from "../lib/owner";
+import { bearerMatches, delegateAuth, ownerSlackId, slackAuth } from "../lib/owner";
 
 // The phone line, after ElevenLabs.
 //
@@ -21,6 +21,11 @@ import { bearerMatches, delegateAuth } from "../lib/owner";
 // which copes with a noisy room far better than an energy threshold, and says so with
 // `{"type":"end"}`, or `{"type":"stop"}` when "Hey B" cut b off mid-answer. In return it gets JSON events, so it knows when b is working and when a turn is over:
 // `{"type":"heard"|"said","text"}` and `{"type":"turn","state":"start"|"end"}`.
+//
+// A Slack huddle (huddle/bridge.mjs on a Satellite) comes in as `?rate=16000&device=huddle&channel=C…`.
+// It is a phone line with a room full of people on it, so: b answers only when someone says its name,
+// and the bridge reports who is talking (`{"type":"speaker","id"}`, from Chime's volume indicators), so
+// only the owner's voice runs as the owner. Anyone else, or nobody identified, is a guest.
 
 /** Louder than this counts as speech. 8 kHz phone audio sits well above it. */
 const SPEECH_LEVEL = 0.012;
@@ -39,10 +44,13 @@ const BARGE_MS = 400;
 const BARGE_LEVEL = SPEECH_LEVEL * 2;
 
 /** Said before the first tool call, so a slow turn doesn't open with dead air. */
-const FILLER = { phone: "One moment.", speaker: "One sec." };
+const FILLER = { phone: "One moment.", speaker: "One sec.", huddle: "One sec." };
 
 /** Up to and including the end of the first full sentence, so speech starts before the reply is done. */
 const SENTENCE = /^[\s\S]*?[.!?](?=\s)/;
+
+/** In a huddle, b answers only what's said to it. Speech-to-text writes the letter as "b", "bee", or "be". */
+const ADDRESSED = /\b(b|bee|hey be)\b/i;
 
 const NOTHING_HEARD = new Set(["", "silence", "music", "no speech", "you", "thank you"]);
 
@@ -53,7 +61,10 @@ function isSpeech(transcript: string) {
 }
 
 type Call = {
-  device: "phone" | "speaker";
+  device: "phone" | "speaker" | "huddle";
+  /** Huddle only: its Slack channel, and the Slack user the bridge last heard talking. */
+  channel?: string;
+  speaker?: string;
   /** Samples per second of the audio both ways: 8000 for the phone line, 16000 for the speaker. */
   rate: number;
   /** One socket is one b conversation, so the whole call shares context. */
@@ -78,9 +89,13 @@ type Call = {
 };
 
 // What b knows about the call it's on, read before what was said on each turn.
-function callHeader(call: Call) {
+function callHeader(call: Call, speaker?: string) {
   const since = new Date(call.startedAt).toISOString().slice(11, 16);
   const minutes = Math.round((Date.now() - call.startedAt) / 60_000);
+  if (call.device === "huddle") {
+    const who = speaker ? `<@${speaker}>` : "someone the bridge couldn't identify";
+    return `[Slack huddle in <#${call.channel}>: you joined at ${since} UTC, ${minutes} min ago, and hear everyone in it. Your reply is spoken aloud there. ${who} just said:]`;
+  }
   const what = call.device === "speaker" ? "speaker in his room" : `phone call ${call.key.slice(-8)}`;
   return `[${what}: connected at ${since} UTC, ${minutes} min ago; he's on the line and just said:]`;
 }
@@ -98,11 +113,16 @@ export default defineChannel({
       }
 
       const params = new URL(request.url).searchParams;
-      const device = params.get("device") === "speaker" ? "speaker" : "phone";
+      const device = params.get("device") === "speaker" ? "speaker" : params.get("device") === "huddle" ? "huddle" : "phone";
+      const channel = params.get("channel") ?? undefined;
+      if (device === "huddle" && !/^[CGD][A-Z0-9]+$/.test(channel ?? "")) {
+        return { open: (peer: WebSocketPeer) => peer.close(1008, "a huddle needs ?channel=C…") };
+      }
       const rate = params.get("rate") === "16000" ? 16000 : SAMPLE_RATE;
       const bytesPerMs = (rate * 2) / 1000;
       const call: Call = {
         device,
+        channel,
         rate,
         key: `voice-ws-${randomUUID()}`,
         buffer: [],
@@ -149,7 +169,7 @@ export default defineChannel({
         }
       };
 
-      const answer = async (peer: WebSocketPeer, utterance: Uint8Array, turn: number) => {
+      const answer = async (peer: WebSocketPeer, utterance: Uint8Array, turn: number, speaker?: string) => {
         const hushed = () => turn <= call.hushed;
         // Nobody would hear it: the line is gone, or he cut b off before it got to this one.
         if (call.closed || hushed()) {
@@ -164,7 +184,7 @@ export default defineChannel({
           tell(peer, { type: "turn", state: "end" });
           return;
         }
-        if (call.closed || !isSpeech(transcript)) {
+        if (call.closed || !isSpeech(transcript) || (call.device === "huddle" && !ADDRESSED.test(transcript))) {
           tell(peer, { type: "turn", state: "end" });
           return;
         }
@@ -186,8 +206,11 @@ export default defineChannel({
         };
         try {
           // The same door the ElevenLabs Custom LLM used: a delegated owner turn keyed to this call.
-          const auth = delegateAuth("voice", call.device === "speaker" ? "speaker" : undefined);
-          const delivery = await from(call.key).send(`${callHeader(call)}\n${transcript}`, { auth, answerText: transcript });
+          const auth =
+            call.device !== "huddle" ? delegateAuth("voice", call.device === "speaker" ? "speaker" : undefined)
+            : speaker && speaker === ownerSlackId ? delegateAuth("voice")
+            : slackAuth(speaker);
+          const delivery = await from(call.key).send(`${callHeader(call, speaker)}\n${transcript}`, { auth, answerText: transcript });
           call.sessionId ??= delivery.sessionId;
           for await (const event of delivery.stream()) {
             // Cut off: stop talking. The turn itself carries on, so whatever b was doing still happens.
@@ -238,8 +261,9 @@ export default defineChannel({
         call.buffer = [];
         call.bytes = 0;
         const turn = ++call.turns;
+        const speaker = call.speaker;
         call.queue = call.queue
-          .then(() => answer(peer, utterance, turn))
+          .then(() => answer(peer, utterance, turn, speaker))
           .catch((error) => console.error("voice queue failed", error));
       };
 
@@ -256,6 +280,10 @@ export default defineChannel({
             // The speaker marks the end of each utterance, and says "stop" when it's cut b off.
             if (call.device === "speaker" && message.rawData.includes('"end"')) flush(peer);
             if (call.device === "speaker" && message.rawData.includes('"stop"')) call.hushed = call.turns;
+            if (call.device === "huddle" && message.rawData.includes('"speaker"')) {
+              // Chime's external user ID carries the Slack user ID; anything else leaves b not knowing.
+              call.speaker = message.rawData.match(/\b[UW][A-Z0-9]{8,}\b/)?.[0];
+            }
             return;
           }
 
