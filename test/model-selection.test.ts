@@ -1,8 +1,8 @@
-// Runs b's pure model-selection logic: ultrafast is the owner's default (never a
-// guest's — it bills his Fireworks account), the most recent `ultrafast` tool call
-// opts in or out, a fallback demotion lasts five minutes and applies to the owner
-// too, and background workers always stay on DeepSeek. The clock is injected, so
-// no waiting. Demotion clearing is exercised with real message arrays, mirroring
+// Runs b's pure model-selection logic: ultrafast is the default for every
+// conversation, the most recent `ultrafast` tool call opts in or out
+// (`on: false` is the only opt-out), a fallback demotion lasts five minutes, and
+// background workers always stay on DeepSeek. The clock is injected, so no
+// waiting. Demotion clearing is exercised with real message arrays, mirroring
 // the agent.ts wiring: only an `ultrafast(on: true)` in the current turn clears.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -17,46 +17,38 @@ import {
   ultrafastSwitch,
 } from "../agent/lib/model-selection.ts";
 
-test("owner with no switch -> ultrafast; non-owner with no switch -> deepseek", () => {
-  assert.equal(selectUltrafast({ owner: true }), true);
-  assert.equal(selectUltrafast({ owner: true, lastUltrafastOn: undefined, now: 0 }), true);
-  assert.equal(selectUltrafast({ owner: false }), false);
-  // Owner absent fails closed to DeepSeek.
-  assert.equal(selectUltrafast({}), false);
-  assert.equal(selectUltrafast({ lastUltrafastOn: undefined, now: 0 }), false);
+test("no switch -> ultrafast; guest-shaped call (no owner field at all) -> ultrafast", () => {
+  assert.equal(selectUltrafast({}), true);
+  assert.equal(selectUltrafast({ lastUltrafastOn: undefined, now: 0 }), true);
+  // There is no owner input any more: a bare call with only a switch is the
+  // guest shape, and it defaults (and switches on) exactly like any other.
+  assert.equal(selectUltrafast({ lastUltrafastOn: true }), true);
 });
 
-test("last switch on:false -> deepseek (owner)", () => {
-  assert.equal(selectUltrafast({ owner: true, lastUltrafastOn: false }), false);
+test("last switch on:false -> deepseek", () => {
+  assert.equal(selectUltrafast({ lastUltrafastOn: false }), false);
 });
 
-test("on:false then on:true -> ultrafast (owner)", () => {
+test("on:false then on:true -> ultrafast", () => {
   // agent.ts reads the most recent ultrafast call with .at(-1); mirror that here.
   const switches: boolean[] = [false, true];
-  assert.equal(selectUltrafast({ owner: true, lastUltrafastOn: switches.at(-1), now: 0 }), true);
-  assert.equal(selectUltrafast({ owner: true, lastUltrafastOn: [true, false].at(-1), now: 0 }), false);
+  assert.equal(selectUltrafast({ lastUltrafastOn: switches.at(-1), now: 0 }), true);
+  assert.equal(selectUltrafast({ lastUltrafastOn: [true, false].at(-1), now: 0 }), false);
 });
 
-test("non-owner stays on deepseek after ultrafast(on:true)", () => {
-  // Belt and braces: the tool itself is owner-gated, but selection must not honour
-  // an on:true switch for a guest either.
-  assert.equal(selectUltrafast({ owner: false, lastUltrafastOn: true }), false);
-  assert.equal(selectUltrafast({ owner: false, lastUltrafastOn: true, demotedUntil: 10_000, now: 0 }), false);
-});
-
-test("demotion applies to the owner until it expires", () => {
+test("demotion applies until it expires", () => {
   // Even with the last switch on:true, an unexpired demotion wins: clearing happens
   // only via a same-turn on:true (see the message-array test below), not here.
-  assert.equal(selectUltrafast({ owner: true, demotedUntil: 10_000, now: 9_999 }), false);
-  assert.equal(selectUltrafast({ owner: true, lastUltrafastOn: true, demotedUntil: 10_000, now: 9_999 }), false);
-  // Expired at the boundary (injected clock), the owner is back on ultrafast.
-  assert.equal(selectUltrafast({ owner: true, demotedUntil: 10_000, now: 10_000 }), true);
-  assert.equal(selectUltrafast({ owner: true, demotedUntil: 10_000, now: 10_001 }), true);
+  assert.equal(selectUltrafast({ demotedUntil: 10_000, now: 9_999 }), false);
+  assert.equal(selectUltrafast({ lastUltrafastOn: true, demotedUntil: 10_000, now: 9_999 }), false);
+  // Expired at the boundary (injected clock), ultrafast is back.
+  assert.equal(selectUltrafast({ demotedUntil: 10_000, now: 10_000 }), true);
+  assert.equal(selectUltrafast({ demotedUntil: 10_000, now: 10_001 }), true);
 });
 
-test("worker -> deepseek, even for the owner with an on:true switch", () => {
-  assert.equal(selectUltrafast({ via: "worker", owner: true }), false);
-  assert.equal(selectUltrafast({ via: "worker", owner: true, lastUltrafastOn: true, now: 0 }), false);
+test("worker -> deepseek, even with an on:true switch", () => {
+  assert.equal(selectUltrafast({ via: "worker" }), false);
+  assert.equal(selectUltrafast({ via: "worker", lastUltrafastOn: true, now: 0 }), false);
 });
 
 test("demotion map: demote, expire, and clear", () => {
@@ -102,7 +94,6 @@ function selectForMessages(messages: Parameters<typeof ultrafastSwitch>[0], root
     lastUltrafastOn,
     clearsDemotion,
     ultrafast: selectUltrafast({
-      owner: true,
       lastUltrafastOn,
       demotedUntil: getDemotionExpiry(rootId, now),
       now,
@@ -135,7 +126,7 @@ test("ultrafast(on:true) from an earlier turn does NOT clear a demotion", () => 
   const result = selectForMessages(messages, rootId, 1_000);
   assert.equal(result.lastUltrafastOn, true);
   assert.equal(result.clearsDemotion, false);
-  // The demotion sticks for the owner's steps until it expires or a same-turn
+  // The demotion sticks for later steps until it expires or a same-turn
   // on:true clears it.
   assert.equal(getDemotionExpiry(rootId, 1_000), 1_000 + DEMOTION_MS);
   assert.equal(result.ultrafast, false);

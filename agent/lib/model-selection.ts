@@ -4,22 +4,17 @@
 // Decision, in order:
 // 1. Background workers never use ultrafast (agent.ts also returns before this, but the
 //    rule lives here too so the pure function is safe to call on its own).
-// 2. A demotion (see below) that has not expired yet starts steps on DeepSeek. This
-//    applies to the owner too — it exists to stop paying the watchdog budget repeatedly.
-// 3. Anyone who is not the owner stays on DeepSeek. Ultrafast bills the owner's Fireworks
-//    Nexus account (the same reason the `ultrafast` tool is owner-only), so guests must
-//    not silently start that bill. If he ever wants ultrafast for everyone, this is one
-//    line to change: pass `owner: true` unconditionally in agent.ts's selectUltrafast call.
-// 4. The most recent `ultrafast` tool call in the conversation: { on: false } keeps the
-//    conversation on DeepSeek, { on: true } switches back to ultrafast.
-// 5. Otherwise ultrafast is the default (owner only, per rule 3).
+// 2. An unexpired demotion starts the step on DeepSeek (see below; it exists to stop
+//    paying the watchdog budget repeatedly).
+// 3. `ultrafast(on: false)` keeps the conversation on DeepSeek.
+// 4. Otherwise ultrafast is the default.
+// Ultrafast is the default for every conversation on every app, and
+// `ultrafast(on: false)` is the only opt-out.
 export const DEMOTION_MS = 5 * 60 * 1000;
 
 export interface UltrafastDecisionInput {
   /** `ctx.session.auth.current.attributes.via`, when present. */
   via?: unknown;
-  /** Whether the caller is the owner (`isOwner` in owner.ts). Absent means not owner: fail closed. */
-  owner?: boolean;
   /** `on` from the most recent `ultrafast` tool call, or undefined when it was never called with a boolean. */
   lastUltrafastOn?: boolean;
   /** Epoch ms until which a fallback demotion lasts, if one is recorded. */
@@ -32,9 +27,7 @@ export function selectUltrafast(input: UltrafastDecisionInput = {}): boolean {
   if (input.via === "worker") return false;
   const now = input.now ?? Date.now();
   if (input.demotedUntil !== undefined && input.demotedUntil > now) return false;
-  if (!input.owner) return false;
   if (input.lastUltrafastOn === false) return false;
-  if (input.lastUltrafastOn === true) return true;
   return true;
 }
 
