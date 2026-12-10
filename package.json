@@ -26,6 +26,7 @@
     "@vercel/blob": "2.9.0",
     "@vercel/connect": "2.9.2",
     "@vercel/oidc": "4.0.9",
+    "@vercel/sandbox": "^5.2.0",
     "ai": "^7.0.172",
     "chat": "^4.45.0",
     "eve": "^1.10.0",
