@@ -1,0 +1,79 @@
+// Offline check of the pre-model latency log: fake turn/model events go straight to the
+// provider's handlers, no eve runtime, network, or database. One pre_model line per turn.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import provider from "../agent/instrumentation/pre-model.ts";
+
+const ctx = { state: { get: () => undefined, set: () => {} } };
+
+function handlers() {
+  const events = provider.events;
+  assert.ok(events?.["turn.started"], "turn.started handler");
+  assert.ok(events?.["model.call.started"], "model.call.started handler");
+  assert.ok(events?.["turn.settled"], "turn.settled handler");
+  return {
+    started: events["turn.started"]!,
+    modelStarted: events["model.call.started"]!,
+    settled: events["turn.settled"]!,
+  };
+}
+
+function captureLogs(run: () => void): string[] {
+  const lines: string[] = [];
+  const original = console.log;
+  console.log = (...args: unknown[]) => lines.push(args.map(String).join(" "));
+  try {
+    run();
+  } finally {
+    console.log = original;
+  }
+  return lines;
+}
+
+const turnStarted = (sessionId: string, turnId: string) =>
+  ({ type: "turn.started", sessionId, turnId }) as never;
+
+const modelStarted = (sessionId: string, turnId: string) =>
+  ({
+    type: "model.call.started",
+    scope: { sessionId, rootSessionId: sessionId, turnId, runId: "run-1", attempt: 0 },
+    model: { modelId: "test-model", provider: "test" },
+  }) as never;
+
+const turnSettled = (sessionId: string, turnId: string) =>
+  ({ type: "turn.settled", sessionId, turnId }) as never;
+
+test("turn.started then model.call.started logs one pre_model line with ids only", () => {
+  const { started, modelStarted: model } = handlers();
+  const lines = captureLogs(() => {
+    started(turnStarted("session-a", "turn-a"), ctx);
+    model(modelStarted("session-a", "turn-a"), ctx);
+    // A second model call in the same turn is a tool-loop step, not pre-model time.
+    model(modelStarted("session-a", "turn-a"), ctx);
+  });
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0]!.startsWith("pre_model "));
+  const parsed = JSON.parse(lines[0]!.slice("pre_model ".length)) as Record<string, unknown>;
+  assert.equal(typeof parsed.ms, "number");
+  assert.ok((parsed.ms as number) >= 0);
+  assert.equal(parsed.session, "session-a");
+  assert.equal(parsed.turn, "turn-a");
+  assert.deepEqual(Object.keys(parsed).sort(), ["ms", "session", "turn"]);
+});
+
+test("a model call with no recorded turn start logs nothing", () => {
+  const { modelStarted: model } = handlers();
+  const lines = captureLogs(() => model(modelStarted("session-b", "turn-b"), ctx));
+  assert.deepEqual(lines, []);
+});
+
+test("turn.settled drops a turn that ended with no model call", () => {
+  const { started, modelStarted: model, settled } = handlers();
+  const lines = captureLogs(() => {
+    started(turnStarted("session-c", "turn-c"), ctx);
+    settled(turnSettled("session-c", "turn-c"), ctx);
+    model(modelStarted("session-c", "turn-c"), ctx);
+  });
+  assert.deepEqual(lines, []);
+});
