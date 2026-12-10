@@ -65,18 +65,31 @@ export async function listFiles(signal?: AbortSignal) {
 // reads each version of a note from GitHub once.
 const blobs = new Map<string, string>();
 
+// How many blob fetches run at once: enough that ~40 folder notes cost one round trip, few
+// enough to stay polite to GitHub. Unlike readAll (search, up to 300 files), this is the
+// turn-start recall path, where the blobs are a bounded, already-listed set.
+const READ_CONCURRENCY = 20;
+
 /** The contents of listed files, from the cache where possible. */
 export async function readListed(files: { path: string; sha: string }[], signal?: AbortSignal) {
   const { repo } = config();
   const missing = files.filter((file) => !blobs.has(file.sha));
-  for (let i = 0; i < missing.length; i += 10) {
-    await Promise.all(
-      missing.slice(i, i + 10).map(async (file) => {
+  let next = 0;
+  let failed = false;
+  const workers = Array.from({ length: Math.min(READ_CONCURRENCY, missing.length) }, async () => {
+    while (!failed && next < missing.length) {
+      const file = missing[next++]!;
+      try {
         const blob = await json<{ content: string }>(await github(`/repos/${repo}/git/blobs/${file.sha}`, { signal }), `Reading ${file.path}`);
         blobs.set(file.sha, Buffer.from(blob.content, "base64").toString("utf8"));
-      }),
-    );
-  }
+      } catch (error) {
+        // Stop handing out new fetches; fetches already in flight still settle (and cache).
+        failed = true;
+        throw error;
+      }
+    }
+  });
+  await Promise.all(workers);
   return files.map((file) => ({ path: file.path, content: blobs.get(file.sha)! }));
 }
 

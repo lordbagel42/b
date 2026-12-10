@@ -6,6 +6,7 @@
 // Everything here is bounded: when embeddings or the database are slow or down, the keywords alone
 // carry the turn.
 
+import type { Phrase } from "./abilities.js";
 import type { Chunk } from "./relevant.js";
 
 const EMBEDDING_MODEL = "openai/text-embedding-3-small";
@@ -35,8 +36,60 @@ async function chunkId(chunk: Chunk) {
 const asText = (chunk: Chunk) => `${chunk.path}${chunk.heading ? ` › ${chunk.heading}` : ""}: ${chunk.text}`;
 const asVector = (values: number[]) => `[${values.join(",")}]`;
 
-/** Cosine similarity of each chunk to the query, from cached embeddings; embeds chunks it hasn't seen. */
-async function similarity(query: string, all: Chunk[], signal: AbortSignal) {
+/** Phase durations in ms, filled in as each phase settles; read by the memory_recall log line. */
+export type RecallPhases = Record<string, number>;
+export type QueryEmbedding = Promise<number[]>;
+export type PhraseLookup = Promise<Phrase | null>;
+
+/**
+ * Starts embedding the query now, so it runs alongside listing and reading memory files
+ * instead of after them. Callers thread the promise into relevantFor/matchNotes/similarity;
+ * attaching a settle handler here means a caller that never awaits it (a known phrase skips
+ * vectors, or recall fails first) neither records a missing phase nor surfaces an unhandled
+ * rejection, while awaiting the promise itself still throws on failure.
+ */
+export function startQueryEmbedding(query: string, signal: AbortSignal, phases?: RecallPhases): QueryEmbedding {
+  const startedAt = Date.now();
+  const settled = () => {
+    if (phases) phases.embed = Date.now() - startedAt;
+  };
+  const promise = (async () => {
+    const { embedMany } = await import("ai");
+    const signalWithTimeout = AbortSignal.any([signal, AbortSignal.timeout(VECTOR_TIMEOUT_MS)]);
+    const { embeddings } = await embedMany({ model: EMBEDDING_MODEL, values: [query], abortSignal: signalWithTimeout });
+    return embeddings[0]!;
+  })();
+  promise.then(settled, settled);
+  return promise;
+}
+
+/** Starts the ability-phrase lookup now, for the same reason; see startQueryEmbedding. */
+export function startPhraseLookup(said: string, phases?: RecallPhases): PhraseLookup {
+  const startedAt = Date.now();
+  const settled = () => {
+    if (phases) phases.phrase = Date.now() - startedAt;
+  };
+  const promise = (async (): Promise<Phrase | null> => {
+    const { findPhrase, phraseOf } = await import("./abilities.js");
+    const phrase = phraseOf(said);
+    return phrase ? findPhrase(phrase).catch(() => null) : null;
+  })();
+  promise.then(settled, settled);
+  return promise;
+}
+
+/**
+ * Cosine similarity of each chunk to the query, from cached embeddings; embeds chunks it hasn't seen.
+ * A pre-started queryEmbedding (see startQueryEmbedding) replaces embedding the query here: its
+ * vector is awaited first (it started at turn start, so it is usually already settled, and a
+ * failure falls back to keywords without touching the database), and only the missing chunks
+ * are embedded below. With nothing pre-started, one call covers the query and every new chunk.
+ */
+async function similarity(query: string, all: Chunk[], signal: AbortSignal, opts?: { queryEmbedding?: QueryEmbedding; phases?: RecallPhases }) {
+  // Mark handled up front, so a rejection can never surface as unhandled before the await below.
+  opts?.queryEmbedding?.catch(() => {});
+  let queryVector: number[] | undefined;
+  if (opts?.queryEmbedding) queryVector = await opts.queryEmbedding;
   const { db } = await import("./db.js");
   const { embedMany } = await import("ai");
   const pool = await db("memory-chunks", SCHEMA);
@@ -45,59 +98,102 @@ async function similarity(query: string, all: Chunk[], signal: AbortSignal) {
   const { rows } = await pool.query(`select id from memory_chunk where id = any($1)`, [unique.map(([id]) => id)]);
   const have = new Set(rows.map((r) => r.id as string));
   const missing = unique.filter(([id]) => !have.has(id));
-  // The query goes first, so one embedding call covers it and every new chunk.
-  const values = [query, ...missing.map(([, chunk]) => asText(chunk))];
-  const embeddings: number[][] = [];
-  for (let i = 0; i < values.length; i += 512) {
-    const { embeddings: batch } = await embedMany({ model: EMBEDDING_MODEL, values: values.slice(i, i + 512), abortSignal: signal });
-    embeddings.push(...batch);
+  let missingEmbeddings: number[][];
+  if (queryVector) {
+    const values = missing.map(([, chunk]) => asText(chunk));
+    missingEmbeddings = [];
+    for (let i = 0; i < values.length; i += 512) {
+      const { embeddings: batch } = await embedMany({ model: EMBEDDING_MODEL, values: values.slice(i, i + 512), abortSignal: signal });
+      missingEmbeddings.push(...batch);
+    }
+  } else {
+    // The query goes first, so one embedding call covers it and every new chunk.
+    const values = [query, ...missing.map(([, chunk]) => asText(chunk))];
+    const embeddings: number[][] = [];
+    const embedStartedAt = Date.now();
+    try {
+      for (let i = 0; i < values.length; i += 512) {
+        const { embeddings: batch } = await embedMany({ model: EMBEDDING_MODEL, values: values.slice(i, i + 512), abortSignal: signal });
+        embeddings.push(...batch);
+      }
+    } finally {
+      if (opts?.phases) opts.phases.embed = Date.now() - embedStartedAt;
+    }
+    queryVector = embeddings[0]!;
+    missingEmbeddings = embeddings.slice(1);
   }
   if (missing.length) {
     await pool.query(
       `insert into memory_chunk (id, embedding) select * from unnest($1::text[], $2::vector[]) on conflict (id) do nothing`,
-      [missing.map(([id]) => id), embeddings.slice(1).map(asVector)],
+      [missing.map(([id]) => id), missingEmbeddings.map(asVector)],
     );
   }
   const { rows: near } = await pool.query(
     `select id, 1 - (embedding <=> $1::vector) as sim from memory_chunk where id = any($2) order by embedding <=> $1::vector limit 40`,
-    [asVector(embeddings[0]!), unique.map(([id]) => id)],
+    [asVector(queryVector), unique.map(([id]) => id)],
   );
   const sim = new Map(near.map((r) => [r.id as string, Number(r.sim)]));
   return ids.map((id) => sim.get(id) ?? 0);
 }
 
 /** Note chunks that match, best first: hybrid when embeddings answer in time, keywords otherwise. */
-export async function matchNotes(query: string, all: Chunk[], opts: { vectors: boolean; signal: AbortSignal }) {
+export async function matchNotes(
+  query: string,
+  all: Chunk[],
+  opts: { vectors: boolean; signal: AbortSignal; queryEmbedding?: QueryEmbedding; phases?: RecallPhases },
+) {
   const { bm25, pick } = await import("./relevant.js");
   const keyword = bm25(query, all);
   const signal = AbortSignal.any([opts.signal, AbortSignal.timeout(VECTOR_TIMEOUT_MS)]);
-  const vector = opts.vectors
-    ? await similarity(query, all, signal).catch((error) => (console.error("note embeddings failed", error), null))
-    : null;
+  let vector: number[] | null = null;
+  if (opts.vectors) {
+    const vectorStartedAt = Date.now();
+    try {
+      vector = await similarity(query, all, signal, { queryEmbedding: opts.queryEmbedding, phases: opts.phases }).catch((error) => (
+        console.error("note embeddings failed", error), null
+      ));
+    } finally {
+      if (opts.phases) opts.phases.vector = Date.now() - vectorStartedAt;
+    }
+  }
   if (!vector) return { picked: pick(all, keyword, { limit: LIMIT, budget: BUDGET, min: 0 }), hybrid: false };
   const scores = all.map((_, i) => VECTOR_WEIGHT * vector[i]! + (1 - VECTOR_WEIGHT) * keywordWeight(keyword[i]!));
   return { picked: pick(all, scores, { limit: LIMIT, budget: BUDGET, min: MIN_SCORE }), hybrid: true };
 }
 
-/** The message's matches from notes and past conversations, as one recall message. */
+/**
+ * The message's matches from notes and past conversations, as one recall message.
+ * opts.phraseLookup / opts.queryEmbedding are the turn-start pre-started promises (see
+ * startPhraseLookup / startQueryEmbedding); without them, both start here as before.
+ */
 export async function relevantFor(
   said: string,
   notes: { path: string; content: string }[],
-  opts: { sessionId: string; signal: AbortSignal },
+  opts: { sessionId: string; signal: AbortSignal; queryEmbedding?: QueryEmbedding; phraseLookup?: PhraseLookup; phases?: RecallPhases },
 ) {
   const { chunks } = await import("./relevant.js");
-  const { findPhrase, phraseOf } = await import("./abilities.js");
-  const phrase = phraseOf(said);
-  // A known command runs its ability without a model, so the slower recall would go unread.
-  const known = phrase ? await findPhrase(phrase).catch(() => null) : null;
+  const phraseLookup = opts.phraseLookup ?? startPhraseLookup(said, opts.phases);
   const all = notes.flatMap((note) => chunks(note.path, note.content));
+  // A known command runs its ability without a model, so the slower recall would go unread.
+  // The lookup started at turn start where the caller pre-started it, so this await no longer
+  // waits for the files to be read first; chunking above already ran while it was in flight.
+  const known = await phraseLookup;
+  const pastPromise = (async () => {
+    if (known) return [];
+    const pastStartedAt = Date.now();
+    try {
+      const { related } = await import("./transcripts.js");
+      return await related({ text: said, excludeSession: opts.sessionId, limit: 3 }, opts.signal);
+    } catch (error) {
+      console.error("past-conversation recall failed", error);
+      return [];
+    } finally {
+      if (opts.phases) opts.phases.past = Date.now() - pastStartedAt;
+    }
+  })();
   const [{ picked, hybrid }, past] = await Promise.all([
-    matchNotes(said, all, { vectors: !known, signal: opts.signal }),
-    known
-      ? []
-      : import("./transcripts.js")
-          .then(({ related }) => related({ text: said, excludeSession: opts.sessionId, limit: 3 }, opts.signal))
-          .catch((error) => (console.error("past-conversation recall failed", error), [])),
+    matchNotes(said, all, { vectors: !known, signal: opts.signal, queryEmbedding: opts.queryEmbedding, phases: opts.phases }),
+    pastPromise,
   ]);
   const sections: string[] = [];
   if (picked.length) {
