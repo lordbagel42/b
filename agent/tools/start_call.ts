@@ -2,7 +2,7 @@ import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { ownerApproval } from "../lib/owner.js";
-import { FLOWS, describeTarget, parseTarget, pbx, pbxConfigured, type Call } from "../lib/pbx.js";
+import { FLOWS, describeTarget, isOwnPhone, parseTarget, pbx, pbxConfigured, type Call } from "../lib/pbx.js";
 
 const start_call = defineTool({
   description:
@@ -12,13 +12,18 @@ const start_call = defineTool({
     "Returns a call_id; check on it with get_call and end it with hang_up_call.",
   // All required: DeepSeek drops optional arguments.
   inputSchema: z.object({
-    to: z.string().min(1).describe('Who to call: "desk phone", a phone number such as 208 555 0123 or +442071234567, or a SEP device name.'),
+    to: z.string().min(1).describe('Who to call: "desk phone" (his Cisco IP phone), a phone number such as 208 555 0123 or +442071234567, or a SEP device name.'),
     flow: z.enum(FLOWS).describe('What answers the call. Use "ring" when he only wants a phone to ring.'),
     timeout_s: z.number().int().min(5).max(120).default(30).describe("Seconds to ring before giving up, 30 unless asked."),
   }),
   availableInSubagents: false,
   approval: {
-    ...ownerApproval(),
+    // Ringing one of his own desk phones is harmless and he asks for it by voice, where approvals can't
+    // be given; numbers outside the PBX still need his tap.
+    ...ownerApproval((ctx) => {
+      const target = parseTarget(String((ctx.toolInput as { to?: unknown } | undefined)?.to ?? ""));
+      return "type" in target && target.type === "sccp" && isOwnPhone(target.device);
+    }),
     prompt: ({ input }) => {
       const target = parseTarget(input.to);
       // Name the exact number: this tap is the owner's confirmation for non-owner targets too.

@@ -25,6 +25,8 @@ export type Call = {
 const ALIASES: Record<string, Target> = {
   "desk phone": { type: "sccp", device: "SEP0C2724317F2E" },
 };
+// He also calls the desk phone his Cisco phone.
+for (const name of ["cisco phone", "cisco ip phone", "ip phone"]) ALIASES[name] = ALIASES["desk phone"];
 
 export function pbxConfigured(): boolean {
   return !!process.env.PBX_CALLS_URL && !!process.env.PBX_CALLS_TOKEN;
@@ -42,6 +44,11 @@ export function parseTarget(to: string): Target | { error: string } {
   if (/^\d{10}$/.test(digits)) return { type: "pstn", number: `+1${digits}` };
   if (/^1\d{10}$/.test(digits)) return { type: "pstn", number: `+${digits}` };
   return { error: `"${to}" isn't a phone number, a SEP device name, or a known phone like "desk phone".` };
+}
+
+/** Whether a SEP device is one of the owner's named phones. */
+export function isOwnPhone(device: string) {
+  return Object.values(ALIASES).some((t) => t.type === "sccp" && t.device === device);
 }
 
 export function describeTarget(target: Target): string {
