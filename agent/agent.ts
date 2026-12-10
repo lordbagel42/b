@@ -1,6 +1,8 @@
 import { defineAgent } from "eve";
 import { defineDynamic } from "eve/models";
 
+import { fireworksCacheProviderOptions } from "./lib/fireworks-cache.js";
+
 // DeepSeek V4.1 Flash reads images too and reasons far less than GLM-5.3-Flash, so replies come back faster.
 const model = "deepseek/deepseek-v4.1-flash";
 
@@ -36,6 +38,11 @@ export default defineAgent({
     const needsThought = turn.some((call) => call.toolName === "think") || turn.length >= 3;
     const switched = toolCalls(messages).filter((call) => call.toolName === "ultrafast").at(-1);
     const ultrafast = (switched?.input as { on?: boolean } | undefined)?.on === true;
-    return { ...(ultrafast ? fireworks : { model }), reasoning: needsThought ? "provider-default" : "none" };
+    const providerOptions = ultrafast ? fireworksCacheProviderOptions(ctx.session) : undefined;
+    return {
+      ...(ultrafast ? fireworks : { model }),
+      ...(providerOptions ? { modelOptions: { providerOptions } } : {}),
+      reasoning: needsThought ? "provider-default" : "none",
+    };
   }),
 });
