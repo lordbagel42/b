@@ -3,7 +3,8 @@ import { defineDynamic } from "eve/models";
 
 import { fireworksCacheProviderOptions } from "./lib/fireworks-cache.js";
 import { createUltrafastFallbackModel } from "./lib/model-fallback.js";
-import { clearDemotion, demoteSession, getDemotionExpiry, rootSessionId, selectUltrafast } from "./lib/model-selection.js";
+import { clearDemotion, demoteSession, getDemotionExpiry, rootSessionId, selectUltrafast, ultrafastSwitch } from "./lib/model-selection.js";
+import { isOwner } from "./lib/owner.js";
 
 // DeepSeek V4.1 Flash reads images too and reasons far less than GLM-5.3-Flash, so replies come back faster.
 // It is the non-ultrafast model: what background workers always run, what an explicit
@@ -28,18 +29,23 @@ const compaction = { threshold: 0.5 };
 // answers without reasoning until the turn shows it needs some: b called `think`, or the turn
 // has grown into multi-step tool work. Background workers always reason: nobody waits on them.
 //
-// Model choice, per step:
+// Model choice, per step (see selectUltrafast in lib/model-selection.ts for the full order):
 // - Background workers (the early return below) always use DeepSeek (`model`) exactly as before.
 // - Otherwise ultrafast (Fireworks Nexus, behind the TTFT watchdog in lib/model-fallback.ts) is
-//   the default.
-// - The most recent `ultrafast` tool call in the conversation overrides that default:
+//   the default — but only for the owner. Guests stay on DeepSeek: ultrafast bills his Fireworks
+//   account (the same reason the `ultrafast` tool is owner-only), and nobody asked to start that
+//   bill for other Slack users or WhatsApp/iMessage contacts. If he wants it for everyone, that
+//   is one line to change: pass `owner: true` unconditionally to selectUltrafast below.
+// - The most recent `ultrafast` tool call in the conversation overrides the default:
 //   { on: false } keeps this conversation on DeepSeek for the rest of it, and a later
-//   { on: true } switches back to ultrafast and clears any fallback demotion immediately.
+//   { on: true } switches back to ultrafast. An `ultrafast(on: true)` in the same turn clears
+//   any fallback demotion immediately; one from an earlier turn does not (it would otherwise
+//   re-clear the demotion on every later step, since the last switch stays on:true forever).
 // - After the watchdog has actually fallen back to DeepSeek in this conversation, the next
 //   steps/turns start directly on DeepSeek for 5 minutes instead of paying the watchdog
-//   budget again, then ultrafast is tried again. That demotion is best-effort in-process
-//   state (see lib/model-selection.ts): serverless instances are not shared, so it may not
-//   stick across instances.
+//   budget again, then ultrafast is tried again. That demotion applies to the owner too.
+//   It is best-effort in-process state (see lib/model-selection.ts): serverless instances
+//   are not shared, so it may not stick across instances.
 export default defineAgent({
   compaction,
   model: defineDynamic(async (ctx) => {
@@ -53,12 +59,11 @@ export default defineAgent({
       );
     const turn = toolCalls(messages.slice(messages.map((message) => message.role).lastIndexOf("user") + 1));
     const needsThought = turn.some((call) => call.toolName === "think") || turn.length >= 3;
-    const switched = toolCalls(messages).filter((call) => call.toolName === "ultrafast").at(-1);
-    const switchedOn = (switched?.input as { on?: unknown } | undefined)?.on;
-    const lastUltrafastOn = typeof switchedOn === "boolean" ? switchedOn : undefined;
+    const { lastUltrafastOn, clearsDemotion } = ultrafastSwitch(messages);
     const rootId = rootSessionId(ctx.session);
-    if (lastUltrafastOn === true) clearDemotion(rootId);
+    if (clearsDemotion) clearDemotion(rootId);
     const ultrafast = selectUltrafast({
+      owner: isOwner(ctx.session.auth.current),
       lastUltrafastOn,
       demotedUntil: getDemotionExpiry(rootId),
     });
