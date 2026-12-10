@@ -4,6 +4,7 @@ import { defineDynamic } from "eve/models";
 import { fireworksCacheProviderOptions } from "./lib/fireworks-cache.js";
 import { createUltrafastFallbackModel } from "./lib/model-fallback.js";
 import { clearDemotion, demoteSession, getDemotionExpiry, rootSessionId, selectUltrafast, ultrafastSwitch } from "./lib/model-selection.js";
+import { offsetMs } from "./lib/turn-clock.js";
 
 // DeepSeek V4.1 Flash reads images too and reasons far less than GLM-5.3-Flash, so replies come back faster.
 // It is the non-ultrafast model: what background workers always run, what an explicit
@@ -23,6 +24,12 @@ const fireworksContextWindowTokens = 1_000_000;
 // dream re-reads the transcripts and keeps the notes current, so compacting away the oldest turns
 // no longer loses anything that mattered.
 const compaction = { threshold: 0.5 };
+
+// Turns whose model_select timing line has already been logged, so the resolver (which runs
+// on every step) logs once per turn, on the first step — the pre-model step. Bounded like
+// turn-clock: past 200 entries the set is cleared wholesale rather than pruned.
+const MAX_LOGGED_MODEL_SELECT_TURNS = 200;
+const modelSelectLoggedTurns = new Set<string>();
 
 // Even its default effort spends a few hundred reasoning tokens on a one-line chat reply, so b
 // answers without reasoning until the turn shows it needs some: b called `think`, or the turn
@@ -45,11 +52,82 @@ const compaction = { threshold: 0.5 };
 export default defineAgent({
   compaction,
   model: defineDynamic(async (ctx) => {
+    // Timing only: where this resolver's time goes on a cold instance, logged once per turn as
+    // model_select (ids and numbers only, no content). Every timing/logging statement is wrapped
+    // so it can never throw or change what is returned, and the selection logic below is
+    // untouched and unreordered. Marks are cumulative timestamps; a phase this step never
+    // reached keeps the previous mark, so it logs as 0.
+    const t0 = Date.now();
+    const marks = { import: t0, dispatch: t0, messages: t0, wrap: t0 };
+    let sessionId: string | undefined;
+    let turnId: string | undefined;
+    let at: number | undefined;
+    const mark = (phase: keyof typeof marks) => {
+      try {
+        const now = Date.now();
+        if (phase === "import") {
+          marks.import = now;
+          marks.dispatch = now;
+          marks.messages = now;
+          marks.wrap = now;
+        } else if (phase === "dispatch") {
+          marks.dispatch = now;
+          marks.messages = now;
+          marks.wrap = now;
+        } else if (phase === "messages") {
+          marks.messages = now;
+          marks.wrap = now;
+        } else {
+          marks.wrap = now;
+        }
+      } catch {
+        // The turn matters more than the timing line.
+      }
+    };
+    try {
+      sessionId = ctx.session?.id;
+      turnId = ctx.turn?.id ?? undefined;
+      at = sessionId && turnId ? offsetMs(sessionId, turnId) : undefined;
+    } catch {
+      // The turn matters more than the timing line.
+    }
+    const logSelect = (selected: string) => {
+      try {
+        const key = `${sessionId}:${turnId}`;
+        if (modelSelectLoggedTurns.has(key)) return;
+        if (modelSelectLoggedTurns.size > MAX_LOGGED_MODEL_SELECT_TURNS) modelSelectLoggedTurns.clear();
+        modelSelectLoggedTurns.add(key);
+        console.log(
+          "model_select " +
+            JSON.stringify({
+              ...(at !== undefined ? { at } : {}),
+              ms: Date.now() - t0,
+              import: marks.import - t0,
+              dispatch: marks.dispatch - marks.import,
+              messages: marks.messages - marks.dispatch,
+              wrap: marks.wrap - marks.messages,
+              model: selected,
+              session: sessionId,
+              turn: turnId,
+            }),
+        );
+      } catch {
+        // The turn matters more than the timing line.
+      }
+    };
     // A command he's said before, word for word, runs its ability with no model call (lib/dispatch.ts).
     const { dispatchModel } = await import("./lib/dispatch.js");
+    mark("import");
     const dispatched = await dispatchModel(ctx);
-    if (dispatched) return dispatched;
-    if (ctx.session.auth.current?.attributes.via === "worker") return { model, reasoning: "provider-default" };
+    mark("dispatch");
+    if (dispatched) {
+      logSelect("dispatch");
+      return dispatched;
+    }
+    if (ctx.session.auth.current?.attributes.via === "worker") {
+      logSelect("deepseek");
+      return { model, reasoning: "provider-default" };
+    }
     const messages = await ctx.messages();
     const toolCalls = (from: typeof messages) =>
       from.flatMap((message) =>
@@ -67,7 +145,11 @@ export default defineAgent({
       demotedUntil: getDemotionExpiry(rootId),
     });
     const reasoning = needsThought ? "provider-default" : "none";
-    if (!ultrafast) return { model, reasoning };
+    mark("messages");
+    if (!ultrafast) {
+      logSelect("deepseek");
+      return { model, reasoning };
+    }
     const providerOptions = fireworksCacheProviderOptions(ctx.session);
     const wrapped = createUltrafastFallbackModel({
       onFallback: ({ reason, stage, primary, fallback, budgetMs, elapsedMs }) => {
@@ -77,6 +159,8 @@ export default defineAgent({
         );
       },
     });
+    mark("wrap");
+    logSelect("fireworks");
     return {
       model: wrapped,
       modelContextWindowTokens: fireworksContextWindowTokens,
