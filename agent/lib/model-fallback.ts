@@ -1,0 +1,398 @@
+import { gateway } from "ai";
+
+// A watchdog wrapper around a primary language model with a fallback: try the primary
+// (Fireworks Nexus, "vmc/fireworks") first, but if it errors, or no first stream part
+// arrives within the budget, run the same request on the fallback
+// (DeepSeek, "deepseek/deepseek-v4.1-flash") and stream its parts instead. If the primary
+// has already delivered a part and then fails, the error propagates instead: a second
+// model cannot continue a half-written reply.
+//
+// 4000 ms is deliberately above the normal case, not a tight timeout: measured Nexus
+// time-to-first-token is ~1.2-1.9 s on a small prompt and ~3.2 s mean on real 52k-token
+// prompts, so 4 s only trips on pathological spikes (one production call was measured at
+// 31.7 s TTFT). When it does trip, the DeepSeek fallback answers in ~0.4 s more, so the
+// worst case is ~4.4 s instead of half a minute.
+export const PRIMARY_MODEL_ID = "vmc/fireworks";
+export const FALLBACK_MODEL_ID = "deepseek/deepseek-v4.1-flash";
+export const TTFT_BUDGET_MS = 4000;
+
+export type FallbackReason = "error" | "ttft";
+export type FallbackStage = "stream" | "generate";
+
+export interface FallbackInfo {
+  reason: FallbackReason;
+  stage: FallbackStage;
+  primary: string;
+  fallback: string;
+  budgetMs: number;
+  elapsedMs: number;
+  error?: unknown;
+}
+
+// The installed `ai` package does not export a `LanguageModelV4` type name, and eve accepts
+// any AI SDK language model (specification v2, v3, or v4) and invokes doGenerate/doStream
+// itself with opaque options and results. So the wrapper — and the fakes in tests — use this
+// structural duck type instead of a named AI SDK type.
+export interface LanguageModelLike {
+  readonly specificationVersion: "v2" | "v3" | "v4";
+  readonly provider: string;
+  readonly modelId: string;
+  readonly supportedUrls: PromiseLike<Record<string, RegExp[]>> | Record<string, RegExp[]>;
+  doGenerate(options: any): Promise<any>;
+  doStream(options: any): Promise<{ stream: ReadableStream<any>; [key: string]: any }>;
+}
+
+export type LanguageModelFactory = (modelId: string) => LanguageModelLike;
+
+export interface WithModelFallbackOptions {
+  /** Budget in ms for the primary's first stream part (stream) or for it to resolve (generate). */
+  budgetMs?: number;
+  /** Called exactly once per call that actually falls back, before the fallback attempt. */
+  onFallback?: (info: FallbackInfo) => void;
+  /** Clock, injectable for tests. Defaults to Date.now(). */
+  now?: () => number;
+}
+
+export class TtftTimeoutError extends Error {
+  constructor(modelId: string, budgetMs: number) {
+    super(`${modelId} produced no first stream part within ${budgetMs} ms`);
+    this.name = "TtftTimeoutError";
+  }
+}
+
+const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+const abortReason = (signal: AbortSignal): unknown =>
+  (signal as { reason?: unknown }).reason ?? new Error("Aborted");
+
+const isCallerAborted = (signal: AbortSignal | undefined): boolean => signal?.aborted === true;
+
+// Forward a caller abort into a per-attempt controller, and return a function that stops
+// forwarding. The primary attempt runs on the controller's signal so the watchdog can abort
+// it on timeout without touching the caller's signal; once the primary wins, forwarding
+// stays linked for the life of its stream so a later caller abort still reaches it.
+function linkAbort(callerSignal: AbortSignal | undefined, target: AbortController): () => void {
+  if (!callerSignal) return () => {};
+  if (callerSignal.aborted) {
+    target.abort(abortReason(callerSignal));
+    return () => {};
+  }
+  const onAbort = () => {
+    try {
+      target.abort(abortReason(callerSignal));
+    } catch {
+      // Already aborted; nothing to forward.
+    }
+  };
+  callerSignal.addEventListener("abort", onAbort, { once: true });
+  let unlinked = false;
+  return () => {
+    if (unlinked) return;
+    unlinked = true;
+    callerSignal.removeEventListener("abort", onAbort);
+  };
+}
+
+// Race a promise against the remaining budget and against the caller's abortSignal. On
+// timeout, onTimeout runs first (abort the primary attempt), then the race rejects with a
+// TtftTimeoutError naming the whole budget.
+async function withBudget<T>(
+  promise: PromiseLike<T>,
+  remainingMs: number,
+  fullBudgetMs: number,
+  primaryModelId: string,
+  callerSignal: AbortSignal | undefined,
+  onTimeout: () => void,
+): Promise<T> {
+  if (remainingMs <= 0) {
+    onTimeout();
+    throw new TtftTimeoutError(primaryModelId, fullBudgetMs);
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      onTimeout();
+      reject(new TtftTimeoutError(primaryModelId, fullBudgetMs));
+    }, remainingMs);
+  });
+  const aborted = callerSignal
+    ? new Promise<never>((_, reject) => {
+        onAbort = () => reject(abortReason(callerSignal));
+        if (callerSignal.aborted) onAbort();
+        else callerSignal.addEventListener("abort", onAbort, { once: true });
+      })
+    : undefined;
+  try {
+    return await (aborted ? Promise.race([promise, timeout, aborted]) : Promise.race([promise, timeout]));
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (callerSignal && onAbort) callerSignal.removeEventListener("abort", onAbort);
+  }
+}
+
+function bothFailedError(
+  primary: LanguageModelLike,
+  primaryError: unknown,
+  fallback: LanguageModelLike,
+  fallbackError: unknown,
+): Error {
+  const error = new Error(
+    `primary model ${primary.modelId} failed (${describeError(primaryError)}); ` +
+      `fallback model ${fallback.modelId} also failed (${describeError(fallbackError)})`,
+  );
+  (error as { cause?: unknown }).cause = fallbackError;
+  return error;
+}
+
+function notifyFallback(onFallback: WithModelFallbackOptions["onFallback"], info: FallbackInfo): void {
+  // Logging/demotion must never break the fallback attempt it reports on.
+  try {
+    onFallback?.(info);
+  } catch {
+    // Best-effort notification only.
+  }
+}
+
+// Re-emit a reader (whose first chunk was already consumed to make the fallback decision)
+// as a stream: pull-based, so backpressure still applies after that first chunk. onDone
+// unlinks a caller abort that was forwarded into the primary attempt; it runs when the
+// stream finishes, errors, or is cancelled. An error after parts were delivered propagates
+// to the reader as-is — no retry, by design.
+function streamFromReader(
+  reader: ReadableStreamDefaultReader<any>,
+  first: ReadableStreamReadResult<any>,
+  onDone: () => void,
+): ReadableStream<any> {
+  let pendingFirst: ReadableStreamReadResult<any> | undefined = first;
+  let finished = false;
+  const release = () => {
+    if (finished) return;
+    finished = true;
+    onDone();
+    try {
+      reader.releaseLock();
+    } catch {
+      // Lock already released or a read is still pending; the reader is done either way.
+    }
+  };
+  return new ReadableStream<any>({
+    async pull(controller) {
+      try {
+        if (pendingFirst) {
+          const chunk = pendingFirst;
+          pendingFirst = undefined;
+          if (chunk.done) {
+            release();
+            controller.close();
+            return;
+          }
+          controller.enqueue(chunk.value);
+          return;
+        }
+        const next = await reader.read();
+        if (next.done) {
+          release();
+          controller.close();
+          return;
+        }
+        controller.enqueue(next.value);
+      } catch (error) {
+        release();
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      onDone();
+      try {
+        await reader.cancel(reason);
+      } catch {
+        // Already closed/errored.
+      }
+      release();
+    },
+  });
+}
+
+export function withModelFallback(
+  primary: LanguageModelLike,
+  fallback: LanguageModelLike,
+  options: WithModelFallbackOptions = {},
+): LanguageModelLike {
+  const budgetMs = options.budgetMs ?? TTFT_BUDGET_MS;
+  const now = options.now ?? Date.now;
+
+  const wrapped: LanguageModelLike = {
+    get specificationVersion() {
+      return primary.specificationVersion;
+    },
+    get provider() {
+      return primary.provider;
+    },
+    get modelId() {
+      return primary.modelId;
+    },
+    get supportedUrls() {
+      return primary.supportedUrls;
+    },
+
+    async doGenerate(callOptions: any): Promise<any> {
+      const callerSignal: AbortSignal | undefined = callOptions?.abortSignal;
+      const startedAt = now();
+      const primaryController = new AbortController();
+      const unlink = linkAbort(callerSignal, primaryController);
+      const notify = (reason: FallbackReason, error: unknown) =>
+        notifyFallback(options.onFallback, {
+          reason,
+          stage: "generate",
+          primary: primary.modelId,
+          fallback: fallback.modelId,
+          budgetMs,
+          elapsedMs: now() - startedAt,
+          error,
+        });
+
+      let primaryError: unknown;
+      try {
+        const attempt = Promise.resolve(
+          primary.doGenerate({ ...(callOptions ?? {}), abortSignal: primaryController.signal }),
+        );
+        const result = await withBudget(
+          attempt,
+          budgetMs - (now() - startedAt),
+          budgetMs,
+          primary.modelId,
+          callerSignal,
+          () => primaryController.abort(),
+        );
+        unlink();
+        return result;
+      } catch (error) {
+        primaryError = error;
+      }
+      unlink();
+      // A caller abort is never a reason to fall back.
+      if (isCallerAborted(callerSignal)) throw primaryError;
+      notify(primaryError instanceof TtftTimeoutError ? "ttft" : "error", primaryError);
+      try {
+        return await fallback.doGenerate(callOptions);
+      } catch (fallbackError) {
+        if (isCallerAborted(callerSignal)) throw fallbackError;
+        throw bothFailedError(primary, primaryError, fallback, fallbackError);
+      }
+    },
+
+    async doStream(callOptions: any): Promise<{ stream: ReadableStream<any>; [key: string]: any }> {
+      const callerSignal: AbortSignal | undefined = callOptions?.abortSignal;
+      const startedAt = now();
+      const primaryController = new AbortController();
+      const unlink = linkAbort(callerSignal, primaryController);
+      const notify = (reason: FallbackReason, error: unknown) =>
+        notifyFallback(options.onFallback, {
+          reason,
+          stage: "stream",
+          primary: primary.modelId,
+          fallback: fallback.modelId,
+          budgetMs,
+          elapsedMs: now() - startedAt,
+          error,
+        });
+      const remaining = () => budgetMs - (now() - startedAt);
+
+      let primaryReader: ReadableStreamDefaultReader<any> | undefined;
+      try {
+        const primaryResult = await withBudget(
+          Promise.resolve(
+            primary.doStream({ ...(callOptions ?? {}), abortSignal: primaryController.signal }),
+          ),
+          remaining(),
+          budgetMs,
+          primary.modelId,
+          callerSignal,
+          () => primaryController.abort(),
+        );
+        primaryReader = primaryResult.stream.getReader();
+        const reader = primaryReader;
+        const first = await withBudget(reader.read(), remaining(), budgetMs, primary.modelId, callerSignal, () => {
+          // Abort only. Cancelling the reader here could settle the pending read (as
+          // done) before the timeout rejection reaches the race; the catch below cancels
+          // the reader once the timeout has actually won.
+          primaryController.abort();
+        });
+        // A first part arrived within budget: the primary owns this call now, including
+        // any error it raises later. unlink runs when its stream ends (see streamFromReader).
+        return { ...primaryResult, stream: streamFromReader(reader, first, unlink) };
+      } catch (error) {
+        const primaryError = error;
+        if (primaryReader) {
+          try {
+            await primaryReader.cancel(primaryError);
+          } catch {
+            // Already closed/errored.
+          }
+          try {
+            primaryReader.releaseLock();
+          } catch {
+            // Already released.
+          }
+        }
+        unlink();
+        // A caller abort is never a reason to fall back.
+        if (isCallerAborted(callerSignal)) throw primaryError;
+
+        notify(primaryError instanceof TtftTimeoutError ? "ttft" : "error", primaryError);
+        let fallbackResult: { stream: ReadableStream<any>; [key: string]: any };
+        try {
+          fallbackResult = await fallback.doStream(callOptions);
+        } catch (fallbackError) {
+          if (isCallerAborted(callerSignal)) throw fallbackError;
+          throw bothFailedError(primary, primaryError, fallback, fallbackError);
+        }
+        // Peek at the fallback's first part too, so a fallback that fails immediately
+        // surfaces as one error mentioning both failures instead of a bare stream error.
+        // Once a first part has been delivered, later fallback errors propagate as-is.
+        const fallbackReader = fallbackResult.stream.getReader();
+        let first: ReadableStreamReadResult<any>;
+        try {
+          first = await fallbackReader.read();
+        } catch (fallbackError) {
+          try {
+            fallbackReader.releaseLock();
+          } catch {
+            // Already released.
+          }
+          if (isCallerAborted(callerSignal)) throw fallbackError;
+          throw bothFailedError(primary, primaryError, fallback, fallbackError);
+        }
+        return { ...fallbackResult, stream: streamFromReader(fallbackReader, first, () => {}) };
+      }
+    },
+  };
+  return wrapped;
+}
+
+// Build a model through the same default provider eve itself uses, so auth is identical to
+// passing a plain model-id string: eve resolves string models with
+// `(globalThis as any).AI_SDK_DEFAULT_PROVIDER ?? gateway`.
+// Keep behind this tiny injectable factory so tests can pass fakes instead of the gateway.
+export function defaultLanguageModel(modelId: string): LanguageModelLike {
+  const provider = (globalThis as any).AI_SDK_DEFAULT_PROVIDER ?? gateway;
+  return provider.languageModel(modelId) as LanguageModelLike;
+}
+
+export interface CreateUltrafastFallbackModelOptions extends WithModelFallbackOptions {
+  createModel?: LanguageModelFactory;
+  primaryId?: string;
+  fallbackId?: string;
+}
+
+export function createUltrafastFallbackModel(
+  options: CreateUltrafastFallbackModelOptions = {},
+): LanguageModelLike {
+  const createModel = options.createModel ?? defaultLanguageModel;
+  return withModelFallback(
+    createModel(options.primaryId ?? PRIMARY_MODEL_ID),
+    createModel(options.fallbackId ?? FALLBACK_MODEL_ID),
+    options,
+  );
+}

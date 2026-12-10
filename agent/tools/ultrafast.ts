@@ -7,8 +7,9 @@ import { isOwner } from "../lib/owner.js";
 // since Fireworks bills his Nexus account.
 const ultrafast = defineTool({
   description:
-    "Switch this conversation to ultrafast replies (on) or back to your normal model (off). Ultrafast runs on " +
-    "Fireworks and answers several times faster. Call it only when your owner asks for faster or ultrafast replies, " +
+    "Switch this conversation to ultrafast replies (on) or back to DeepSeek (off). Ultrafast runs on " +
+    "Fireworks and answers several times faster, and is the default for this conversation; off keeps DeepSeek " +
+    "for the rest of the conversation. Call it only when your owner asks for faster or ultrafast replies, " +
     "or to go back to normal. It takes effect from your next step and lasts for this conversation.",
   inputSchema: z.object({ on: z.boolean() }),
   async execute({ on }) {
