@@ -3,12 +3,9 @@
 //
 // The dream used to reach conversations through memory__read_conversations, which returns at most a
 // few hundred lines at a time — a keyhole, and a dream that can only see through a keyhole has to
-// guess at what it missed. The dreamer subagent reads the whole window in one request instead, so the
-// notes come from the source rather than from a summary of the source.
-//
-// Sizing note: the budgets below are set by the reader's context window, not chosen freely. They are
-// currently sized to DeepSeek V4.1 Flash's 1M tokens because SubQ Savant (4M) 503s on the AI Gateway
-// (r_30e45a1a0e). When the dreamer moves back to Savant, raise both to roughly four times these.
+// guess at what it missed. Savant reads up to 4M tokens in one request, so a dream can take a whole
+// day (or several, on the deep pass) without summarizing it away first, and the notes then come from
+// the source rather than from a summary of the source.
 //
 // This module reaches Postgres, so it must never be imported into a workflow's driver body: the dream
 // tool only touches it through a dynamic import inside a "use step" function. Importing it statically
@@ -19,11 +16,11 @@ import { between, type TranscriptHit } from "./transcripts.js";
 /** Four characters per token is close enough for sizing a prompt. */
 const CHARS_PER_TOKEN = 4;
 
-/** ~800K tokens: inside a 1M window, with room for the instructions and the reply. */
-export const DEFAULT_MAX_CHARS = 3_200_000;
+/** ~1.4M tokens: comfortably inside Savant's window and enough for a busy day. */
+export const DEFAULT_MAX_CHARS = 5_600_000;
 
-/** ~875K tokens, for the once-a-day deep pass. Same ceiling; the deep run just allows all of it. */
-export const DEEP_MAX_CHARS = 3_500_000;
+/** ~3.5M tokens, for the once-a-day deep pass. Still short of the 4M ceiling on purpose. */
+export const DEEP_MAX_CHARS = 14_000_000;
 
 /** Lines per database page while walking the window. */
 const PAGE = 500;
