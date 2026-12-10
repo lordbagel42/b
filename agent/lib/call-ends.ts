@@ -24,6 +24,68 @@ export async function markHandled(sessionId: string) {
   return (r.rowCount ?? 0) > 0;
 }
 
+// How many times one sweep tries to deliver a wake-up before giving up on it (and logging it).
+// The call is already claimed (markHandled / woken_at), so this cap is what bounds the retries:
+// a wake-up is never attempted again by a later sweep, and never more than this many times here.
+export const WAKE_ATTEMPTS = 3;
+
+/**
+ * Delivers one wake-up turn into a session, retrying a failed delivery in place up to
+ * `attempts` times. Every failed attempt is logged with the session id; returns true only
+ * when a delivery was accepted, so the caller can report (and stop) accurately.
+ */
+export async function wakeSession(
+  sessionId: string,
+  deliver: () => Promise<void>,
+  opts: {
+    label?: string;
+    attempts?: number;
+    log?: (label: string, sessionId: string, error: unknown) => void;
+  } = {},
+): Promise<boolean> {
+  const attempts = Math.max(1, opts.attempts ?? WAKE_ATTEMPTS);
+  const log = opts.log ?? ((label, id, error) => console.error(label, id, error));
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      await deliver();
+      return true;
+    } catch (error) {
+      log(opts.label ?? "wake-up failed", sessionId, error);
+    }
+  }
+  return false;
+}
+
+export type HistoryEntry = { role: "user" | "assistant"; text: string };
+
+/** Transcript lines as eve history entries: user/assistant text turns, consecutive same-role lines merged. */
+export function historyFromLines(lines: readonly { role: string; text: string }[]): HistoryEntry[] {
+  const history: HistoryEntry[] = [];
+  for (const line of lines) {
+    if (line.role !== "user" && line.role !== "assistant") continue;
+    const text = line.text.trim();
+    if (!text) continue;
+    const last = history.at(-1);
+    if (last?.role === line.role) last.text = `${last.text}\n${text}`;
+    else history.push({ role: line.role, text });
+  }
+  return history;
+}
+
+/**
+ * The newest lines of a session from b_transcript, oldest first, as eve `history` entries.
+ * A fresh session started at the old session's address (see channels/voice.ts) begins with no
+ * eve history of its own; these lines are what carry the ended conversation into it, promises
+ * included. Bounded to the newest `limit` lines.
+ */
+export async function sessionHistory(sessionId: string, limit = 40): Promise<HistoryEntry[]> {
+  const r = await (await db()).query(`select role, text from b_transcript where session_id = $1 order by id desc limit $2`, [
+    sessionId,
+    limit,
+  ]);
+  return historyFromLines(r.rows.reverse());
+}
+
 /** The turn b gets after a call ends; `how` says how it ended, else that it went quiet. */
 export function callEnded(how?: string) {
   return [
