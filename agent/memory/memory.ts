@@ -140,11 +140,11 @@ function trusted(caller: Caller | null) {
 }
 
 // Note lines that match what was just said, from files that don't load on their own, and lines from
-// past conversations. Abilities are left out because they're tools already, and the dream's own
-// notes aren't about anyone. See lib/recall.ts.
+// past conversations. Ability notes are in, so b sees what an ability does and how it was learned; the
+// dream's own notes aren't about anyone. See lib/recall.ts.
 async function relevantNotes(said: string, files: { path: string; sha: string }[], sessionId: string, signal: AbortSignal) {
   const { relevantFor } = await import("../lib/recall");
-  const searchable = files.filter((file) => file.path.includes("/") && /\.md$/i.test(file.path) && !/^(abilities|dream)\//.test(file.path));
+  const searchable = files.filter((file) => file.path.includes("/") && /\.md$/i.test(file.path) && !/^dream\//.test(file.path));
   return relevantFor(said, await repo.readListed(searchable, signal), { sessionId, signal });
 }
 

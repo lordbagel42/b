@@ -68,7 +68,9 @@ export function chunks(path: string, content: string): Chunk[] {
 export function bm25(query: string, all: Chunk[]) {
   const want = [...new Set(terms(query))];
   if (!want.length || !all.length) return all.map(() => 0);
-  const docs = all.map((chunk) => terms(`${chunk.heading} ${chunk.text}`));
+  // The heading stays out: every bullet under "Shipped (all merged)" would match "merged". Embeddings
+  // still see it (lib/recall.ts), so a line keeps its context.
+  const docs = all.map((chunk) => terms(chunk.text));
   const avg = docs.reduce((sum, doc) => sum + doc.length, 0) / docs.length || 1;
   const df = new Map(want.map((term) => [term, docs.filter((doc) => doc.includes(term)).length]));
   const k1 = 1.2;
@@ -86,15 +88,24 @@ export function bm25(query: string, all: Chunk[]) {
   });
 }
 
-/** The best-scoring chunks, best first, up to `limit` and `budget` characters. */
+// A section's bullets are near-duplicates to a query; more than two crowd out every other note.
+const PER_SECTION = 2;
+const PER_FILE = 3;
+
+/** The best-scoring chunks, best first, up to `limit` and `budget` characters and two per section, three per file. */
 export function pick(all: Chunk[], scores: number[], opts: { limit: number; budget: number; min: number }) {
   const picked: Chunk[] = [];
+  const perSection = new Map<string, number>();
+  const perFile = new Map<string, number>();
   let used = 0;
   const order = scores.map((score, i) => ({ score, i })).filter((s) => s.score > opts.min).sort((x, y) => y.score - x.score);
   for (const { i } of order) {
     if (picked.length >= opts.limit) break;
     const chunk = all[i]!;
-    if (used + chunk.text.length > opts.budget) continue;
+    const section = `${chunk.path}\0${chunk.heading}`;
+    if (used + chunk.text.length > opts.budget || (perSection.get(section) ?? 0) >= PER_SECTION || (perFile.get(chunk.path) ?? 0) >= PER_FILE) continue;
+    perSection.set(section, (perSection.get(section) ?? 0) + 1);
+    perFile.set(chunk.path, (perFile.get(chunk.path) ?? 0) + 1);
     picked.push(chunk);
     used += chunk.text.length;
   }
