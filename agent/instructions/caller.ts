@@ -40,7 +40,7 @@ export default defineDynamic((ctx) => {
         "can't act without the answer. Never say something happened unless a tool result shows it did; if it failed, say so in " +
         "one sentence. Anything that needs his approval is refused here, so tell him to approve it on Slack or iMessage. " +
         "When he asks for something by text, start it now (send_message to channel \"imessage\" texts him). " +
-        "The speaker stops listening after a quiet spell; after that you get one more turn to finish what is open.",
+        "The speaker stops listening after about 15 seconds of quiet (it chimes when it does); after that you get one more turn to finish what is open.",
     });
   }
   if (caller.attributes.via === "voice") {
