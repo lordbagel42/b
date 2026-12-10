@@ -10,7 +10,7 @@
 // 4. Otherwise ultrafast is the default.
 // Ultrafast is the default for every conversation on every app, and
 // `ultrafast(on: false)` is the only opt-out.
-export const DEMOTION_MS = 5 * 60 * 1000;
+export const DEMOTION_MS = 90 * 1000;
 
 export interface UltrafastDecisionInput {
   /** `ctx.session.auth.current.attributes.via`, when present. */
@@ -87,9 +87,15 @@ export function rootSessionId(
 
 // Demotion after a fallback: once a fireworks attempt has actually fallen back to DeepSeek
 // in a conversation, the next steps/turns start directly on DeepSeek for DEMOTION_MS
-// instead of paying the watchdog budget again, then fireworks is tried again. An
-// `ultrafast(on: true)` in the same turn clears the demotion immediately (clearDemotion,
-// called in agent.ts when ultrafastSwitch says so); one from an earlier turn does not.
+// (90 s) instead of paying the watchdog budget again, then fireworks is tried again.
+// 90 s is long enough to stop a sick primary being re-tried — and the watchdog budget
+// re-paid — on every step of a turn, without pinning a whole multi-step turn to
+// DeepSeek off one slow call: measured 2026-12-10, DeepSeek's mean request duration
+// was 4479 ms against Nexus's 2747 ms (~1.6x longer), so the old 5-minute demotion
+// turned a single ordinary tail-latency TTFT trip (11 in 12 h at a 4 s budget) into
+// minutes of slower steps. An `ultrafast(on: true)` in the same turn clears the
+// demotion immediately (clearDemotion, called in agent.ts when ultrafastSwitch
+// says so); one from an earlier turn does not.
 //
 // This stickiness is best-effort in-process state: a Map keyed by the session's root
 // session id with an expiry. Serverless instances are not shared, so a demotion recorded

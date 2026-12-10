@@ -268,12 +268,12 @@ test("doGenerate: aborting params.abortSignal -> no fallback", async () => {
   assert.deepEqual(infos, []);
 });
 
-test("createUltrafastFallbackModel builds both models through the injectable factory, budget default 4000", async () => {
+test("createUltrafastFallbackModel builds both models through the injectable factory, budget default 7000", async () => {
   const infos: FallbackInfo[] = [];
   const made: string[] = [];
   const primary = fakeModel(PRIMARY_MODEL_ID, { streamRejects: new Error("primary boom") });
   const fallback = fakeModel(FALLBACK_MODEL_ID, { streamParts: [part("via factory")] });
-  assert.equal(TTFT_BUDGET_MS, 4000);
+  assert.equal(TTFT_BUDGET_MS, 7000);
   const model = createUltrafastFallbackModel({
     onFallback: (info) => infos.push(info),
     createModel: (modelId) => {
@@ -285,5 +285,5 @@ test("createUltrafastFallbackModel builds both models through the injectable fac
   const { stream } = await model.doStream({ prompt: [] });
   assert.deepEqual(await collect(stream), [part("via factory")]);
   assert.equal(infos.length, 1);
-  assert.equal(infos[0]!.budgetMs, 4000);
+  assert.equal(infos[0]!.budgetMs, 7000);
 });

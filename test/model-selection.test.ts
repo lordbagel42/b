@@ -1,6 +1,6 @@
 // Runs b's pure model-selection logic: ultrafast is the default for every
 // conversation, the most recent `ultrafast` tool call opts in or out
-// (`on: false` is the only opt-out), a fallback demotion lasts five minutes, and
+// (`on: false` is the only opt-out), a fallback demotion lasts 90 seconds, and
 // background workers always stay on DeepSeek. The clock is injected, so no
 // waiting. Demotion clearing is exercised with real message arrays, mirroring
 // the agent.ts wiring: only an `ultrafast(on: true)` in the current turn clears.

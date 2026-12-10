@@ -7,14 +7,18 @@ import { gateway } from "ai";
 // has already delivered a part and then fails, the error propagates instead: a second
 // model cannot continue a half-written reply.
 //
-// 4000 ms is deliberately above the normal case, not a tight timeout: measured Nexus
-// time-to-first-token is ~1.2-1.9 s on a small prompt and ~3.2 s mean on real 52k-token
-// prompts, so 4 s only trips on pathological spikes (one production call was measured at
-// 31.7 s TTFT). When it does trip, the DeepSeek fallback answers in ~0.4 s more, so the
-// worst case is ~4.4 s instead of half a minute.
+// 7000 ms is deliberately above the normal case, not a tight timeout. Production
+// measurement (2026-12-10, last 24 h): Nexus mean time-to-first-token was 1644 ms
+// over 700 calls, yet a 4000 ms budget tripped 11 times in 12 hours (06:00-18:00Z,
+// every trip at 4001-4004 ms) — roughly once an hour on ordinary tail latency, not
+// on pathological spikes. 7 s sits well above that ordinary tail while staying far
+// below the pathological case this watchdog exists for (one production call was
+// measured at 31.7 s TTFT). When it does trip, the caller has waited the full
+// budget before the DeepSeek fallback starts, so a lower budget that trips often
+// is not cheaper than one that trips rarely.
 export const PRIMARY_MODEL_ID = "vmc/fireworks";
 export const FALLBACK_MODEL_ID = "deepseek/deepseek-v4.1-flash";
-export const TTFT_BUDGET_MS = 4000;
+export const TTFT_BUDGET_MS = 7000;
 
 export type FallbackReason = "error" | "ttft";
 export type FallbackStage = "stream" | "generate";
