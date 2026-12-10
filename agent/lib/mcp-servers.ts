@@ -37,3 +37,40 @@ export const mcpServers = {
 };
 
 export type McpServerName = keyof typeof mcpServers;
+
+type ToolCtx = Pick<import("eve/tools").ToolContext, "getToken" | "requireAuth" | "abortSignal">;
+type Client = InstanceType<typeof import("@modelcontextprotocol/client").Client>;
+
+/** Opens an MCP client to one of b's servers with the connection's sign-in, runs `use`, and closes it. */
+export async function withMcpClient<T>(
+  server: McpServerName,
+  ctx: ToolCtx,
+  use: (client: Client) => Promise<T>,
+  capabilities: Record<string, unknown> = {},
+): Promise<T> {
+  const { Client, StreamableHTTPClientTransport } = await import("@modelcontextprotocol/client");
+  const config: { url: string; auth: (typeof mcpServers)[McpServerName]["auth"]; protocolVersionDiscovery?: boolean } = mcpServers[server];
+  const { url, auth } = config;
+  // authKey keeps Atom's and Observe's static tokens apart in eve's token cache.
+  const authOptions = { connection: { url }, authKey: server };
+  const { token } = await ctx.getToken(auth, authOptions);
+  const client = new Client(
+    { name: "b", version: "1.0.0" },
+    { capabilities, versionNegotiation: { mode: config.protocolVersionDiscovery === false ? "legacy" : "auto" } },
+  );
+  const transport = new StreamableHTTPClientTransport(new URL(url), {
+    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+  });
+  try {
+    try {
+      await client.connect(transport, { signal: ctx.abortSignal });
+    } catch (error) {
+      // A rejected sign-in asks the owner to sign in again; a rejected env token can't be fixed that way.
+      if (/\b401\b|unauthorized/i.test(String(error)) && "startAuthorization" in auth) ctx.requireAuth(auth, authOptions);
+      throw error;
+    }
+    return await use(client);
+  } finally {
+    await client.close().catch(() => {});
+  }
+}

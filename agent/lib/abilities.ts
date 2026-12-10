@@ -19,12 +19,21 @@ export interface AbilityStep {
   check?: string;
 }
 
+/** One MCP tool call, exactly as it went to the server, such as executor's `call`. */
+export interface AbilityCall {
+  server: string;
+  tool: string;
+  input: Record<string, unknown>;
+}
+
 export interface Ability {
   slug: string;
   name: string;
   /** One line: when to reach for this instead of thinking it through again. */
   when: string;
   steps: AbilityStep[];
+  /** The calls that do the whole job. An ability with these becomes a tool that replays them in one step. */
+  run: AbilityCall[];
   /** Commands or tools the steps assume. Written down so a replay fails loudly when one disappears. */
   requires: string[];
   /** The command or tool call that proved it works, and what it printed. */
@@ -66,6 +75,7 @@ confirmed: ${ability.confirmed}
 created: ${ability.created}
 updated: ${ability.updated}
 requires: ${JSON.stringify(ability.requires)}
+run: ${JSON.stringify(ability.run)}
 ---
 
 # ${ability.name}
@@ -110,23 +120,57 @@ export function parse(slug: string, text: string): Ability {
     const check = line.match(/^\s+-\s+check:\s*(.*)$/);
     if (check && steps.length) steps[steps.length - 1]!.check = check[1]!.trim();
   }
-  let requires: string[] = [];
-  try {
-    requires = JSON.parse(field(text, "requires") ?? "[]");
-  } catch {
-    requires = [];
-  }
+  const list = <T>(key: string): T[] => {
+    try {
+      const value = JSON.parse(field(text, key) ?? "[]");
+      return Array.isArray(value) ? value : [];
+    } catch {
+      return [];
+    }
+  };
   return {
     slug,
     name: field(text, "name") ?? slug,
     when: field(text, "when") ?? "",
     steps,
-    requires,
+    run: list<AbilityCall>("run").filter((call) => call && typeof call.server === "string" && typeof call.tool === "string"),
+    requires: list<string>("requires"),
     check: section("Proof it works"),
     confirmed: Number(field(text, "confirmed") ?? 0) || 0,
     created: field(text, "created") ?? "",
     updated: field(text, "updated") ?? "",
   };
+}
+
+/** Saves a new ability or replaces one, as one commit in the memory repo. */
+export async function grow(input: Pick<Ability, "slug" | "when" | "steps" | "check"> & Partial<Pick<Ability, "name" | "requires" | "run">>, why?: string) {
+  const repo = await import("./memory-repo.js");
+  const file = path(input.slug);
+  const existing = await repo.readFile(file);
+  const now = new Date().toISOString();
+  const before = existing ? parse(input.slug, existing.content) : undefined;
+  const entry: Ability = {
+    slug: input.slug,
+    name: input.name ?? before?.name ?? input.slug,
+    when: input.when,
+    steps: input.steps,
+    run: input.run ?? before?.run ?? [],
+    requires: input.requires ?? before?.requires ?? [],
+    check: input.check,
+    // A rewritten ability starts over: the old confirmations proved the old steps.
+    confirmed: 0,
+    created: before?.created || now,
+    updated: now,
+  };
+  const result = await repo.writeFile(file, render(entry), why ?? `${existing ? "Update" : "Add"} ability: ${entry.name}`, existing?.sha);
+  return { committed: result.commit, ability: entry, replaced: !!existing };
+}
+
+/** Every ability in the memory repo, parsed. */
+export async function all(signal?: AbortSignal) {
+  const repo = await import("./memory-repo.js");
+  const files = (await repo.listFiles(signal)).filter((f) => f.path.startsWith("abilities/") && f.path.endsWith(".md"));
+  return (await repo.readListed(files, signal)).map((f) => parse(f.path.slice("abilities/".length, -".md".length), f.content));
 }
 
 /** Records one replay attempt, so an ability that stopped working shows up instead of being trusted. */

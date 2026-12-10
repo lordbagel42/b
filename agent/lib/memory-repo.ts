@@ -51,14 +51,33 @@ export type MemoryFile = { path: string; content: string; sha: string };
 // All files in the repo with their sizes, from one API call.
 export async function listFiles(signal?: AbortSignal) {
   const { repo, branch } = config();
-  const tree = await json<{ tree: { path: string; type: string; size?: number }[]; truncated: boolean }>(
+  const tree = await json<{ tree: { path: string; type: string; size?: number; sha: string }[]; truncated: boolean }>(
     await github(`/repos/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`, { signal }),
     "Listing memory",
   );
   // Skip dot-paths such as .github/: they aren't memory, and cleanPath refuses them anyway.
   return tree.tree
     .filter((entry) => entry.type === "blob" && !entry.path.split("/").some((part) => part.startsWith(".")))
-    .map((entry) => ({ path: entry.path, size: entry.size ?? 0 }));
+    .map((entry) => ({ path: entry.path, size: entry.size ?? 0, sha: entry.sha }));
+}
+
+// Blob contents by sha. A sha names exact content, so entries never go stale; a warm instance
+// reads each version of a note from GitHub once.
+const blobs = new Map<string, string>();
+
+/** The contents of listed files, from the cache where possible. */
+export async function readListed(files: { path: string; sha: string }[], signal?: AbortSignal) {
+  const { repo } = config();
+  const missing = files.filter((file) => !blobs.has(file.sha));
+  for (let i = 0; i < missing.length; i += 10) {
+    await Promise.all(
+      missing.slice(i, i + 10).map(async (file) => {
+        const blob = await json<{ content: string }>(await github(`/repos/${repo}/git/blobs/${file.sha}`, { signal }), `Reading ${file.path}`);
+        blobs.set(file.sha, Buffer.from(blob.content, "base64").toString("utf8"));
+      }),
+    );
+  }
+  return files.map((file) => ({ path: file.path, content: blobs.get(file.sha)! }));
 }
 
 export async function readFile(path: string, signal?: AbortSignal): Promise<MemoryFile | null> {
