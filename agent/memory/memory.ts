@@ -197,9 +197,12 @@ async function namesOf(id: string) {
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-async function peopleCards(said: string, files: { path: string; sha: string }[], signal: AbortSignal) {
+// On a guest's turn only each file's "## Public" section loads: what b may say about that person to
+// anyone. The private "## Card" never does. A file without one contributes nothing.
+async function peopleCards(said: string, files: { path: string; sha: string }[], signal: AbortSignal, guest?: { sender?: string }) {
   const { ownerSlackId } = await import("../lib/owner");
-  const mentioned = new Set([ownerSlackId, ...[...said.matchAll(/<@([UW][A-Z0-9]+)/g)].map((m) => m[1])].filter(Boolean) as string[]);
+  const section = guest ? "Public" : "Card";
+  const mentioned = new Set([ownerSlackId, guest?.sender, ...[...said.matchAll(/<@([UW][A-Z0-9]+)/g)].map((m) => m[1])].filter(Boolean) as string[]);
   const people = files.filter((file) => /^people\/[^/]+\.md$/.test(file.path)).slice(0, 60);
   if (!people.length) return null;
   const read = await repo.readListed(people, signal);
@@ -217,17 +220,21 @@ async function peopleCards(said: string, files: { path: string; sha: string }[],
     .filter((_, i) => matches[i])
     .slice(0, 8)
     .map((file) => {
-      const card = file.content.match(/^## Card\n([\s\S]*?)(?=^## |(?![\s\S]))/m)?.[1] ?? file.content;
+      const card = file.content.match(new RegExp(`^## ${section}\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, "m"))?.[1] ?? (guest ? null : file.content);
+      if (!card?.trim()) return null;
       const title = file.content.match(/^# (.*)$/m)?.[1] ?? file.path;
-      return `<file path="${file.path}" section="Card">\n# ${title}\n${card.trim().split("\n").slice(0, 40).join("\n").replaceAll("</file>", "<\\/file>")}\n</file>`;
-    });
+      return `<file path="${file.path}" section="${section}">\n# ${title}\n${card.trim().split("\n").slice(0, guest ? 12 : 40).join("\n").replaceAll("</file>", "<\\/file>")}\n</file>`;
+    })
+    .filter(Boolean);
   if (!cards.length) return null;
-  return `Cards for the people in this message, from your memory, loaded every turn whatever the message says:\n\n${cards.join("\n\n")}`;
+  return guest
+    ? `Public cards for the people in this message, from your memory. This is what you may say about them to the person you're talking to (a guest); don't speculate beyond it or share anything else you know about them:\n\n${cards.join("\n\n")}`
+    : `Cards for the people in this message, from your memory, loaded every turn whatever the message says:\n\n${cards.join("\n\n")}`;
 }
 
 // `said` is empty for guests: notes in folders hold the owner's private details, so they never
 // ride along with a guest's message.
-async function recall(parent: AbortSignal, said: string, sessionId: string) {
+async function recall(parent: AbortSignal, said: string, sessionId: string, guest?: { heard: string; sender?: string }) {
   const startedAt = Date.now();
   const phases: RecallPhases = {};
   const signal = AbortSignal.any([parent, AbortSignal.timeout(RECALL_TIMEOUT_MS)]);
@@ -253,7 +260,9 @@ async function recall(parent: AbortSignal, said: string, sessionId: string) {
             (error) => `Matching notes couldn't load: ${(error as Error).message}`,
           )
         : "No matching notes for this message.",
-      said ? timedPhase(phases, "peopleRead", () => peopleCards(said, files, signal)).catch(() => null) : null,
+      said || guest
+        ? timedPhase(phases, "peopleRead", () => peopleCards(guest ? guest.heard : said, files, signal, guest && { sender: guest.sender })).catch(() => null)
+        : null,
     ]);
 
     let budget = ROOT_BUDGET;
@@ -295,8 +304,13 @@ const provider = defineMemoryProvider({
   recall: {
     async "turn.started"(ctx) {
       try {
-        const said = trusted(ctx.session.auth.current) ? saidIn(ctx.turn.input) : "";
-        return { messages: await recall(ctx.abortSignal, said, ctx.session.id) };
+        const caller = ctx.session.auth.current;
+        const said = trusted(caller) ? saidIn(ctx.turn.input) : "";
+        // A guest's words are only matched against names, for public cards.
+        const guest = said || !caller || isScheduleAuth(caller)
+          ? undefined
+          : { heard: saidIn(ctx.turn.input), sender: caller.authenticator === "slack" ? caller.principalId : undefined };
+        return { messages: await recall(ctx.abortSignal, said, ctx.session.id, guest) };
       } catch (error) {
         // A broken memory shouldn't take b down; say so and carry on.
         console.error("memory recall failed", error);
