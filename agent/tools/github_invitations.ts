@@ -1,18 +1,10 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-// GitHub's MCP server has no tool for repository invitations, so b-the-agent couldn't join repos
-// its owner invited it to. These are the two REST calls, with the same token as the GitHub connection.
-async function github(path: string, method = "GET") {
-  const { getToken } = await import("@vercel/connect");
-  const t = await getToken("github/cyclamen-island", { subject: { type: "app" } });
-  const token = typeof t === "string" ? t : (t as { token: string }).token;
-  return fetch(`https://api.github.com${path}`, {
-    method,
-    headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "b", "x-github-api-version": "2022-11-28" },
-  });
-}
+import { github } from "../lib/github-rest";
 
+// GitHub's MCP server has no tool for repository invitations, so b-the-agent couldn't join repos
+// its owner invited it to.
 const github_invitations = defineTool({
   description:
     "List your GitHub account's (b-the-agent's) pending repository invitations, or accept one so you can reach a private repo someone invited you to. " +
