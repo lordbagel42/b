@@ -200,6 +200,27 @@ test("a throwing forward still answers 200 and logs the failure", async () => {
   assert.equal(captured.calls[0]?.[0], "telnyx forward failed");
 });
 
+test("a successful forward logs the event type and the length, never the text", async () => {
+  const infos: unknown[][] = [];
+  const original = console.info;
+  console.info = (...args: unknown[]) => {
+    infos.push(args);
+  };
+  try {
+    const response = await handleTelnyxHook(hookRequest(messageWithMedia, `?k=${TOKEN}`), {
+      forward: async () => {},
+    });
+    assert.equal(response.status, 200);
+  } finally {
+    console.info = original;
+  }
+  assert.equal(infos.length, 1);
+  assert.equal(infos[0]?.[0], "telnyx forward sent");
+  assert.deepEqual(infos[0]?.[1], { type: "message.received", chars: messageWithMediaText.length });
+  // The log is what proves a delivery, so it must not carry the message itself.
+  assert.equal(JSON.stringify(infos).includes("hi there"), false);
+});
+
 test("a malformed JSON body after acceptance is logged and answered 200 without forwarding", async () => {
   const forwarded: string[] = [];
   const captured = captureErrors();

@@ -137,10 +137,14 @@ export async function handleTelnyxHook(request: Request, deps: HookDeps = {}): P
     return new Response(null, { status: 200 });
   }
 
+  const summary = telnyxSummary(parsed);
+  // The event type alone, never the text: this line is what proves a delivery in the logs.
+  const type = isRecord(parsed) && isRecord(parsed.data) && typeof parsed.data.event_type === "string" ? parsed.data.event_type : "unknown event";
   try {
-    await (deps.forward ?? forwardToOwnerWhatsApp)(telnyxSummary(parsed));
+    await (deps.forward ?? forwardToOwnerWhatsApp)(summary);
+    console.info("telnyx forward sent", { type, chars: summary.length });
   } catch (error) {
-    console.error("telnyx forward failed", error);
+    console.error("telnyx forward failed", { type, error });
   }
   return new Response(null, { status: 200 });
 }
