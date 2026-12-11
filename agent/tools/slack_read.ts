@@ -50,6 +50,13 @@ const slack_read = defineTool({
       return data;
     };
 
+    // Guests may read public channels only: the bot also sits in private channels and DMs they can't see.
+    if (ctx.session.auth.current?.attributes.role !== "owner") {
+      const info = await slack("conversations.info", { channel: channel.trim() }).catch(() => null);
+      const c = info?.channel;
+      if (!c || c.is_private || c.is_im || c.is_mpim) return { error: "For guests, only public channels can be read. This one is private or a DM." };
+    }
+
     const params: Record<string, string> = { channel: channel.trim(), limit: String(Math.min(Math.max(limit || 50, 1), 200)) };
     if (oldest.trim()) params.oldest = oldest.trim();
     if (thread_ts.trim()) params.ts = thread_ts.trim();
@@ -79,5 +86,6 @@ const slack_read = defineTool({
   },
 });
 
-// Owner-only: the bot can see channels the person asking can't.
-export default defineDynamic((ctx) => (ctx.session.auth.current?.attributes.role === "owner" ? slack_read : null));
+// The owner reads anything the bot is in; guests read public channels only (checked in execute), since
+// the bot can see private channels and DMs the person asking can't (owner request, 2026-12-10).
+export default defineDynamic((ctx) => (ctx.session.auth.current?.attributes.role ? slack_read : null));

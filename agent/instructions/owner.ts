@@ -35,10 +35,10 @@ async function ownerLine() {
 // start_call either. So every turn says whose tools these are.
 const TOOLS = {
   owner:
-    "This turn is from your owner, so all your owner-only tools are in your tool list right now (start_call and the other call tools, the Slack read and join tools, and the rest), even if a guest's turn earlier in this conversation didn't have them. " +
+    "This turn is from your owner, so all your owner-only tools are in your tool list right now (start_call and the other call tools, the Slack channel list, and the rest), even if a guest's turn earlier in this conversation didn't have them. " +
     "Check your tool list before saying you can't do something; eve__search only finds deferred and connection tools, never the tools already in your list.",
   guest:
-    "This turn is from a guest, so your owner-only tools aren't in your tool list. Your owner still has them on their own turns, so don't tell them a tool is missing because a guest's turn lacked it.",
+    "This turn is from a guest, so your owner-only tools aren't in your tool list. You can still join and read public Slack channels for them (slack_join_channel, slack_read), just not private channels or DMs. Your owner still has them on their own turns, so don't tell them a tool is missing because a guest's turn lacked it.",
 };
 
 export default defineDynamic(async (ctx) => {

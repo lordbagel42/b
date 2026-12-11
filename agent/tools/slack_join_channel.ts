@@ -4,7 +4,8 @@ import { z } from "zod";
 import { slackApi } from "../lib/slack-read.js";
 
 // Joins or leaves a public Slack channel as the bot, so b can read a channel it's pointed at without
-// waiting for an invite. Owner-only: joining is a visible footprint. Private channels still need an invite.
+// waiting for an invite. Anyone b talks to may ask (owner request, 2026-12-10): it only reaches public
+// channels, which everyone in the workspace can already read. Private channels still need an invite.
 const slack_join_channel = defineTool({
   description:
     "Join or leave a public Slack channel as yourself, by channel ID. Join one you've been pointed at so you can read it with slack_read; " +
@@ -32,4 +33,4 @@ const slack_join_channel = defineTool({
   },
 });
 
-export default defineDynamic((ctx) => (ctx.session.auth.current?.attributes.role === "owner" ? slack_join_channel : null));
+export default defineDynamic((ctx) => (ctx.session.auth.current?.attributes.role ? slack_join_channel : null));
