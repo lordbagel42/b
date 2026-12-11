@@ -16,6 +16,7 @@ const OWNER_HANDLE: Record<App, string | undefined> = {
   sms: ownerSmsNumber,
 };
 
+type Caller = never;
 type Caller =
   | { authenticator?: string; principalId?: string; principalType?: string; attributes?: Record<string, unknown> }
   | null
@@ -24,8 +25,8 @@ type File = { data: Buffer; filename: string };
 export type Destination = { app: App; threadId: string; to: string };
 
 // Who besides the owner b may message, from B_OUTBOUND_ALLOWLIST: comma- or space-separated handles
-// the owner approved, each a bare handle ("+447869310002") for any Photon app or one app's handle
-// ("whatsapp:+447869310002"). Unset means nobody, which is how b behaved before the list existed.
+// the owner approved, each a bare handle ("+15550100001") for any Photon app or one app's handle
+// ("whatsapp:+15550100001"). Unset means nobody, which is how b behaved before the list existed.
 //
 // Photon only, on purpose. WhatsApp and iMessage are b's own personal lines and a message from them
 // is b talking to one person, so naming someone there is naming one chat. SMS costs money per text
@@ -70,7 +71,7 @@ export function mayMessage(caller: Caller, app: App, target: string): { ok: true
   if (allowlisted(app, target)) return { ok: true };
   const reason = ALLOWLISTED_APPS.includes(app)
     ? `This is a permission issue, not a missing chat: ${target} is not on b's outbound allowlist, so only your owner can have b message them there. ` +
-      `Your owner adds people with the B_OUTBOUND_ALLOWLIST env var on b's Vercel project (comma- or space-separated handles, such as whatsapp:+447869310002, or just +447869310002 for both WhatsApp and iMessage). Nothing was sent.`
+      `Your owner adds people with the B_OUTBOUND_ALLOWLIST env var on b's Vercel project (comma- or space-separated handles, such as whatsapp:+15550100001, or just +15550100001 for both WhatsApp and iMessage). Nothing was sent.`
     : app === "sms"
       ? `This is a permission issue: b's outbound allowlist never covers SMS, because texts cost money and reach any number. Only your owner can have b text ${target}. Nothing was sent.`
       : `This is a permission issue: b's outbound allowlist covers only WhatsApp and iMessage, and Slack follows its own rules. Only your owner can have b message people on Slack. Nothing was sent.`;
