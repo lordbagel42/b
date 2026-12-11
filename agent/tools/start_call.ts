@@ -73,7 +73,7 @@ const start_call = defineTool({
     if ("error" in call) return { started: false, error: call.error };
     if (flow === "b-voice" && message.trim()) {
       const { leaveOpening } = await import("../lib/call-ends.js");
-      await leaveOpening(message.trim());
+      await leaveOpening(message.trim(), ctx.session.id);
     }
     return { started: true, call_id: call.call_id, state: call.state, to: describeTarget(call.target), flow: call.flow };
   },

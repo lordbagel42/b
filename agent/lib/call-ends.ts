@@ -131,15 +131,17 @@ export async function claimUnsentPromises() {
 // PBX bridge doesn't say which call a socket belongs to, so the next phone line to open within two
 // minutes takes it. There is one owner and one call at a time, so that is the call.
 const openings = () =>
-  open("call-openings", `create table if not exists b_call_opening (id bigserial primary key, text text not null, created_at timestamptz not null default now());`);
+  open("call-openings", `create table if not exists b_call_opening (id bigserial primary key, text text not null, created_at timestamptz not null default now());
+     alter table b_call_opening add column if not exists session_id text;`);
 
-export async function leaveOpening(text: string) {
-  await (await openings()).query(`insert into b_call_opening (text) values ($1)`, [text.slice(0, 1000)]);
+/** `sessionId` is the conversation that placed the call, whose history the call carries. */
+export async function leaveOpening(text: string, sessionId: string) {
+  await (await openings()).query(`insert into b_call_opening (text, session_id) values ($1, $2)`, [text.slice(0, 1000), sessionId]);
 }
 
-export async function takeOpening(): Promise<string | null> {
+export async function takeOpening(): Promise<{ text: string; session_id: string | null } | null> {
   const r = await (await openings()).query(
-    `delete from b_call_opening where id = (select id from b_call_opening where created_at > now() - interval '2 minutes' order by id desc limit 1 for update skip locked) returning text`,
+    `delete from b_call_opening where id = (select id from b_call_opening where created_at > now() - interval '2 minutes' order by id desc limit 1 for update skip locked) returning text, session_id`,
   );
-  return (r.rows[0] as { text: string } | undefined)?.text ?? null;
+  return (r.rows[0] as { text: string; session_id: string | null } | undefined) ?? null;
 }

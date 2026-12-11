@@ -86,8 +86,9 @@ type Call = {
   startedAt: number;
   sessionId?: string;
   ended?: boolean;
-  /** An outbound call b placed: what it said on pickup, so the first turn knows why it called. */
+  /** An outbound call b placed: what it said on pickup, and the conversation that placed it. */
   opening?: string;
+  openedFrom?: string;
 };
 
 // What b knows about the call it's on, read before what was said on each turn.
@@ -213,7 +214,17 @@ export default defineChannel({
             call.device !== "huddle" ? delegateAuth("voice", call.device === "speaker" ? "speaker" : undefined)
             : speaker && speaker === ownerSlackId ? delegateAuth("voice")
             : slackAuth(speaker);
-          const delivery = await from(call.key).send(`${callHeader(call, speaker)}\n${transcript}`, { auth, answerText: transcript });
+          // A call b placed starts out knowing the conversation that placed it (a routine, an event,
+          // a chat), so it can answer follow-ups about what it called to say.
+          const history =
+            call.openedFrom && !call.sessionId
+              ? await import("../lib/call-ends.js").then(({ sessionHistory }) => sessionHistory(call.openedFrom!)).catch(() => [])
+              : [];
+          const delivery = await from(call.key).send(`${callHeader(call, speaker)}\n${transcript}`, {
+            auth,
+            answerText: transcript,
+            ...(history.length && { history }),
+          });
           call.sessionId ??= delivery.sessionId;
           for await (const event of delivery.stream()) {
             // Cut off: stop talking. The turn itself carries on, so whatever b was doing still happens.
@@ -278,7 +289,9 @@ export default defineChannel({
             call.queue = call.queue
               .then(async () => {
                 const { takeOpening } = await import("../lib/call-ends.js");
-                call.opening = (await takeOpening().catch(() => null)) ?? undefined;
+                const opening = await takeOpening().catch(() => null);
+                call.opening = opening?.text;
+                call.openedFrom = opening?.session_id ?? undefined;
                 await say(peer, call.opening ?? "Hey.");
               })
               .catch(() => undefined);
