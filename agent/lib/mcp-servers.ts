@@ -2,6 +2,13 @@ import { connect } from "@vercel/connect/eve";
 
 // Where b's MCP connections live and how they sign in, shared by agent/connections/ and the
 // mcp_skills tool, which reads the skills these servers publish over the same sign-in.
+// One Vercel Connect grant for the owner, whichever app they're talking from. Connect keys grants by
+// subject, and each app gives the owner a different principal (Slack ID, WhatsApp number, iMessage
+// handle), so they had to sign in to Executor again on every app, which felt like every few hours.
+// These connections are owner-only (see agent/connections/), so whoever reaches them is the owner;
+// the subject is their Slack identity, which already holds the existing grants.
+const ownerSubject = () => ({ type: "user" as const, id: process.env.B_OWNER_SLACK_ID ?? "", issuer: "slack" });
+
 const envToken = (name: string, service: string) => ({
   getToken: async () => {
     const token = process.env[name];
@@ -18,7 +25,7 @@ export const mcpServers = {
     auth: envToken("ATOM_API_TOKEN", "Atom"),
     protocolVersionDiscovery: false,
   },
-  executor: { url: "https://mcp.executor.sh/mcp", auth: connect("mcp.executor.sh/b-executor") },
+  executor: { url: "https://mcp.executor.sh/mcp", auth: connect({ connector: "mcp.executor.sh/b-executor", createSubject: ownerSubject }) },
   github: {
     url: "https://api.githubcopilot.com/mcp/x/all",
     auth: connect({ connector: "github/cyclamen-island", principalType: "app" }),
@@ -43,6 +50,7 @@ export const mcpServers = {
     url: "https://mcp.vercel.com",
     auth: connect({
       connector: "vercel/b-vercel",
+      createSubject: ownerSubject,
       instructions:
         "Authorize Vercel in your browser. Pick the raygen team and grant access to all projects with full permissions.",
     }),
