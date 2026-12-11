@@ -2,6 +2,7 @@ import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { ownerApproval } from "../lib/owner.js";
+import { hostOf, machineName } from "../lib/satellite-name.js";
 
 const MAX_BODY = 1_000_000;
 
@@ -20,8 +21,13 @@ const credential_fetch = defineTool({
     body: z.string().describe('Pass "" for none.'),
   }),
   availableInSubagents: false,
-  approval: ownerApproval((ctx) => ["GET", "HEAD"].includes(String(ctx.toolInput?.method))),
-  label: { start: ({ url }) => `Reaching ${url.replace(/^\w+:\/\//, "").split(/[/?#]/)[0]}` },
+  approval: {
+    ...ownerApproval((ctx) => ["GET", "HEAD"].includes(String(ctx.toolInput?.method))),
+    // The label names the host; the card's fields are the model's raw input, so the title is the only
+    // place the machine making the request fits. The machine leads, because a narrow card clips the end.
+    prompt: ({ input }) => `Approve from ${machineName(input.satellite)}: ${hostOf(input.url)}?`,
+  },
+  label: { start: ({ satellite, url }) => `Reaching ${hostOf(url)} from ${machineName(satellite)}` },
   async execute({ satellite, method, url, headers, body }, ctx) {
     const store = await import("../lib/credentials.js");
     const names = store.placeholderNames(url, body, ...Object.keys(headers), ...Object.values(headers));
