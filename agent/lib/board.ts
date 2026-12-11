@@ -1,14 +1,15 @@
-// b's task board: the one list behind the TUI's NEXT UP panel, the thing b promises itself, and
-// (later) what subagents read and write. Kept in Postgres next to everything else so a satellite
-// can poll it without a second database.
+// b's task board: the list behind the TUI's NEXT UP panel, the thing b promises itself, and what
+// subagents read and write. It is the team's real Vercel Board (channel `work`), reached with the
+// deployment's OIDC token, so there is no secret to store. The old Postgres b_task table is left
+// in place but nothing reads it anymore.
 
-import { randomBytes } from "node:crypto";
+import { BoardError, board, type MessageView, type ThreadSummaryView } from "@vercel/board";
 
-import { db as open } from "./db.js";
-
+export const CHANNEL = "work";
 export const STATUSES = ["next", "doing", "blocked", "done"] as const;
 export type BoardStatus = (typeof STATUSES)[number];
 
+/** The shape the TUI already reads from /eve/v1/mc; kept stable across the move to Vercel Board. */
 export type Task = {
   id: string;
   title: string;
@@ -21,92 +22,130 @@ export type Task = {
   doneAt: string | null;
 };
 
-const db = () =>
-  open(
-    "board",
-    `create table if not exists b_task (
-      id text primary key,
-      title text not null,
-      detail text,
-      status text not null default 'next',
-      priority int not null default 3,
-      source text,
-      created_at timestamptz not null default now(),
-      updated_at timestamptz not null default now(),
-      done_at timestamptz
-    );
-    create index if not exists b_task_open on b_task (status, priority, updated_at desc);`,
-  );
+export const GRANT_COMMAND =
+  "vercel board grants create --project prj_hryHLzSn6mRbsQVKPFrPHR51G0Fc --environment production --can 'work/=read,post,label'";
 
-// pg hands back Date objects for timestamptz, and eve rejects a non-JSON-serializable tool
-// result — so a raw Date here turns every board call into a ToolOutputSerializationError even
-// though the write succeeded. Everything crossing this boundary is an ISO string.
-const iso = (v: unknown): string | null => {
-  if (v == null) return null;
-  if (v instanceof Date) return v.toISOString();
-  return String(v);
-};
+/** The board refused this deployment. `message` is meant to be shown as is, grant command included. */
+export class BoardAccessError extends Error {}
 
-const row = (r: any): Task => ({
-  id: r.id,
-  title: r.title,
-  detail: r.detail,
-  status: r.status,
-  priority: Number(r.priority),
-  source: r.source,
-  createdAt: iso(r.created_at) as string,
-  updatedAt: iso(r.updated_at) as string,
-  doneAt: iso(r.done_at),
-});
+const team = board();
 
-/** Open work first, by priority then age; done last when asked for it. */
+/** Turn a board refusal into something a person can act on; anything else passes through. */
+async function call<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (error instanceof BoardError && (error.code === "board_not_granted" || error.status === 403)) {
+      throw new BoardAccessError(
+        `Vercel Board refused b (${error.status} ${error.code}: ${error.message}). Grant the project access: ${GRANT_COMMAND}`,
+      );
+    }
+    throw error;
+  }
+}
+
+const clampPriority = (p: number | undefined) => Math.min(Math.max(Math.round(p || 3), 1), 5);
+
+function status(m: MessageView): BoardStatus {
+  const state = m.task?.state;
+  if (state === "completed" || state === "failed" || state === "canceled") return "done";
+  if (state === "blocked") return "blocked";
+  if (state === "claimed" || m.labels?.status === "doing") return "doing";
+  return "next";
+}
+
+function toTask(t: ThreadSummaryView): Task {
+  const m = t.message;
+  const [first = "", ...rest] = m.text.split("\n");
+  const s = status(m);
+  const updatedAt = [m.createdAt, m.editedAt, t.last?.createdAt].filter(Boolean).sort().at(-1) as string;
+  return {
+    id: m.id,
+    title: first.replace(/^#+\s*/, "").trim(),
+    detail: rest.join("\n").trim() || null,
+    status: s,
+    priority: clampPriority(Number(m.labels?.priority)),
+    source: m.author?.handle ?? m.author?.name ?? null,
+    createdAt: m.createdAt,
+    updatedAt,
+    doneAt: s === "done" ? updatedAt : null,
+  };
+}
+
+const byPriority = (a: Task, b: Task) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt);
+
+/** Open work by priority then age, or one status when asked. */
 export async function listTasks(opts: { status?: BoardStatus | "open"; limit?: number } = {}) {
-  const status = opts.status ?? "open";
+  const want = opts.status ?? "open";
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
-  const params: unknown[] = [limit];
-  if (status !== "open") params.push(status);
-  const sql =
-    status === "open"
-      ? `select * from b_task where status <> 'done' order by priority asc, created_at asc limit $1`
-      : `select * from b_task where status = $2 order by priority asc, created_at asc limit $1`;
-  const { rows } = await (await db()).query(sql, params);
-  return rows.map(row);
-}
-
-export async function addTask(t: { title: string; detail?: string | null; priority?: number; source?: string | null }) {
-  const id = `t_${randomBytes(4).toString("hex")}`;
-  const { rows } = await (await db()).query(
-    `insert into b_task (id, title, detail, priority, source) values ($1, $2, $3, $4, $5) returning *`,
-    [id, t.title.trim(), t.detail?.trim() || null, Math.min(Math.max(t.priority ?? 3, 1), 5), t.source ?? null],
+  const page = await call(() =>
+    team.tasks.list({ channel: `${CHANNEL}/`, state: want === "done" ? "all" : "open", limit: 200 }),
   );
-  return row(rows[0]);
+  const tasks = page.tasks.map(toTask);
+  return (want === "open" ? tasks : tasks.filter((t) => t.status === want)).sort(byPriority).slice(0, limit);
 }
 
-/** Patch a task. Anything not given stays; moving to done stamps done_at. */
+/** Tasks touched since `since`, newest activity last, for the mission log. */
+export async function recentTasks(since: string, limit = 20) {
+  const page = await call(() =>
+    team.tasks.list({ channel: `${CHANNEL}/`, state: "all", latest: true, limit }),
+  );
+  return page.tasks.map(toTask).filter((t) => t.updatedAt > since);
+}
+
+const body = (title: string, detail?: string | null) =>
+  detail?.trim() ? `${title.trim()}\n\n${detail.trim()}` : title.trim();
+
+export async function addTask(t: { title: string; detail?: string | null; priority?: number }) {
+  await call(() => team.createChannel(CHANNEL)).catch((error) => {
+    if (error instanceof BoardAccessError) throw error;
+    // A channel that already exists, or one the first post creates anyway, is fine.
+  });
+  const { task } = await call(() =>
+    team.tasks.create(CHANNEL, {
+      text: body(t.title, t.detail),
+      labels: { priority: String(clampPriority(t.priority)) },
+    }),
+  );
+  return findTask(task.id);
+}
+
+export async function findTask(id: string): Promise<Task | null> {
+  try {
+    const view = await call(() => team.thread(id));
+    if (!view.message.task) return null;
+    return toTask({ message: view.message, replies: view.replies.length, last: view.replies.at(-1) ?? null });
+  } catch (error) {
+    if (error instanceof BoardError && error.code === "message_not_found") return null;
+    throw error;
+  }
+}
+
+/** Patch a task. Anything not given stays. */
 export async function updateTask(
   id: string,
   patch: { title?: string; detail?: string | null; status?: BoardStatus; priority?: number },
 ) {
-  const sets: string[] = [];
-  const params: unknown[] = [id];
-  const set = (column: string, value: unknown) => {
-    params.push(value);
-    sets.push(`${column} = $${params.length}`);
-  };
-  if (patch.title !== undefined) set("title", patch.title.trim());
-  if (patch.detail !== undefined) set("detail", patch.detail?.trim() || null);
-  if (patch.status !== undefined) {
-    set("status", patch.status);
-    sets.push(patch.status === "done" ? `done_at = now()` : `done_at = null`);
+  const current = await findTask(id);
+  if (!current) return null;
+  if (patch.title !== undefined || patch.detail !== undefined) {
+    const text = body(patch.title ?? current.title, patch.detail === undefined ? current.detail : patch.detail);
+    await call(() => team.edit(id, text));
   }
-  if (patch.priority !== undefined) set("priority", Math.min(Math.max(patch.priority, 1), 5));
-  if (!sets.length) return findTask(id);
-  sets.push(`updated_at = now()`);
-  const { rows } = await (await db()).query(`update b_task set ${sets.join(", ")} where id = $1 returning *`, params);
-  return rows[0] ? row(rows[0]) : null;
-}
-
-export async function findTask(id: string) {
-  const { rows } = await (await db()).query(`select * from b_task where id = $1`, [id]);
-  return rows[0] ? row(rows[0]) : null;
+  if (patch.priority !== undefined) {
+    await call(() => team.label(id, { set: { priority: String(clampPriority(patch.priority)) } }));
+  }
+  if (patch.status !== undefined && patch.status !== current.status) {
+    const from = current.status;
+    if (from === "blocked") await call(() => team.tasks.unblock(id));
+    if (from === "done") await call(() => team.tasks.reopen(id));
+    if (from === "doing" && patch.status !== "done") await call(() => team.label(id, { unset: ["status"] }));
+    if (patch.status === "doing") await call(() => team.label(id, { set: { status: "doing" } }));
+    if (patch.status === "blocked") await call(() => team.tasks.block(id, patch.detail?.trim() || "blocked"));
+    if (patch.status === "done") {
+      const claim = await call(() => team.tasks.claim(id));
+      await call(() => claim.complete());
+    }
+  }
+  return findTask(id);
 }

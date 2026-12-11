@@ -35,6 +35,9 @@ importers:
       '@vercel/blob':
         specifier: 2.9.0
         version: 2.9.0
+      '@vercel/board':
+        specifier: 0.70.0
+        version: 0.70.0(@chat-adapter/slack@4.45.0(ai@7.1.1(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(@vercel/blob@2.9.0)(@vercel/connect@2.9.2(@chat-adapter/slack@4.45.0(ai@7.1.1(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.1(zod@4.6.7))(eve@1.10.0(patch_hash=c93971ddf5b41ba03b4df81259b28765e2441bcde115620ebaba1fdd97689ff8)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2)))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(pg@8.23.1)
       '@vercel/connect':
         specifier: 2.9.2
         version: 2.9.2(@chat-adapter/slack@4.45.0(ai@7.1.1(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.1(zod@4.6.7))(eve@1.10.0(patch_hash=c93971ddf5b41ba03b4df81259b28765e2441bcde115620ebaba1fdd97689ff8)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2))
@@ -613,6 +616,37 @@ packages:
   '@vercel/blob@2.9.0':
     resolution: {integrity: sha512-o+1CMRlT8/RvGo1aGkFv40F7v3MLdSOaVaIccepBXWrXgonKId3hHKSKGQ+iBDPoSe03crmHfhpHtTs0CCXiig==}
     engines: {node: '>=20.0.0'}
+
+  '@vercel/board@0.70.0':
+    resolution: {integrity: sha512-4XQ7bzQrd6ZKxUg+xSD8gYlfFZd/OB78ao0SzhQeSvqGgW5XSV6mCHqCXNydbCDfWEW36N3y2FZm432o6NK9Kg==}
+    engines: {node: '>=22.18'}
+    hasBin: true
+    peerDependencies:
+      '@chat-adapter/github': ^4.41.1
+      '@chat-adapter/linear': ^4.41.1
+      '@chat-adapter/slack': ^4.41.1
+      '@vercel/blob': ^2.8.0
+      '@vercel/connect': ^2.3.4
+      '@vercel/queue': '*'
+      chat: ^4.41.1
+      pg: ^8.11.0
+    peerDependenciesMeta:
+      '@chat-adapter/github':
+        optional: true
+      '@chat-adapter/linear':
+        optional: true
+      '@chat-adapter/slack':
+        optional: true
+      '@vercel/blob':
+        optional: true
+      '@vercel/connect':
+        optional: true
+      '@vercel/queue':
+        optional: true
+      chat:
+        optional: true
+      pg:
+        optional: true
 
   '@vercel/cli-config@0.3.1':
     resolution: {integrity: sha512-sISbygqlFXYb8qfPu/+2Cf/A8IjrlAuZePdag3EDQr2PRA455s7UZtl9Ro674CWsB/saBRmz3jEkw0YsQs8OoQ==}
@@ -2128,6 +2162,18 @@ snapshots:
       is-node-process: 1.2.0
       throttleit: 2.1.0
       undici: 6.29.2
+
+  '@vercel/board@0.70.0(@chat-adapter/slack@4.45.0(ai@7.1.1(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(@vercel/blob@2.9.0)(@vercel/connect@2.9.2(@chat-adapter/slack@4.45.0(ai@7.1.1(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.1(zod@4.6.7))(eve@1.10.0(patch_hash=c93971ddf5b41ba03b4df81259b28765e2441bcde115620ebaba1fdd97689ff8)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2)))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(pg@8.23.1)':
+    dependencies:
+      '@vercel/oidc': 3.8.10
+      jose: 6.3.1
+      zod: 4.6.7
+    optionalDependencies:
+      '@chat-adapter/slack': 4.45.0(ai@7.1.1(zod@4.6.7))(debug@4.4.3)(zod@4.6.7)
+      '@vercel/blob': 2.9.0
+      '@vercel/connect': 2.9.2(@chat-adapter/slack@4.45.0(ai@7.1.1(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.1(zod@4.6.7))(eve@1.10.0(patch_hash=c93971ddf5b41ba03b4df81259b28765e2441bcde115620ebaba1fdd97689ff8)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2))
+      chat: 4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7)
+      pg: 8.23.1
 
   '@vercel/cli-config@0.3.1':
     dependencies:
