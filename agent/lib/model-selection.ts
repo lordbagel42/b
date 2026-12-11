@@ -146,11 +146,19 @@ export function rootSessionId(
   return key ? key : undefined;
 }
 
-// Demotion after a fallback: once a fireworks attempt has actually fallen back to DeepSeek
+// Demotion after a fallback: when a fireworks attempt has actually fallen back to DeepSeek
 // in a conversation, the next steps/turns start directly on DeepSeek for DEMOTION_MS
 // instead of paying the watchdog budget again, then fireworks is tried again. An
 // `ultrafast(on: true)` in the same turn clears the demotion immediately (clearDemotion,
 // called in agent.ts when ultrafastSwitch says so); one from an earlier turn does not.
+//
+// What counts as a demotion-worthy fallback (the decision lives in agent.ts's
+// onFallback, using noteTtftTrip below): an `error` fallback demotes immediately,
+// because the primary is broken. A single `ttft` fallback does NOT: production showed
+// one-off cold-prefill stalls tripping the watchdog while Fireworks was healthy again
+// seconds later, and pinning the whole conversation to the paid model for DEMOTION_MS
+// over one stall cost real money for no benefit. Only a SECOND ttft trip inside the
+// demotion window — the sustained-degradation case — pins the conversation.
 //
 // This stickiness is best-effort in-process state: a Map keyed by the session's root
 // session id with an expiry. Serverless instances are not shared, so a demotion recorded
@@ -159,12 +167,41 @@ export function rootSessionId(
 // model-fallback.ts still protects every individual call that starts on fireworks.
 const demotionExpiryBySession = new Map<string, number>();
 
+// Last ttft watchdog trip per session (epoch ms), so a second trip inside DEMOTION_MS
+// can be told from a one-off stall. Same best-effort in-process caveat as the demotion
+// map above, and the same wholesale bound as turn-clock.ts: past 200 entries the map is
+// cleared rather than pruned — forgetting trips is fine, growing without bound is not.
+const MAX_TRACKED_TTFT_TRIPS = 200;
+const lastTtftTripBySession = new Map<string, number>();
+
 export function demoteSession(rootId: string | undefined, now: number = Date.now()): void {
   if (rootId) demotionExpiryBySession.set(rootId, now + DEMOTION_MS);
 }
 
+// Record a ttft watchdog trip for a session and say whether it demotes: true only when
+// a previous ttft trip for the same session is still inside DEMOTION_MS (the boundary
+// counts as expired, matching getDemotionExpiry). The trip is always re-stamped to
+// `now`, so a trip after an expired window starts a fresh pair. On a demoting (second)
+// trip this also pins the demotion itself via demoteSession(rootId, now), so the outcome
+// does not depend on the caller remembering to demote; agent.ts still demotes
+// conditionally on this return value, with the same `now`, which is then a repeat of
+// the same pin rather than a second, later one.
+export function noteTtftTrip(rootId: string | undefined, now: number = Date.now()): boolean {
+  if (!rootId) return false;
+  const previous = lastTtftTripBySession.get(rootId);
+  const secondWithinWindow = previous !== undefined && previous + DEMOTION_MS > now;
+  if (lastTtftTripBySession.size > MAX_TRACKED_TTFT_TRIPS) lastTtftTripBySession.clear();
+  lastTtftTripBySession.set(rootId, now);
+  if (secondWithinWindow) demoteSession(rootId, now);
+  return secondWithinWindow;
+}
+
 export function clearDemotion(rootId: string | undefined): void {
-  if (rootId) demotionExpiryBySession.delete(rootId);
+  if (!rootId) return;
+  demotionExpiryBySession.delete(rootId);
+  // An explicit `ultrafast(on: true)` fully resets the session: the next ttft trip
+  // after a clear counts as a first trip again, not as the second of a pair.
+  lastTtftTripBySession.delete(rootId);
 }
 
 // The recorded demotion expiry for a session, or undefined when there is none or it has
