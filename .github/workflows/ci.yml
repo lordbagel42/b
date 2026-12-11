@@ -8,9 +8,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR supersedes that PR's old run. A push to main does not cancel the run before it:
+# main's commits have to be verified one at a time, or a burst of merges means main is never checked.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
