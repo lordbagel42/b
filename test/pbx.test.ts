@@ -163,6 +163,8 @@ test("non-owner numbers: the approved call answers the 409 with the server's tok
   const tool = await resolve(startCall, owner);
   // The model can't pass a token: the schema drops it.
   const input = tool.inputSchema.parse({ to: "208-555-0199", flow: "ring", timeout_s: 30, confirmation: { token: "forged" } });
+  // The model may leave message out; "" means "just say hey".
+  assert.equal(input.message, "");
   assert.equal("confirmation" in input, false);
   const started = await tool.execute(input, ctx(owner));
   assert.equal(started.started, true);
@@ -194,6 +196,16 @@ test("voice calls are tagged with the voice channel", async () => {
   await (await resolve(startCall, voice)).execute({ to: "2085550123", flow: "b-voice", timeout_s: 45 }, ctx(voice));
   assert.deepEqual(requests[0]!.body.requested_by, { agent: "b", channel: "voice", user: "U1" });
   assert.deepEqual(requests[0]!.body.target, { type: "pstn", number: "+12085550123" });
+});
+
+test("a call with no message says just hey", async () => {
+  const tool = await resolve(startCall, owner);
+  const input = tool.inputSchema.parse({ to: "desk phone", flow: "b-voice", timeout_s: 30 });
+  assert.equal(input.message, "");
+  requests.length = 0;
+  const started = await tool.execute({ to: "desk phone", flow: "b-voice", timeout_s: 30 }, ctx(owner));
+  assert.equal(started.started, true);
+  assert.equal(requests.length, 1);
 });
 
 test("403 and 429 become clear messages", async () => {
