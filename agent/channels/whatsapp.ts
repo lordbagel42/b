@@ -1,17 +1,22 @@
 import { createPostgresState } from "@chat-adapter/state-pg";
-import { createPhotonAdapter, type PhotonMessage } from "@photon-ai/chat-adapter";
-import type { Message, Thread } from "chat";
+import { createPhotonAdapter, type PhotonMessage, type PhotonThreadId } from "@photon-ai/chat-adapter";
+import type { Adapter, Message, Thread } from "chat";
 import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
 
 import { delegateAuth, isPhotonOwner, photonAuth, type PhotonPlatform } from "../lib/owner";
 import { NOTHING_OPEN } from "../lib/call-ends";
 import { photon, platformOfAgent, rememberPlatform } from "../lib/photon";
+import { isPhotonMessageId, replyContext, sendQuoted } from "../lib/photon-reply";
 
 // Like Slack, only the owner gets a session; anyone else costs model tokens and adds nothing.
 const GATED_REPLY = "hey! b only replies to the owner these days. nothing personal, they're just expensive to poke 👋";
 
 function photonAdapter() {
-  const adapter = createPhotonAdapter();
+  // Adapter 0.3.0's class leaves out reply(), though its send route and this file's own overrides
+  // provide everything one needs, so say it has one.
+  const adapter = createPhotonAdapter() as ReturnType<typeof createPhotonAdapter> & {
+    reply?: Adapter<PhotonThreadId, PhotonMessage>["reply"];
+  };
   // Photon renders a card from its title and text only, which drops the numbered options eve puts
   // in an approval's fallbackText, so post that text instead.
   const postMessage = adapter.postMessage.bind(adapter);
@@ -33,6 +38,29 @@ function photonAdapter() {
   };
   // Adapter 0.3.0 calls typing and read routes Photon has since removed; both are now message content.
   adapter.startTyping = (threadId) => setTyping(threadId, true);
+  // Adapter 0.3.0 has no reply at all, so the Chat SDK's thread.reply() throws. Photon quotes a message
+  // by naming it as the parent of the new one, which its send route takes on any platform b runs on.
+  adapter.reply = async (threadId, messageId, message) => {
+    const { spaceId, agentUserId } = adapter.decodeThreadId(threadId);
+    if ((await platformOfAgent(agentUserId).catch(() => null)) === "email") {
+      throw new Error("b doesn't post into email threads; it replies with send_email");
+    }
+    if (!isPhotonMessageId(messageId)) throw new Error(`${messageId} isn't a Photon message id, so there is nothing to quote`);
+    const text =
+      typeof message === "string"
+        ? message
+        : "raw" in message
+          ? message.raw
+          : "markdown" in message
+            ? message.markdown
+            : "card" in message
+              ? (message.fallbackText ?? "")
+              : "";
+    if (!text.trim()) throw new Error("a quoted reply needs text to send");
+    const raw = await sendQuoted({ spaceId, senderId: agentUserId, parentId: messageId, text });
+    await setTyping(threadId, false);
+    return { id: raw.id, threadId, raw };
+  };
   adapter.markAsRead = async (threadId, messageId) => {
     const { spaceId, agentUserId } = adapter.decodeThreadId(threadId);
     await sendContent(spaceId, agentUserId, { type: "message.read" }, messageId);
@@ -222,7 +250,12 @@ async function nameAttachments(message: Message) {
 
 async function handle(platform: PhotonPlatform, thread: Thread, message: Message) {
   await nameAttachments(message);
-  await send(messageContentOf(message), {
+  const raw = message.raw as PhotonMessage;
+  // WhatsApp's swipe-reply (and iMessage's) arrives as a parent id on this message and nothing more.
+  // Resolving it is one call that rides only on replies, so b is told what it is being answered with.
+  const quoted = raw.parentMessageId ? await replyContext(raw.parentMessageId, raw.receivedBy?.id ?? "") : "";
+  const content = messageContentOf(message);
+  await send(quoted ? (typeof content === "string" ? `${quoted}\n${content}` : [{ type: "text" as const, text: quoted }, ...content]) : content, {
     thread,
     auth: photonAuth(platform, message.author.userName),
     idempotencyKey: message.id,

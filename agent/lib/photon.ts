@@ -1,8 +1,11 @@
 // Photon 2.0's REST API for what the chat adapter doesn't cover: typing, read receipts, and email.
 
-export async function photon(method: "GET" | "POST", path: string, body?: object): Promise<Response> {
+export type PhotonOptions = { signal?: AbortSignal };
+
+export async function photon(method: "GET" | "POST", path: string, body?: object, options?: PhotonOptions): Promise<Response> {
   return fetch(`${process.env.PHOTON_API_URL ?? "https://api.photon.codes"}/v1/projects/${process.env.PHOTON_PROJECT_ID}${path}`, {
     method,
+    signal: options?.signal,
     headers: {
       authorization: `Bearer ${process.env.PHOTON_API_KEY}`,
       "content-type": "application/json",
@@ -14,8 +17,8 @@ export async function photon(method: "GET" | "POST", path: string, body?: object
 }
 
 // Throws with Photon's error body, so b sees why a send failed.
-export async function photonJson<T>(method: "GET" | "POST", path: string, body?: object): Promise<T> {
-  const response = await photon(method, path, body);
+export async function photonJson<T>(method: "GET" | "POST", path: string, body?: object, options?: PhotonOptions): Promise<T> {
+  const response = await photon(method, path, body, options);
   if (!response.ok) throw new Error(`Photon ${method} ${path.split("?")[0]} failed (${response.status}): ${await response.text()}`);
   return (await response.json()) as T;
 }

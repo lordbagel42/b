@@ -155,9 +155,10 @@ export async function currentChat(caller: Caller, metadata: unknown): Promise<{ 
 
 /**
  * Posts text and files to a chat thread. Where the app refuses attachments, each file goes as a
- * download link b hosts for a week instead, so a file reaches every app.
+ * download link b hosts for a week instead, so a file reaches every app. On a Photon chat, a
+ * `replyTo` message id sends the text as a quoted reply to that message.
  */
-export async function post(app: App, threadId: string, markdown: string, files: File[] = []) {
+export async function post(app: App, threadId: string, markdown: string, files: File[] = [], replyTo = "") {
   if (app === "slack") {
     const { slackBot } = await import("./slack-bot.js");
     const sent = await (await slackBot()).thread(threadId).post({ markdown, files });
@@ -189,7 +190,9 @@ export async function post(app: App, threadId: string, markdown: string, files: 
     }
   }
   if (markdown) {
-    const sent = await thread.post({ markdown });
+    const quote = replyTo.trim();
+    // thread.reply() quotes; thread.post() sends a loose message, which is what a plain send is.
+    const sent = quote ? await thread.reply(quote, { markdown }) : await thread.post({ markdown });
     messageId ??= sent.id;
   }
   return { messageId, linked };
