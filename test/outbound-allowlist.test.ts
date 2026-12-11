@@ -96,12 +96,12 @@ test("resolve blocks a guest before it ever looks for a chat, and never blocks t
   try {
     const blocked = await resolve(guest, "whatsapp", guestHandle);
     assert.ok("error" in blocked);
-    assert.match(blocked.error, /permission issue/);
-    // The owner taking the same call isn't a permission matter at all: it goes on to look for the
-    // chat (there is no database here, so whatever comes back is about the chat, not the allowlist).
+    assert.match(blocked.error, /^This is a permission issue/);
+    // The refusal for a guest starts with "This is a permission issue"; the owner's outcome is
+    // about the chat (a missing chat, a database error, or a chat), never that sentence.
     const owner: Auth = { authenticator: "imessage", principalId: "+12085550123", attributes: { role: "owner" } };
     const allowed = await resolve(owner, "whatsapp", guestHandle).catch((error) => ({ error: String(error) }));
-    assert.doesNotMatch((allowed as { error?: string }).error ?? "", /permission issue/);
+    assert.doesNotMatch((allowed as { error?: string }).error ?? "", /^This is a permission issue/);
   } finally {
     if (before !== undefined) process.env.B_OUTBOUND_ALLOWLIST = before;
   }
