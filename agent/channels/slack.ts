@@ -43,12 +43,20 @@ async function senderTag(ctx: SlackInboundMessageContext, userId: string): Promi
   }
 }
 
+// A reply in a thread whose root b posted itself (send_message, a routine, a report). No session
+// serves that thread yet, so without this only a mention would reach b.
+function startedByB(message: SlackMessage) {
+  const raw = message.raw as { parent_user_id?: string; thread_ts?: string; ts?: string };
+  const bot = process.env.B_SLACK_BOT_USER_ID;
+  return !!bot && raw.parent_user_id === bot && !!raw.thread_ts && raw.thread_ts !== raw.ts;
+}
+
 // One policy for mentions, DMs, and replies in threads b already serves: commands first, then the
 // reply gate, then a turn as the sender with their name and role attached.
 async function accept(ctx: SlackInboundMessageContext, message: SlackMessage, addressed: boolean) {
   const userId = message.author?.userId;
   if (!userId || message.author?.isBot) return null;
-  if (!addressed && !(await ctx.isSubscribed())) return null;
+  if (!addressed && !startedByB(message) && !(await ctx.isSubscribed())) return null;
   if (!ctx.edit && userId === ownerId && RESET.test(message.text)) {
     await ctx.end({ reason: "owner reset" }).catch(() => undefined);
     await ctx.thread.post("ok, clean slate. i don't remember anything from before this.");
