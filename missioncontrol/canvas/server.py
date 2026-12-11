@@ -188,9 +188,10 @@ class Handler(BaseHTTPRequestHandler):
     render_path = Path(__file__).with_name("render.html")
 
     def log_message(self, fmt, *args):
-        # One line per request, but GET /spec.json is polled every 4 s: keep the journal quiet.
+        # One line per request, but GET /spec.json (every 4 s) and GET /healthz (every 2 s
+        # from view.py) are polled constantly: keep the journal quiet for both.
         path = urlparse(self.path).path
-        if self.command == "GET" and path == "/spec.json":
+        if self.command == "GET" and path in ("/spec.json", "/healthz"):
             return
         code = args[1] if len(args) > 1 else "?"
         line = f"{self.command} {self.path} {code} {self.client_address[0]}"

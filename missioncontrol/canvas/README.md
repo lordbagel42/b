@@ -36,7 +36,7 @@ manually blanked panel stays blank: use `wake: true` in `screen_show`, or
 ## Install on the Inspiron (Debian 13, root)
 
 ```sh
-apt-get install -y imagemagick x11-apps   # import (screenshots) and xset (waking)
+apt-get install -y git imagemagick x11-apps   # git (clone below), import (screenshots) and xset (waking)
 # chromium and python3 are already installed; the server/view are stdlib-only python3.
 
 mkdir -p /opt/b-canvas /var/lib/b-canvas /etc/b-canvas
@@ -53,6 +53,8 @@ systemctl daemon-reload
 systemctl enable --now b-canvas.service
 systemctl restart kiosk.service   # briefly blanks the panel; the session now execs view.py
 ```
+
+The Inspiron runs Debian 13 with git now installed, so a `git clone --depth 1 -b main` of this repo is the way to refresh `/opt/b-canvas` (render.html is read from disk per request, so a renderer-only change needs no service restart; server.py and view.py need `systemctl restart b-canvas` / `kiosk` respectively).
 
 To update later, re-run the `install` lines above, then
 `systemctl restart b-canvas.service && systemctl restart kiosk.service`.
