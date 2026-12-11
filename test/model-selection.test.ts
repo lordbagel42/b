@@ -1,7 +1,8 @@
 // Runs b's pure model-selection logic: ultrafast is the default for every
 // conversation, the most recent `ultrafast` tool call opts in or out
-// (`on: false` is the only opt-out), a fallback demotion lasts five minutes, and
-// background workers always stay on DeepSeek. The clock is injected, so no
+// (`on: false` is the only opt-out), a fallback demotion lasts five minutes, a
+// global `B_ULTRAFAST_OFF_UNTIL` kill switch can turn ultrafast off everywhere
+// until a deadline, and background workers always stay on DeepSeek. The clock is injected, so no
 // waiting. Demotion clearing is exercised with real message arrays, mirroring
 // the agent.ts wiring: only an `ultrafast(on: true)` in the current turn clears.
 import assert from "node:assert/strict";
@@ -12,8 +13,11 @@ import {
   clearDemotion,
   demoteSession,
   getDemotionExpiry,
+  parseUltrafastOffUntil,
   rootSessionId,
+  selectModel,
   selectUltrafast,
+  ultrafastOffUntilFromEnv,
   ultrafastSwitch,
 } from "../agent/lib/model-selection.ts";
 
@@ -49,6 +53,106 @@ test("demotion applies until it expires", () => {
 test("worker -> deepseek, even with an on:true switch", () => {
   assert.equal(selectUltrafast({ via: "worker" }), false);
   assert.equal(selectUltrafast({ via: "worker", lastUltrafastOn: true, now: 0 }), false);
+});
+
+test("off-until: before the deadline -> deepseek, even with an on:true switch and no demotion", () => {
+  const offUntil = 10_000;
+  assert.deepEqual(selectModel({ offUntil, now: 9_999 }), { ultrafast: false, reason: "off-until" });
+  assert.deepEqual(selectModel({ offUntil, lastUltrafastOn: true, now: 9_999 }), {
+    ultrafast: false,
+    reason: "off-until",
+  });
+  // The gate is checked before demotion and the per-conversation opt-out.
+  assert.deepEqual(
+    selectModel({ offUntil, lastUltrafastOn: false, demotedUntil: 20_000, now: 9_999 }),
+    { ultrafast: false, reason: "off-until" },
+  );
+  assert.equal(selectUltrafast({ offUntil, lastUltrafastOn: true, now: 9_999 }), false);
+  // Workers are already DeepSeek; the gate does not change their reason.
+  assert.deepEqual(selectModel({ via: "worker", offUntil, now: 9_999 }), { ultrafast: false, reason: "worker" });
+  assert.equal(selectUltrafast({ via: "worker", offUntil, now: 9_999 }), false);
+});
+
+test("off-until: exactly at and after the deadline -> ultrafast again, no deploy needed", () => {
+  const offUntil = 10_000;
+  assert.deepEqual(selectModel({ offUntil, now: 10_000 }), { ultrafast: true, reason: "default" });
+  assert.equal(selectUltrafast({ offUntil, now: 10_001 }), true);
+  // And the gates below it still work once the kill switch has expired.
+  assert.deepEqual(selectModel({ offUntil, lastUltrafastOn: false, now: 10_000 }), {
+    ultrafast: false,
+    reason: "opt-out",
+  });
+  assert.deepEqual(selectModel({ offUntil, demotedUntil: 20_000, now: 10_000 }), {
+    ultrafast: false,
+    reason: "demotion",
+  });
+});
+
+test("off-until unset or empty -> unchanged (ultrafast default)", () => {
+  assert.equal(parseUltrafastOffUntil(undefined), undefined);
+  assert.equal(parseUltrafastOffUntil(""), undefined);
+  assert.equal(parseUltrafastOffUntil("  \t "), undefined);
+  assert.equal(parseUltrafastOffUntil("not a timestamp at all"), undefined);
+  assert.deepEqual(selectModel({ now: 0 }), { ultrafast: true, reason: "default" });
+  assert.equal(selectUltrafast({ offUntil: parseUltrafastOffUntil(""), now: 0 }), true);
+});
+
+test("off-until parses ISO 8601 and epoch-ms strings to the same instant", () => {
+  const iso = "2026-12-11T10:29:00Z";
+  const epochMs = Date.parse(iso);
+  assert.equal(parseUltrafastOffUntil(iso), epochMs);
+  assert.equal(parseUltrafastOffUntil(String(epochMs)), epochMs);
+  assert.equal(parseUltrafastOffUntil(`  ${iso}  `), epochMs);
+  assert.equal(parseUltrafastOffUntil(` ${epochMs} `), epochMs);
+});
+
+test("off-until env helper: garbage warns once and behaves as if unset", () => {
+  const previousEnv = process.env.B_ULTRAFAST_OFF_UNTIL;
+  const previousWarn = console.warn;
+  const warnings: string[] = [];
+  console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+  // A distinct garbage value, so the warn-once memory cannot have
+  // already warned about it in this process.
+  process.env.B_ULTRAFAST_OFF_UNTIL = "banana-not-a-date-b-ultrafast-off-until";
+  try {
+    assert.equal(ultrafastOffUntilFromEnv(), undefined);
+    assert.equal(ultrafastOffUntilFromEnv(), undefined);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0]!, /B_ULTRAFAST_OFF_UNTIL/);
+    // Unchanged behaviour: no gate, so the default still applies.
+    assert.equal(selectUltrafast({ offUntil: ultrafastOffUntilFromEnv(), now: 0 }), true);
+    assert.equal(warnings.length, 1);
+  } finally {
+    console.warn = previousWarn;
+    if (previousEnv === undefined) delete process.env.B_ULTRAFAST_OFF_UNTIL;
+    else process.env.B_ULTRAFAST_OFF_UNTIL = previousEnv;
+  }
+});
+
+test("off-until env helper: unset and empty read as gate off, valid values parse afresh", () => {
+  const previousEnv = process.env.B_ULTRAFAST_OFF_UNTIL;
+  const previousWarn = console.warn;
+  const warnings: string[] = [];
+  console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+  try {
+    delete process.env.B_ULTRAFAST_OFF_UNTIL;
+    assert.equal(ultrafastOffUntilFromEnv(), undefined);
+    process.env.B_ULTRAFAST_OFF_UNTIL = "";
+    assert.equal(ultrafastOffUntilFromEnv(), undefined);
+    process.env.B_ULTRAFAST_OFF_UNTIL = "   ";
+    assert.equal(ultrafastOffUntilFromEnv(), undefined);
+    const iso = "2026-12-11T10:29:00Z";
+    process.env.B_ULTRAFAST_OFF_UNTIL = iso;
+    assert.equal(ultrafastOffUntilFromEnv(), Date.parse(iso));
+    // A changed env value defeats any caching: the epoch form reads back afresh.
+    process.env.B_ULTRAFAST_OFF_UNTIL = String(Date.parse(iso));
+    assert.equal(ultrafastOffUntilFromEnv(), Date.parse(iso));
+    assert.equal(warnings.length, 0);
+  } finally {
+    console.warn = previousWarn;
+    if (previousEnv === undefined) delete process.env.B_ULTRAFAST_OFF_UNTIL;
+    else process.env.B_ULTRAFAST_OFF_UNTIL = previousEnv;
+  }
 });
 
 test("demotion map: demote, expire, and clear", () => {

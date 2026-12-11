@@ -4,12 +4,17 @@
 // Decision, in order:
 // 1. Background workers never use ultrafast (agent.ts also returns before this, but the
 //    rule lives here too so the pure function is safe to call on its own).
-// 2. An unexpired demotion starts the step on DeepSeek (see below; it exists to stop
+// 2. A global kill switch (`B_ULTRAFAST_OFF_UNTIL`, see ultrafastOffUntilFromEnv below)
+//    keeps every conversation on DeepSeek until its deadline passes — strictly before
+//    the deadline, so at the deadline ultrafast is back with no deploy. It beats an
+//    explicit `ultrafast(on: true)`, but it does not touch the demotion map.
+// 3. An unexpired demotion starts the step on DeepSeek (see below; it exists to stop
 //    paying the watchdog budget repeatedly).
-// 3. `ultrafast(on: false)` keeps the conversation on DeepSeek.
-// 4. Otherwise ultrafast is the default.
+// 4. `ultrafast(on: false)` keeps the conversation on DeepSeek.
+// 5. Otherwise ultrafast is the default.
 // Ultrafast is the default for every conversation on every app, and
-// `ultrafast(on: false)` is the only opt-out.
+// `ultrafast(on: false)` is the per-conversation opt-out; the kill switch is the only
+// global one, and it expires by itself.
 export const DEMOTION_MS = 5 * 60 * 1000;
 
 export interface UltrafastDecisionInput {
@@ -19,16 +24,72 @@ export interface UltrafastDecisionInput {
   lastUltrafastOn?: boolean;
   /** Epoch ms until which a fallback demotion lasts, if one is recorded. */
   demotedUntil?: number;
+  /** Epoch ms until which the global kill switch keeps ultrafast off, if one is set. */
+  offUntil?: number;
   /** Clock, injectable for tests. Defaults to Date.now(). */
   now?: number;
 }
 
-export function selectUltrafast(input: UltrafastDecisionInput = {}): boolean {
-  if (input.via === "worker") return false;
+export type UltrafastReason = "worker" | "off-until" | "demotion" | "opt-out" | "default";
+
+export interface UltrafastDecision {
+  ultrafast: boolean;
+  reason: UltrafastReason;
+}
+
+export function selectModel(input: UltrafastDecisionInput = {}): UltrafastDecision {
+  if (input.via === "worker") return { ultrafast: false, reason: "worker" };
   const now = input.now ?? Date.now();
-  if (input.demotedUntil !== undefined && input.demotedUntil > now) return false;
-  if (input.lastUltrafastOn === false) return false;
-  return true;
+  if (input.offUntil !== undefined && input.offUntil > now) return { ultrafast: false, reason: "off-until" };
+  if (input.demotedUntil !== undefined && input.demotedUntil > now) return { ultrafast: false, reason: "demotion" };
+  if (input.lastUltrafastOn === false) return { ultrafast: false, reason: "opt-out" };
+  return { ultrafast: true, reason: "default" };
+}
+
+export function selectUltrafast(input: UltrafastDecisionInput = {}): boolean {
+  return selectModel(input).ultrafast;
+}
+
+// Parse a `B_ULTRAFAST_OFF_UNTIL` value: an ISO 8601 timestamp or an integer epoch in
+// milliseconds. Pure — no env read, no logging — and undefined for unset, empty,
+// whitespace-only, or unparseable values, so a bad value can never break selection.
+export function parseUltrafastOffUntil(raw: string | undefined): number | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === "") return undefined;
+  if (/^-?\d+$/.test(trimmed)) {
+    const epochMs = Number(trimmed);
+    return Number.isFinite(epochMs) ? epochMs : undefined;
+  }
+  const parsed = Date.parse(trimmed);
+  return Number.isNaN(parsed) ? undefined : parsed;
+}
+
+// The raw garbage value we last warned about, so an unparseable env var warns once per
+// distinct value per process instead of once per step. Keyed on the raw string: a
+// changed env value is a new key, so it warns (and parses) afresh.
+let warnedUltrafastOffUntilRaw: string | undefined;
+
+// Read and parse `B_ULTRAFAST_OFF_UNTIL` for agent.ts. An unparseable non-empty value
+// warns once (per distinct raw value) and then behaves as if unset. Never throws:
+// anything unexpected here must not break model selection.
+export function ultrafastOffUntilFromEnv(): number | undefined {
+  try {
+    const raw = process.env.B_ULTRAFAST_OFF_UNTIL;
+    const parsed = parseUltrafastOffUntil(raw);
+    if (parsed !== undefined) return parsed;
+    if (raw !== undefined && raw.trim() !== "" && warnedUltrafastOffUntilRaw !== raw) {
+      warnedUltrafastOffUntilRaw = raw;
+      try {
+        console.warn(`b: ignoring unparseable B_ULTRAFAST_OFF_UNTIL=${JSON.stringify(raw)}; ultrafast stays on`);
+      } catch {
+        // The turn matters more than the warning.
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // Minimal structural view of a model message, enough to find `ultrafast` tool calls.
