@@ -6,6 +6,7 @@ import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
 import { delegateAuth, isPhotonOwner, photonAuth, type PhotonPlatform } from "../lib/owner";
 import { NOTHING_OPEN } from "../lib/call-ends";
 import { photon, platformOfAgent, rememberPlatform } from "../lib/photon";
+import { parentOf } from "../lib/photon-parent";
 import { isPhotonMessageId, replyContext, sendQuoted } from "../lib/photon-reply";
 
 // Like Slack, only the owner gets a session; anyone else costs model tokens and adds nothing.
@@ -249,13 +250,17 @@ async function nameAttachments(message: Message) {
 }
 
 async function handle(platform: PhotonPlatform, thread: Thread, message: Message) {
-  await nameAttachments(message);
   const raw = message.raw as PhotonMessage;
   // What a real message looks like from Photon, so a reply b was never told about is visible here.
   console.log(`photon_inbound ${JSON.stringify({ id: raw.id, parent: raw.parentMessageId ?? null, type: raw.content?.type })}`);
-  // WhatsApp's swipe-reply (and iMessage's) arrives as a parent id on this message and nothing more.
-  // Resolving it is one call that rides only on replies, so b is told what it is being answered with.
-  const quoted = raw.parentMessageId ? await replyContext(raw.parentMessageId, raw.receivedBy?.id ?? "") : "";
+  // The parent rides on the message when Photon sends one, and personal WhatsApp sends none, so the
+  // store is asked instead. Started before the attachments, so that work covers the call's wait.
+  const parent = parentOf(raw);
+  await nameAttachments(message);
+  // WhatsApp's swipe-reply (and iMessage's) names the message it answers in the store even when the
+  // event leaves it out, and this is one call that rides only on a message b has been handed.
+  const parentId = await parent;
+  const quoted = parentId ? await replyContext(parentId, raw.receivedBy?.id ?? "") : "";
   const content = messageContentOf(message);
   await send(quoted ? (typeof content === "string" ? `${quoted}\n${content}` : [{ type: "text" as const, text: quoted }, ...content]) : content, {
     thread,
