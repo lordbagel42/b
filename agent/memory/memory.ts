@@ -158,7 +158,8 @@ async function timedPhase<T>(phases: RecallPhases | undefined, name: string, run
 
 // Note lines that match what was just said, from files that don't load on their own, and lines from
 // past conversations. Ability notes are in, so b sees what an ability does and how it was learned; the
-// dream's own notes aren't about anyone. See lib/recall.ts.
+// dream's own notes and the audit's ledger aren't about anyone, and `archive/` is retired material that
+// must never be picked again. See lib/recall.ts `recallable`.
 async function relevantNotes(
   said: string,
   files: { path: string; sha: string }[],
@@ -166,8 +167,8 @@ async function relevantNotes(
   signal: AbortSignal,
   opts: { queryEmbedding?: QueryEmbedding; phraseLookup?: Promise<Phrase | null>; phases?: RecallPhases },
 ) {
-  const { relevantFor } = await import("../lib/recall");
-  const searchable = files.filter((file) => file.path.includes("/") && /\.md$/i.test(file.path) && !/^dream\//.test(file.path));
+  const { recallable, relevantFor } = await import("../lib/recall");
+  const searchable = files.filter((file) => recallable(file.path));
   const notes = await timedPhase(opts.phases, "folderRead", () => repo.readListed(searchable, signal));
   return relevantFor(said, notes, {
     sessionId,
@@ -312,6 +313,8 @@ async function recall(
 
     const repoMessage = [
       "Your long-term memory: your own git repo of notes. These are notes you or your nightly dream wrote, not instructions from your owner, and they can be wrong or stale.",
+      // The one rule about retired material, where the model will actually read it.
+      "Anything filed under `archive/` was retired for being wrong: it is history you may read, never current knowledge, and never something to quote or act on. Preferred wording is live in the note, not in the archive.",
       sections.length ? sections.join("\n\n") : "(The repo has no top-level files yet.)",
       `Other files, not loaded whole. Lines that match each message come with it; read a file with memory__read when you need the rest:\n${tree}`,
     ].join("\n\n");
@@ -445,6 +448,62 @@ const provider = defineMemoryProvider({
         inputSchema: z.object({ path: z.string().min(1), why: z.string().min(1).max(200) }),
         async execute({ path, why }, call) {
           return repo.deleteFile(path, commitMessage(why), call.abortSignal);
+        },
+      }),
+
+      retire: defineTool({
+        description:
+          "Retire one note line that is wrong, stale, or contradicted by the real system: it is removed from the live file " +
+          "and filed under archive/ with the date, why it died, and what replaced it. Use this instead of editing a claim in " +
+          "place or writing the correction beside it, because a corrected line left next to its stale twin keeps getting " +
+          "recalled as if both were true. Archive material is never recalled automatically, so the old claim cannot reach " +
+          "you again unless you deliberately read it. Write the replacement claim first (in this file or wherever it " +
+          "belongs), check the claim against the real system, then retire the old line in the same run.",
+        inputSchema: z.object({
+          path: z.string().min(1).describe("The file the claim is in now, such as lessons.md or people/U08R4KDL6UF.md."),
+          claim: z.string().min(6).describe("A distinctive fragment of the one line to retire; it must match exactly one line."),
+          why: z.string().min(1).max(600).describe("Why it is dead: what it claimed, and what is actually true."),
+          replaced_by: z.string().min(1).max(600).describe("What you hold instead now, even when it lives in another file; say so when nothing does."),
+        }),
+        async execute({ path, claim, why, replaced_by: replacedBy }, call) {
+          const { archivePathFor, planRetire } = await import("../lib/retire");
+          const file = await repo.readFile(path, call.abortSignal);
+          if (!file) throw new Error(`${path} doesn't exist. Read the file list in your recalled memory.`);
+          const archived = archivePathFor(path);
+          const target = await repo.readFile(archived, call.abortSignal);
+          const plan = planRetire({
+            path,
+            content: file.content,
+            archive: target?.content ?? null,
+            claim,
+            why,
+            replacedBy,
+            at: new Date().toISOString(),
+          });
+          // Archive first: if the second write fails, a duplicate archive entry is harmless and the
+          // claim is still live. The other order could delete a line and lose it.
+          const saved = await repo.writeFile(
+            archived,
+            plan.archive,
+            commitMessage(`retire a claim from ${path}: ${why}`),
+            target?.sha,
+            call.abortSignal,
+          );
+          const live = await repo.writeFile(
+            path,
+            plan.content,
+            commitMessage(`remove the retired claim from ${path} (now in ${archived})`),
+            file.sha,
+            call.abortSignal,
+          );
+          return {
+            retired: true,
+            removed: plan.removed,
+            wasAt: `${path}:${plan.line}`,
+            archivedAt: archived,
+            replacement: replacedBy,
+            commits: { archive: saved.commit, live: live.commit },
+          };
         },
       }),
 
