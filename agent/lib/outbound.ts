@@ -16,7 +16,6 @@ const OWNER_HANDLE: Record<App, string | undefined> = {
   sms: ownerSmsNumber,
 };
 
-type Caller = never;
 type Caller =
   | { authenticator?: string; principalId?: string; principalType?: string; attributes?: Record<string, unknown> }
   | null
