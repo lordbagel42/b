@@ -29,7 +29,22 @@ async function ownerLine() {
   return text;
 }
 
-export default defineDynamic(async () => {
+// A thread can mix the owner's turns and guests' turns, and owner-only tools (calls, Slack reads, ...)
+// exist only on the owner's. b once refused "call me" from its owner because guests' turns just before
+// had no call tool, and eve__search, which finds only deferred and connection tools, didn't turn up
+// start_call either. So every turn says whose tools these are.
+const TOOLS = {
+  owner:
+    "This turn is from your owner, so all your owner-only tools are in your tool list right now (start_call and the other call tools, the Slack read and join tools, and the rest), even if a guest's turn earlier in this conversation didn't have them. " +
+    "Check your tool list before saying you can't do something; eve__search only finds deferred and connection tools, never the tools already in your list.",
+  guest:
+    "This turn is from a guest, so your owner-only tools aren't in your tool list. Your owner still has them on their own turns, so don't tell them a tool is missing because a guest's turn lacked it.",
+};
+
+export default defineDynamic(async (ctx) => {
   const text = await ownerLine().catch(() => cached?.text ?? null);
-  return text ? defineInstructions({ content: text }) : null;
+  const role = ctx.session.auth.current?.attributes.role;
+  const tools = role === "owner" || role === "guest" ? TOOLS[role] : null;
+  const content = [text, tools].filter(Boolean).join("\n\n");
+  return content ? defineInstructions({ content }) : null;
 });
