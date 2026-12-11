@@ -24,6 +24,7 @@
     "@modelcontextprotocol/client": "2.5.0",
     "@photon-ai/chat-adapter": "~0.3.0",
     "@vercel/blob": "2.9.0",
+    "@vercel/board": "0.70.0",
     "@vercel/connect": "2.9.2",
     "@vercel/oidc": "4.0.9",
     "@vercel/sandbox": "^5.2.0",

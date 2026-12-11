@@ -210,6 +210,7 @@ class MissionControl(App):
         # live snapshot (fleet / board / events) from b on Vercel
         self.fleet = []
         self.tasks = []
+        self.board_error = None
         self.connected = False
         self.mc_since = None
         self._seen = set()
@@ -498,6 +499,7 @@ class MissionControl(App):
             )
         self.fleet = snap.get("fleet") or []
         self.tasks = snap.get("tasks") or []
+        self.board_error = snap.get("boardError")
         for ev in snap.get("events") or []:
             key = ev.get("key")
             if not key or key in self._seen:
@@ -640,6 +642,8 @@ class MissionControl(App):
 
     def render_todo(self) -> Text:
         """NEXT UP is the board: open tasks, most important first."""
+        if self.board_error:
+            return Text.assemble(("  ✗ ", "bright_red"), (self.board_error, "bright_red"))
         if not self.tasks:
             return Text.assemble(("  ○ ", "bright_yellow"), ("board empty", "dim"))
         out = []

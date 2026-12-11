@@ -1,9 +1,8 @@
 // The live snapshot behind the mission-control TUI: who is in the fleet, what is on the board, and
-// what has actually happened lately. Everything here is read from Postgres — the tables the rest of
-// b already writes — so the TUI shows real state instead of a timeline typed into a script.
+// what has actually happened lately. Fleet and activity come from Postgres, and the board from Vercel Board, so the TUI shows real state instead of a timeline typed into a script.
 
 import { db as open } from "./db.js";
-import { listTasks, type Task } from "./board.js";
+import { BoardAccessError, listTasks, recentTasks, type Task } from "./board.js";
 import { listSatellites, type Satellite } from "./satellites.js";
 import { listReports } from "./reports.js";
 
@@ -33,6 +32,8 @@ export type Snapshot = {
   now: string;
   fleet: FleetMember[];
   tasks: Task[];
+  /** Set when the board could not be read; the TUI shows it verbatim in NEXT UP. */
+  boardError: string | null;
   events: McEvent[];
 };
 
@@ -93,7 +94,7 @@ async function attachActivity(fleet: FleetMember[]) {
  * The conversation is the thing the owner actually wants to watch, so it is part of this feed
  * rather than a separate panel.
  */
-async function recentEvents(since: string | null, limit = 60): Promise<McEvent[]> {
+async function recentEvents(since: string | null, boardOk: boolean, limit = 60): Promise<McEvent[]> {
   const pool = await open(
     "satellites",
     `create table if not exists satellite_activity (
@@ -128,14 +129,6 @@ async function recentEvents(since: string | null, limit = 60): Promise<McEvent[]
               a.exit_code
          from satellite_activity a left join satellite s on s.id = a.satellite_id
         where a.started_at > $1
-     ), task as (
-       select 'TASK' as tag,
-              ('t:' || t.id || ':' || extract(epoch from t.updated_at)::text) as key,
-              t.updated_at as ts,
-              case when t.status = 'done' then '✓ ' else 'board: ' end || left(t.title, 120) as msg,
-              null::int as exit_code
-         from b_task t
-        where t.updated_at > $1
      ), report as (
        select 'BUG' as tag, ('r:' || r.id || ':' || extract(epoch from r.updated_at)::text) as key,
               r.updated_at as ts,
@@ -154,26 +147,43 @@ async function recentEvents(since: string | null, limit = 60): Promise<McEvent[]
         where m.at > $1
      )
      select * from (
-       select * from cmd union all select * from task union all select * from report union all select * from msg
+       select * from cmd union all select * from report union all select * from msg
      ) e order by ts desc limit $2`,
     [after, limit],
   );
-  return rows
-    .map((r: any) => ({
+  const tasks = boardOk ? await recentTasks(after).catch(() => []) : [];
+  const taskEvents: McEvent[] = tasks.map((t) => ({
+    key: `t:${t.id}:${t.updatedAt}`,
+    ts: t.updatedAt,
+    tag: "TASK",
+    msg: `${t.status === "done" ? "✓ " : "board: "}${cut(t.title, 120)}`,
+    level: "info",
+  }));
+  const dbEvents: McEvent[] = rows.map((r: any) => ({
       key: r.key,
       ts: r.ts instanceof Date ? r.ts.toISOString() : String(r.ts),
       tag: r.tag as McEvent["tag"],
       msg: r.msg,
       level: (r.exit_code !== null && r.exit_code !== 0 ? "warn" : "info") as McEvent["level"],
-    }))
-    .reverse();
+  }));
+  return [...dbEvents, ...taskEvents].sort((a, b) => a.ts.localeCompare(b.ts)).slice(-limit);
 }
 
 export async function snapshot(since: string | null = null): Promise<Snapshot> {
-  const [sats, tasks, reports] = await Promise.all([listSatellites(), listTasks({ status: "open", limit: 40 }), listReports(1)]);
+  const [sats, board, reports] = await Promise.all([
+    listSatellites(),
+    listTasks({ status: "open", limit: 40 }).then(
+      (tasks) => ({ tasks, error: null }),
+      (error) => ({
+        tasks: [] as Task[],
+        error: error instanceof BoardAccessError ? error.message : `Vercel Board unreachable: ${String(error?.message ?? error)}`,
+      }),
+    ),
+    listReports(1),
+  ]);
   const fleet = await attachActivity(sats.filter((s) => s.status === "paired").map(member));
   // listReports warms its table so the events query can reach b_report on a cold process.
   void reports;
-  const events = await recentEvents(since);
-  return { now: new Date().toISOString(), fleet, tasks, events };
+  const events = await recentEvents(since, !board.error);
+  return { now: new Date().toISOString(), fleet, tasks: board.tasks, boardError: board.error, events };
 }
