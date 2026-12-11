@@ -89,6 +89,8 @@ type Call = {
   /** An outbound call b placed: what it said on pickup, and the conversation that placed it. */
   opening?: string;
   openedFrom?: string;
+  /** b asked to hang up (hang_up_call "current"): close the line once its words are spoken. */
+  hangUp?: boolean;
 };
 
 // What b knows about the call it's on, read before what was said on each turn.
@@ -99,7 +101,7 @@ function callHeader(call: Call, speaker?: string) {
     const who = speaker ? `<@${speaker}>` : "someone the bridge couldn't identify";
     return `[Slack huddle in <#${call.channel}>: you joined at ${since} UTC, ${minutes} min ago, and hear everyone in it. Your reply is spoken aloud there. ${who} just said:]`;
   }
-  const what = call.device === "speaker" ? "speaker in their room" : `phone call ${call.key.slice(-8)}`;
+  const what = call.device === "speaker" ? "speaker in their room" : `phone call (end it with hang_up_call "current")`;
   const why = call.opening && call.turns <= 1 ? ` You called them to say: "${call.opening}", and said it when they picked up.` : "";
   return `[${what}: connected at ${since} UTC, ${minutes} min ago;${why} they're on the line and just said:]`;
 }
@@ -236,6 +238,10 @@ export default defineChannel({
               if (event.data.delta.trim()) spoke = true;
               while (SENTENCE.test(pending)) await sayDone();
             } else if (event.type === "call.requested") {
+              const input = event.data.input as { call_id?: unknown } | undefined;
+              if (event.data.capability.name === "hang_up_call" && String(input?.call_id ?? "").trim().toLowerCase() === "current") {
+                call.hangUp = call.device === "phone";
+              }
               // Words written before a tool call are said now; a tool call before any words gets the
               // filler so the line isn't silent.
               if (!spoke && !event.data.capability.hidden) {
@@ -256,6 +262,11 @@ export default defineChannel({
         }
         await sayDone(true);
         tell(peer, { type: "turn", state: "end" });
+        if (call.hangUp && !call.closed) {
+          // Let the goodbye finish playing, then close; the bridge hangs up the call.
+          await new Promise((resolve) => setTimeout(resolve, Math.max(0, call.playingUntil - Date.now()) + 300));
+          peer.close(1000, "b hung up");
+        }
       };
 
       const flush = (peer: WebSocketPeer) => {
