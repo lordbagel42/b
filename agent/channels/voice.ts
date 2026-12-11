@@ -60,8 +60,9 @@ const CALL_ENDED = callEnded();
 // Starts with the marker memory.ts checks, so this turn is never flagged again.
 const UNSENT_PROMISE = [
   `${UNSENT_PROMISE_MARKER} (like "texting you now"), but you never called send_message or post_file, so nothing was sent.]`,
-  "Send it now with send_message on the channel you promised. Nobody sees your reply to this turn, only what you send.",
-  "If it was already handled or you didn't actually promise one, reply with just: nothing open.",
+  "Send it now with send_message on the channel you promised, then reply with exactly: nothing open. Any other reply to this turn is posted in the chat.",
+  "Only an imminent send counts (\"texting you now\", \"sending that over\"). A promise about a later event (\"PR when the worker's back\", \"I'll tell you when the print finishes\") isn't one: that gets kept when the event happens.",
+  "If it was already handled or you didn't actually promise one, reply with exactly: nothing open. That reply is dropped, so nobody sees it.",
 ].join("\n");
 
 const completions =

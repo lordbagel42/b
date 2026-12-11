@@ -10,6 +10,7 @@ import {
 import { ownerSlackId as ownerId, repliesAllowed, slackAuth } from "../lib/owner";
 import { handleBugReaction } from "../lib/bug-reaction";
 import { nameSatelliteField } from "../lib/approval-card";
+import { NOTHING_OPEN } from "../lib/call-ends";
 
 // Sent when someone outside the allowlist pings b: no session, no model tokens.
 const GATED_REPLY = "hey! b only replies to the owner these days. nothing personal, they're just expensive to poke :wave:";
@@ -173,6 +174,11 @@ export const nativeStreaming = defineSlackRenderer({
     async "content.completed"(event, ctx, next) {
       const state = ctx.channel.state as StreamState;
       const stream = state.bStream;
+      // A wake-up that had nothing to do answers "nothing open"; nobody should see it.
+      if (event.data.kind === "text" && typeof event.data.value === "string" && NOTHING_OPEN.test(event.data.value) && !stream?.ts) {
+        state.bStream = null;
+        return;
+      }
       if (event.data.kind !== "text" || !stream || stream.partId !== event.data.partId || !stream.ts) {
         if (event.data.kind === "text") state.bStream = null;
         return next();

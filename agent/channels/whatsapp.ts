@@ -4,6 +4,7 @@ import type { Message, Thread } from "chat";
 import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
 
 import { delegateAuth, isPhotonOwner, photonAuth, type PhotonPlatform } from "../lib/owner";
+import { NOTHING_OPEN } from "../lib/call-ends";
 import { photon, platformOfAgent, rememberPlatform } from "../lib/photon";
 
 // Like Slack, only the owner gets a session; anyone else costs model tokens and adds nothing.
@@ -106,6 +107,7 @@ export const { bot, channel, send } = chatSdkChannel({
       if (data.kind !== "text" || typeof data.value !== "string" || !channel.thread) return;
       // An email session is an event: b's text is for its own record, and it replies with send_email.
       if (session.auth.current?.attributes.via === "events") return;
+      if (NOTHING_OPEN.test(data.value)) return;
       const reply = data.phase === "reply";
       try {
         for (const text of texts(data.value)) {

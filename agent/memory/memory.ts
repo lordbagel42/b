@@ -35,6 +35,10 @@ type Caller = Parameters<typeof isScheduleAuth>[0];
 const PROMISES_A_MESSAGE =
   /\b(texting|messaging|dm'?ing|pinging|sending (you|it|that|this|over)|i'?ll (text|message|dm|ping|send)|moving (this|us|it|the conversation)( over)? to|switching (this |us )?(over )?to)\b/i;
 const SENDS_A_MESSAGE = /\b(send_message|post_file|send_email)\b/;
+// "I'll ping you when the print finishes" promises a later event, not a send this turn.
+const LATER = /\b(when|once|after|as soon as|if|whenever|until)\b/i;
+const promisesASendNow = (said: string) =>
+  said.split(/(?<=[.!?\n])\s+/).some((sentence) => PROMISES_A_MESSAGE.test(sentence) && !LATER.test(sentence));
 
 // b sometimes says it's sending a message and ends the turn without sending it. Flag those turns so
 // the call-ends sweep wakes the conversation to send it (channels/voice.ts).
@@ -54,7 +58,7 @@ async function flagUnsentPromise(ctx: {
   const { UNSENT_PROMISE_MARKER, flagUnsentPromise: flag } = await import("../lib/call-ends");
   if (turn.some((m) => m.role === "user" && textOf(m).startsWith(UNSENT_PROMISE_MARKER))) return;
   const said = textOf([...turn].reverse().find((m) => m.role === "assistant") ?? { role: "assistant", content: "" });
-  if (!PROMISES_A_MESSAGE.test(said)) return;
+  if (!promisesASendNow(said)) return;
   // Tool calls and their inputs, wherever eve puts them, without the reply's own words.
   if (SENDS_A_MESSAGE.test(JSON.stringify(turn.filter((m) => m.role !== "user")))) return;
   await flag({ operationId: ctx.operationId, sessionId: ctx.session.id, auth: caller, said });
