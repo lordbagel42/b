@@ -1,12 +1,13 @@
-// Tests the owner-only :bug: reaction that files a Slack message as a bug report. No Postgres, no
-// issue webhook: the claim and the filing are injected, and the Slack Web API is stubbed.
+// Tests the owner-only :bug: reaction that files a Slack message as a bug report and DMs the owner
+// the notice. No Postgres, no issue webhook: the claim and the filing are injected, and the Slack
+// Web API is stubbed.
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 
 const OWNER = "U_OWNER";
 process.env.B_OWNER_SLACK_ID = OWNER;
 
-const { bugReactionTarget, handleBugReaction, reportDetails, reportTitle } = await import("../agent/lib/bug-reaction.ts");
+const { bugReactionTarget, dmNotice, handleBugReaction, reportDetails, reportTitle } = await import("../agent/lib/bug-reaction.ts");
 
 type Call = { op: string; body: Record<string, unknown> };
 let calls: Call[] = [];
@@ -40,6 +41,7 @@ beforeEach(() => {
     "conversations.replies": message(),
     "users.info": { ok: true, user: { name: "sam", profile: { display_name: "sam" } } },
     "chat.getPermalink": { ok: true, permalink: "https://hc.slack.com/archives/C123/p1796933117245189" },
+    "conversations.open": { ok: true, channel: { id: "D_OWNER" } },
     "chat.postMessage": { ok: true, ts: "1796933117.900000" },
   };
 });
@@ -87,7 +89,29 @@ test("details carry the text, the author, the permalink, and the thread root", (
   assert.match(details, /Message ts: 1\.2/);
 });
 
-test("the owner's :bug: files one report and acknowledges it in the thread", async () => {
+test("the DM notice is the report id, one line, and the link, and nothing else", () => {
+  const notice = dmNotice({
+    reportId: "r_abc123",
+    channelId: "C123",
+    ts: "1796933117.245189",
+    text: `the printer integration is on fire\n${"more detail ".repeat(30)}`,
+    permalink: "https://hc.slack.com/archives/C123/p1796933117245189",
+  });
+  const lines = notice.split("\n");
+  assert.equal(lines.length, 3);
+  assert.match(lines[0]!, /r_abc123/);
+  assert.match(lines[1]!, /the printer integration is on fire/);
+  assert.match(lines[1]!, /<#C123>/);
+  assert.equal(lines[2], "https://hc.slack.com/archives/C123/p1796933117245189");
+  // A long line is cut, so the DM never grows into a wall of text.
+  assert.ok(lines[1]!.length < 140);
+  // A message with no text still says where it was, and a missing permalink is stated, not hidden.
+  const empty = dmNotice({ reportId: "r_x", channelId: "C9", ts: "1.2", text: "" });
+  assert.match(empty, /a message in <#C9>/);
+  assert.match(empty, /no permalink \(channel C9, ts 1\.2\)/);
+});
+
+test("the owner's :bug: files one report and DMs it to the owner, not the thread", async () => {
   const filed: Record<string, unknown>[] = [];
   const claims: [string, string][] = [];
   const finished: (string | null)[] = [];
@@ -115,11 +139,19 @@ test("the owner's :bug: files one report and acknowledges it in the thread", asy
   assert.deepEqual(claims, [["C123", "1796933117.245189"]]);
   assert.deepEqual(finished, ["r_abc123"]);
 
+  // One DM, opened to the owner and posted to that DM's channel: no thread reply at all.
+  const opened = calls.filter((c) => c.op === "conversations.open");
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0]!.body.users, OWNER);
   const posted = calls.filter((c) => c.op === "chat.postMessage");
   assert.equal(posted.length, 1);
-  assert.equal(posted[0]!.body.channel, "C123");
-  assert.equal(posted[0]!.body.thread_ts, "1796933117.245189");
-  assert.equal(posted[0]!.body.text, "filed as r_abc123");
+  assert.equal(posted[0]!.body.channel, "D_OWNER");
+  assert.equal(posted[0]!.body.thread_ts, undefined);
+  const notice = String(posted[0]!.body.text);
+  assert.match(notice, /r_abc123/);
+  assert.match(notice, /https:\/\/hc\.slack\.com\/archives\/C123\/p1796933117245189/);
+  assert.match(notice, /the printer integration is on fire/);
+  assert.equal(calls.some((c) => c.op === "chat.postMessage" && c.body.channel === "C123"), false);
 });
 
 test("a redelivered event, or a second :bug: on the same message, files nothing", async () => {
@@ -135,7 +167,9 @@ test("a redelivered event, or a second :bug: on the same message, files nothing"
   };
   assert.deepEqual(await handleBugReaction(deps), { status: "duplicate" });
   assert.equal(filed, 0);
+  // No second DM either: the DM sits inside the same claim guard as the filing.
   assert.equal(calls.filter((c) => c.op === "chat.postMessage").length, 0);
+  assert.equal(calls.filter((c) => c.op === "conversations.open").length, 0);
 });
 
 test("guests, other emoji, and removals never file", async () => {
@@ -163,6 +197,8 @@ test("guests, other emoji, and removals never file", async () => {
   }
   assert.equal(filed, 0);
   assert.equal(claimed, 0);
+  // A guest's :bug: never reaches the owner's DMs.
+  assert.equal(calls.length, 0);
 });
 
 test("when filing fails the claim is released so the message can be filed later", async () => {
@@ -218,14 +254,49 @@ test("a thread reply reports the root it hangs off", async () => {
   assert.match(String(filed!.details), /Thread ts: 1796933000\.000100/);
 });
 
-test("a thread b can't post in stays silent but still files", async () => {
+test("when the DM is refused the notice falls back to the thread line, logged not swallowed", async () => {
+  responses["conversations.open"] = { ok: false, error: "missing_scope" };
+  const errors: unknown[][] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => {
+    errors.push(args);
+  };
+  try {
+    const result = await handleBugReaction({
+      event: reaction(),
+      slack,
+      file: (async () => "r_dmdown") as never,
+      claim: async () => true,
+      finish: async () => undefined,
+    });
+    assert.deepEqual(result, { status: "filed", reportId: "r_dmdown" });
+  } finally {
+    console.error = original;
+  }
+  assert.equal(errors.length, 1);
+  assert.match(String(errors[0]![0]), /r_dmdown/);
+  const posted = calls.filter((c) => c.op === "chat.postMessage");
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0]!.body.channel, "C123");
+  assert.equal(posted[0]!.body.thread_ts, "1796933117.245189");
+  assert.equal(posted[0]!.body.text, "filed as r_dmdown");
+});
+
+test("when Slack refuses both the DM and the thread, the report still stands", async () => {
+  responses["conversations.open"] = { ok: false, error: "channel_not_found" };
   responses["chat.postMessage"] = { ok: false, error: "channel_not_found" };
-  const result = await handleBugReaction({
-    event: reaction(),
-    slack,
-    file: (async () => "r_quiet") as never,
-    claim: async () => true,
-    finish: async () => undefined,
-  });
-  assert.deepEqual(result, { status: "filed", reportId: "r_quiet" });
+  const original = console.error;
+  console.error = () => undefined;
+  try {
+    const result = await handleBugReaction({
+      event: reaction(),
+      slack,
+      file: (async () => "r_quiet") as never,
+      claim: async () => true,
+      finish: async () => undefined,
+    });
+    assert.deepEqual(result, { status: "filed", reportId: "r_quiet" });
+  } finally {
+    console.error = original;
+  }
 });
