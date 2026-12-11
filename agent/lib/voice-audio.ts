@@ -13,11 +13,11 @@ import { experimental_generateSpeech as generateSpeech, experimental_resampleAud
 /** $0 on the AI Gateway. Batch, not streaming, which is why a turn waits for end of speech. */
 export const STT_MODEL = "fish-audio/transcribe-2-pro";
 
-/** $0 on the AI Gateway. */
-export const TTS_MODEL = "fish-audio/s3-pro-free";
+/** Paid Fish S3 Pro on the AI Gateway. */
+export const TTS_MODEL = "fish-audio/s3-pro";
 
-/** A male, General American voice from Fish's library. Without one, Fish picks a new voice every call. */
-export const TTS_VOICE = "802e3bc2b27e49c2995d23ef70e6ac89";
+/** Fish Audio's official "Sarah" voice. Without one, Fish picks a new voice every call. */
+export const TTS_VOICE = "933563129e564b19a115bedd57b7406a";
 
 /** What AudioSocket expects: slin, 8 kHz, mono, 16-bit. */
 export const SAMPLE_RATE = 8000;
