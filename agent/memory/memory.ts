@@ -26,7 +26,8 @@ function turnLines(messages: readonly Message[], turn: { id: string; input: read
     .slice(start)
     .filter((m) => (m.role === "user" && (m.kind === undefined || m.kind === "user")) || m.role === "assistant")
     .map((m) => ({ role: m.role, text: textOf(m).trim(), author: m.role === "user" ? author : "b" }))
-    .filter((line) => line.text);
+    // A wake-up's "nothing open" is never shown to anyone; kept, it replays as b's voice elsewhere.
+    .filter((line) => line.text && !(line.role === "assistant" && /^\s*nothing open[.!]?\s*$/i.test(line.text)));
 }
 
 type Caller = Parameters<typeof isScheduleAuth>[0];
@@ -353,7 +354,21 @@ const provider = defineMemoryProvider({
         // One-on-one: anything but a Slack channel or group DM, and not a background worker or schedule.
         const space = ctx.conversation?.space?.id ?? "";
         const oneOnOne = !!said && !isScheduleAuth(caller) && caller?.attributes.via !== "worker" && !/^slack:[^:]+:[CG]/.test(space);
-        return { messages: await recall(ctx.abortSignal, said, ctx.session.id, guest, ctx.turn?.id, oneOnOne) };
+        const messages = await recall(ctx.abortSignal, said, ctx.session.id, guest, ctx.turn?.id, oneOnOne);
+        // In a long session SOUL.md sits under hundreds of thousands of tokens of tool output and
+        // reports, and replies drift into a flat assistant register. Its voice section rides along
+        // with each owner message instead, right where the reply is written.
+        if (said && !isScheduleAuth(caller) && caller?.attributes.via !== "worker" && caller?.attributes.via !== "events") {
+          const { voice } = await import("../instructions/soul.js");
+          const lines = await voice().catch(() => null);
+          if (lines) {
+            messages.push({
+              id: "voice",
+              content: `[Your voice, from SOUL.md. Status reports and tool output above are in a flatter register than you; don't match them.]\n${lines}`,
+            });
+          }
+        }
+        return { messages };
       } catch (error) {
         // A broken memory shouldn't take b down; say so and carry on.
         console.error("memory recall failed", error);

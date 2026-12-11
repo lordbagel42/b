@@ -5,13 +5,20 @@ import { defineDynamic, defineInstructions } from "eve/instructions";
 // tools. Cached for 5 minutes, so an edit shows up within that.
 let cached: { text: string | null; at: number } | null = null;
 
-async function soul() {
+export async function soul() {
   if (cached && Date.now() - cached.at < 5 * 60_000) return cached.text;
   const repo = await import("../lib/memory-repo.js");
   const file = (await repo.readFile("SOUL.md", AbortSignal.timeout(3_000)).catch(() => null)) ?? null;
   const text = file?.content.trim() || null;
   cached = { text, at: Date.now() };
   return text;
+}
+
+/** SOUL.md's "How I actually sound" section, for the reminder next to each owner message (memory.ts). */
+export async function voice() {
+  const text = await soul().catch(() => cached?.text ?? null);
+  const section = text?.match(/^##[^\n]*sound[^\n]*\n([\s\S]*?)(?=^##\s|$(?![\s\S]))/im)?.[1]?.trim();
+  return section || null;
 }
 
 export default defineDynamic(async () => {
