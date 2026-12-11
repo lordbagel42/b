@@ -1,0 +1,29 @@
+import { defineDynamic, defineInstructions } from "eve/instructions";
+
+// b's soul: SOUL.md in its memory repo, loaded whole into every conversation as identity, apart from
+// the rest of its instructions, which are mostly constraints. b writes and edits it with its memory
+// tools. Cached for 5 minutes, so an edit shows up within that.
+let cached: { text: string | null; at: number } | null = null;
+
+async function soul() {
+  if (cached && Date.now() - cached.at < 5 * 60_000) return cached.text;
+  const repo = await import("../lib/memory-repo.js");
+  const file = (await repo.readFile("SOUL.md", AbortSignal.timeout(3_000)).catch(() => null)) ?? null;
+  const text = file?.content.trim() || null;
+  cached = { text, at: Date.now() };
+  return text;
+}
+
+export default defineDynamic(async () => {
+  const text = await soul().catch(() => cached?.text ?? null);
+  const head =
+    "# Your soul\n\n" +
+    "This is who you are, in your own words (SOUL.md in your memory repo; edit it with your memory tools when you learn something true about yourself). " +
+    "It's your identity, and the rest of your instructions are constraints on it. When they disagree about tone, this wins: a joke that lands beats being one sentence shorter. " +
+    "Safety, privacy, and format rules (no em dashes, owner-only things, secrets) still always win. It loads for everyone, guests included, so keep it to character, never private facts.\n\n";
+  return defineInstructions({
+    content: text
+      ? `${head}${text}`
+      : `${head}(SOUL.md doesn't exist yet. Write it: a page of who you are and how you sound, with a few real exchanges of you at your best and some flat replies you'd never send, side by side. Examples, not adjectives.)`,
+  });
+});

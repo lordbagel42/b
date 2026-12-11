@@ -1,7 +1,9 @@
 // Turn-start registry shared by the pre-model instrumentation (which logs total pre-model
-// time at the first model call) and the model resolver in agent.ts (which logs where its
-// own time went, measured from the same start). In-process only: a turn that rolls onto
-// another instance simply has no entry here, and callers treat that as "unknown".
+// time at the first model call, split around the memory recall window) and the model
+// resolver in agent.ts (which logs where its own time went, measured from the same start).
+// Each entry carries the turn start plus, when memory recall runs for the turn, its start
+// and end marks. In-process only: a turn that rolls onto another instance simply has no
+// entry here, and callers treat that as "unknown".
 //
 // Synchronous and never-throwing: losing a measurement is fine, breaking a turn is not.
 //
@@ -13,8 +15,11 @@
 // share one Map in the same process. Do not "simplify" this back to a module-level Map.
 
 const MAX_TRACKED_TURNS = 200;
-const startedAtByTurn: Map<string, number> =
-  (globalThis as { __b_turn_clock__?: Map<string, number> }).__b_turn_clock__ ??= new Map();
+
+type TurnClock = { startedAt: number; recallStart?: number; recallEnd?: number };
+
+const turnClockByTurn: Map<string, TurnClock> =
+  (globalThis as { __b_turn_clock__?: Map<string, TurnClock> }).__b_turn_clock__ ??= new Map();
 
 const keyOf = (sessionId: string, turnId: string) => `${sessionId}:${turnId}`;
 
@@ -22,8 +27,8 @@ export function beginTurn(sessionId: string, turnId: string): void {
   try {
     // Losing a measurement is fine; an unbounded map is not. A turn that settles without a
     // model call is deleted by its caller, so this only fires if a settle/end is ever missed.
-    if (startedAtByTurn.size > MAX_TRACKED_TURNS) startedAtByTurn.clear();
-    startedAtByTurn.set(keyOf(sessionId, turnId), Date.now());
+    if (turnClockByTurn.size > MAX_TRACKED_TURNS) turnClockByTurn.clear();
+    turnClockByTurn.set(keyOf(sessionId, turnId), { startedAt: Date.now() });
   } catch {
     // Nothing to do: the turn matters more than the timing.
   }
@@ -31,8 +36,45 @@ export function beginTurn(sessionId: string, turnId: string): void {
 
 export function offsetMs(sessionId: string, turnId: string): number | undefined {
   try {
-    const startedAt = startedAtByTurn.get(keyOf(sessionId, turnId));
-    return startedAt === undefined ? undefined : Date.now() - startedAt;
+    const entry = turnClockByTurn.get(keyOf(sessionId, turnId));
+    return entry === undefined ? undefined : Date.now() - entry.startedAt;
+  } catch {
+    return undefined;
+  }
+}
+
+export function markRecallStart(sessionId: string, turnId: string | undefined): void {
+  try {
+    if (!turnId) return;
+    const entry = turnClockByTurn.get(keyOf(sessionId, turnId));
+    if (entry && entry.recallStart === undefined) entry.recallStart = Date.now();
+  } catch {
+    // Nothing to do: the turn matters more than the timing.
+  }
+}
+
+export function markRecallEnd(sessionId: string, turnId: string | undefined): void {
+  try {
+    if (!turnId) return;
+    const entry = turnClockByTurn.get(keyOf(sessionId, turnId));
+    if (entry && entry.recallEnd === undefined) entry.recallEnd = Date.now();
+  } catch {
+    // Nothing to do: the turn matters more than the timing.
+  }
+}
+
+export function recallOffsets(
+  sessionId: string,
+  turnId: string | undefined,
+): { at: number; end: number } | undefined {
+  try {
+    if (!turnId) return undefined;
+    const entry = turnClockByTurn.get(keyOf(sessionId, turnId));
+    if (!entry || entry.recallStart === undefined) return undefined;
+    return {
+      at: entry.recallStart - entry.startedAt,
+      end: (entry.recallEnd ?? Date.now()) - entry.startedAt,
+    };
   } catch {
     return undefined;
   }
@@ -40,7 +82,7 @@ export function offsetMs(sessionId: string, turnId: string): number | undefined 
 
 export function endTurn(sessionId: string, turnId: string): void {
   try {
-    startedAtByTurn.delete(keyOf(sessionId, turnId));
+    turnClockByTurn.delete(keyOf(sessionId, turnId));
   } catch {
     // Nothing to do: the turn matters more than the timing.
   }

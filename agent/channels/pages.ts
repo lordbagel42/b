@@ -224,9 +224,18 @@ export default defineChannel({
           { auth: page.auth as never },
         );
       } catch {
+        if (saved.length) {
+          const { resolveNotice } = await import("../lib/credential-notice.js");
+          await resolveNotice(page.id, "saved");
+          return html(page, `<p class="muted">Saved. That conversation has ended, so b will see it next time it needs ${saved.join(", ")}.</p>`);
+        }
         return html(page, `<p class="muted">That conversation has ended, so nobody got this.</p>`, 410);
       }
       await recordTap(page.id, button.label);
+      if (saved.length) {
+        const { resolveNotice } = await import("../lib/credential-notice.js");
+        await resolveNotice(page.id, "saved");
+      }
       return html(page, pageBody({ ...page, closedAt: page.once ? new Date() : page.closedAt }, button.label));
     }),
   ],

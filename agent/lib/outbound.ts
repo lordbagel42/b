@@ -12,7 +12,9 @@ export const APPS: App[] = ["slack", "whatsapp", "imessage", ...(process.env.TEL
 const OWNER_HANDLE: Record<App, string | undefined> = {
   slack: process.env.B_OWNER_SLACK_ID,
   whatsapp: process.env.B_OWNER_WHATSAPP,
-  imessage: process.env.B_OWNER_IMESSAGE,
+  // Their phone (RCS texts arrive through Photon as iMessage), never their Mac's Apple ID: that chat
+  // is only a fast client for talking to b, and the owner doesn't want anything sent there on its own.
+  imessage: ownerSmsNumber ?? process.env.B_OWNER_IMESSAGE,
   sms: ownerSmsNumber,
 };
 
@@ -91,7 +93,15 @@ export async function resolve(caller: Caller, app: App | "current", to: string):
   // owner and to nobody else: the handle comes from their own env, never from the call. That is what
   // lets the optimizer DM them a line about what it shipped without opening a door to anyone.
   const scheduled = isScheduleAuth(caller as Parameters<typeof isScheduleAuth>[0]);
-  const target = to.trim() || (chosen === callerApp ? caller?.principalId : owner || scheduled ? OWNER_HANDLE[chosen] : undefined);
+  let target = to.trim() || (chosen === callerApp ? caller?.principalId : owner || scheduled ? OWNER_HANDLE[chosen] : undefined);
+  // "Text me" from the Mac client resolves to the Apple ID chat; send it to their phone instead.
+  const appleId = process.env.B_OWNER_IMESSAGE?.toLowerCase();
+  if (chosen === "imessage" && appleId && target?.toLowerCase() === appleId) {
+    if (!OWNER_HANDLE.imessage || OWNER_HANDLE.imessage === process.env.B_OWNER_IMESSAGE) {
+      return { error: "Your owner's Mac iMessage chat is only for talking to you, and no phone number is set to text them at. Nothing was sent." };
+    }
+    target = OWNER_HANDLE.imessage;
+  }
   if (!target) return { error: `No recipient on ${chosen}: pass \`to\`.` };
   // A scheduled run stays owner-only even with an allowlist: it is b writing to itself about what it
   // did, with nobody in the conversation to say who it meant, so a list entry can't widen it.

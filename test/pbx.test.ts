@@ -4,11 +4,17 @@ import { createServer, type IncomingMessage } from "node:http";
 import { after, before, test } from "node:test";
 
 // owner.ts reads the owner's IDs when it loads.
+// The SMS number is the sample number the owner fixture below uses; the WhatsApp number is the
+// owner's own mobile the approval tests call. The iMessage handle is an email, not a number.
 process.env.B_OWNER_SLACK_ID = "U1";
+process.env.B_OWNER_SMS = "+12085550123";
+process.env.B_OWNER_WHATSAPP = "+12089143391";
+process.env.B_OWNER_IMESSAGE = "owner@example.com";
 const { default: getCall } = await import("../agent/tools/get_call.ts");
 const { default: hangUpCall } = await import("../agent/tools/hang_up_call.ts");
 const { default: startCall } = await import("../agent/tools/start_call.ts");
 const { parseTarget } = await import("../agent/lib/pbx.ts");
+const { isOwnerNumber } = await import("../agent/lib/owner.ts");
 
 type Auth = { authenticator: string; principalId: string; attributes: Record<string, unknown> };
 const owner: Auth = { authenticator: "imessage", principalId: "+12085550123", attributes: { role: "owner" } };
@@ -70,6 +76,12 @@ test("targets: aliases, US numbers, devices", () => {
   assert.deepEqual(parseTarget("+44 20 7123 4567"), { type: "pstn", number: "+442071234567" });
   assert.deepEqual(parseTarget("sep0c2724317f2e"), { type: "sccp", device: "SEP0C2724317F2E" });
   assert.ok("error" in parseTarget("555-0123"));
+  // "Call me on my cell" is their own number, not a parsing error: the model shouldn't have to know the
+  // digits, and on the speaker it fumbled for 80 seconds asking who to ring (2026-12-11).
+  for (const spoken of ["me", "my cell", "my cell phone", "my phone", "my mobile", "my number", "the phone"])
+    assert.deepEqual(parseTarget(spoken), { type: "pstn", number: "+12085550123" }, spoken);
+  // The desk phone keeps its own meaning.
+  assert.deepEqual(parseTarget("my desk phone"), { type: "sccp", device: "SEP0C2724317F2E" });
 });
 
 test("tools disappear without env vars or for guests", async () => {
@@ -80,19 +92,54 @@ test("tools disappear without env vars or for guests", async () => {
   for (const tool of [startCall, getCall, hangUpCall]) assert.equal(await resolve(tool, guest), null);
 });
 
-test("start_call asks the owner to approve, and refuses where he can't tap", async () => {
+test("start_call asks the owner to approve, and refuses guests and callers who can't tap", async () => {
   const tool = await resolve(startCall, owner);
-  const approval = (auth: Auth) => tool.approval.request({ session: { auth: { current: auth } }, toolInput: {} });
+  const approval = (auth: Auth, input: Record<string, unknown> = {}) =>
+    tool.approval.request({ session: { auth: { current: auth } }, toolInput: input });
+  const slackOwner: Auth = { authenticator: "slack", principalId: "U1", attributes: { role: "owner" } };
+  const speaker: Auth = { authenticator: "slack", principalId: "U1", attributes: { role: "owner", via: "voice", device: "speaker" } };
   assert.equal(approval({ authenticator: "slack", principalId: "U1", attributes: { role: "owner" } }), "user-approval");
   assert.equal(approval(guest).type, "denied");
-  assert.equal(approval(voice).type, "denied");
-  assert.equal(tool.approval.prompt({ input: { to: "desk phone", flow: "ring", timeout_s: 30 } }), "Call desk phone (SEP0C2724317F2E) (ring, rings up to 30s)?");
+  // On a call the approval is texted to the owner's phone as a one-tap page (lib/call-handoff.ts), so a
+  // voice session may ask; delegates that run without them on the line still can't.
+  assert.equal(approval(voice), "user-approval");
+  assert.equal(approval({ authenticator: "slack", principalId: "U1", attributes: { role: "owner", via: "events" } }).type, "denied");
+  // The owner's own numbers and desk phone run freely; anyone else's number still needs their tap.
+  assert.equal(approval(slackOwner, { to: "208-914-3391" }), "not-applicable");
+  assert.equal(approval(slackOwner, { to: "+12089143391" }), "not-applicable");
+  assert.equal(approval(slackOwner, { to: "desk phone" }), "not-applicable");
+  assert.equal(approval(slackOwner, { to: "208-555-0199" }), "user-approval");
+  assert.equal(approval(voice, { to: "208-914-3391" }), "not-applicable");
+  assert.equal(approval(voice, { to: "208-555-0199" }), "user-approval");
+  assert.equal(approval(speaker, { to: "208-914-3391" }), "not-applicable");
+  assert.equal(approval(guest, { to: "208-914-3391" }).type, "denied");
+  assert.equal(tool.approval.prompt({ input: { to: "desk phone", flow: "ring", timeout_s: 30 } }), "Call desk phone (ext 6738, SEP0C2724317F2E) (ring, rings up to 30s)?");
+});
+
+test("\"call me\" needs no approval on the speaker either", async () => {
+  const tool = await resolve(startCall, owner);
+  const speaker: Auth = { authenticator: "slack", principalId: "U1", attributes: { role: "owner", via: "voice", device: "speaker" } };
+  for (const to of ["me", "my cell", "cell phone"])
+    assert.equal(tool.approval.request({ session: { auth: { current: speaker } }, toolInput: { to } }), "not-applicable", to);
+});
+
+test("isOwnerNumber: normalizes owner numbers and rejects everything else", () => {
+  assert.equal(isOwnerNumber("2089143391"), true);
+  assert.equal(isOwnerNumber("208-914-3391"), true);
+  assert.equal(isOwnerNumber("(208) 914-3391"), true);
+  assert.equal(isOwnerNumber("+12089143391"), true);
+  assert.equal(isOwnerNumber("12089143391"), true);
+  assert.equal(isOwnerNumber("+12085550123"), true);
+  assert.equal(isOwnerNumber("208-555-0199"), false);
+  assert.equal(isOwnerNumber("owner@example.com"), false);
+  assert.equal(isOwnerNumber("nope"), false);
+  assert.equal(isOwnerNumber(""), false);
 });
 
 test("start, check, list, and hang up a call", async () => {
   requests.length = 0;
   const started = await (await resolve(startCall, owner)).execute({ to: "desk phone", flow: "ring", timeout_s: 30 }, ctx(owner));
-  assert.deepEqual(started, { started: true, call_id: "c1", state: "queued", to: "desk phone (SEP0C2724317F2E)", flow: "ring" });
+  assert.deepEqual(started, { started: true, call_id: "c1", state: "queued", to: "desk phone (ext 6738, SEP0C2724317F2E)", flow: "ring" });
   assert.deepEqual(requests[0], {
     method: "POST",
     url: "/v1/calls",

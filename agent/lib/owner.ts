@@ -81,6 +81,27 @@ export function photonAuth(platform: PhotonPlatform, handle: string) {
 // The owner's phone number for SMS through Telnyx, in E.164. Usually the same phone as WhatsApp.
 export const ownerSmsNumber = ownerPhone;
 
+// The owner's own phone numbers, in E.164: these are the numbers b is allowed to call without a tap.
+// Anything that is not a phone number (for example the Apple ID email in B_OWNER_IMESSAGE) never matches.
+function normalizeE164(value: string | undefined): string | null {
+  if (!value) return null;
+  const digits = value.replace(/[\s().-]/g, "");
+  if (/^\+[1-9]\d{6,14}$/.test(digits)) return digits;
+  if (/^\d{10}$/.test(digits)) return `+1${digits}`;
+  if (/^1\d{10}$/.test(digits)) return `+${digits}`;
+  return null;
+}
+
+// Exported so that "call me" can resolve to the number itself and not just be recognised (lib/pbx.ts).
+export const ownerNumbers = [process.env.B_OWNER_SMS, process.env.B_OWNER_WHATSAPP, process.env.B_OWNER_IMESSAGE]
+  .map(normalizeE164)
+  .filter((n): n is string => n !== null);
+
+export function isOwnerNumber(value: string): boolean {
+  const normalized = normalizeE164(value);
+  return normalized !== null && ownerNumbers.includes(normalized);
+}
+
 // A text's sender number can be forged, so SMS is the owner with `via: "sms"`: like a delegate, it
 // can't approve anything (see ownerApproval) and can only text the owner (see outbound.resolve).
 export function smsAuth(number: string) {

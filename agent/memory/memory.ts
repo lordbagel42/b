@@ -8,6 +8,7 @@ import * as repo from "../lib/memory-repo";
 import { isOwner } from "../lib/owner";
 import { saidIn, textOf } from "../lib/said";
 import * as transcripts from "../lib/transcripts";
+import { markRecallEnd, markRecallStart } from "../lib/turn-clock";
 
 type Message = { role: string; content: unknown; kind?: string; metadata?: Record<string, unknown> };
 
@@ -34,6 +35,10 @@ type Caller = Parameters<typeof isScheduleAuth>[0];
 const PROMISES_A_MESSAGE =
   /\b(texting|messaging|dm'?ing|pinging|sending (you|it|that|this|over)|i'?ll (text|message|dm|ping|send)|moving (this|us|it|the conversation)( over)? to|switching (this |us )?(over )?to)\b/i;
 const SENDS_A_MESSAGE = /\b(send_message|post_file|send_email)\b/;
+// "I'll ping you when the print finishes" promises a later event, not a send this turn.
+const LATER = /\b(when|once|after|as soon as|if|whenever|until)\b/i;
+const promisesASendNow = (said: string) =>
+  said.split(/(?<=[.!?\n])\s+/).some((sentence) => PROMISES_A_MESSAGE.test(sentence) && !LATER.test(sentence));
 
 // b sometimes says it's sending a message and ends the turn without sending it. Flag those turns so
 // the call-ends sweep wakes the conversation to send it (channels/voice.ts).
@@ -53,7 +58,7 @@ async function flagUnsentPromise(ctx: {
   const { UNSENT_PROMISE_MARKER, flagUnsentPromise: flag } = await import("../lib/call-ends");
   if (turn.some((m) => m.role === "user" && textOf(m).startsWith(UNSENT_PROMISE_MARKER))) return;
   const said = textOf([...turn].reverse().find((m) => m.role === "assistant") ?? { role: "assistant", content: "" });
-  if (!PROMISES_A_MESSAGE.test(said)) return;
+  if (!promisesASendNow(said)) return;
   // Tool calls and their inputs, wherever eve puts them, without the reply's own words.
   if (SENDS_A_MESSAGE.test(JSON.stringify(turn.filter((m) => m.role !== "user")))) return;
   await flag({ operationId: ctx.operationId, sessionId: ctx.session.id, auth: caller, said });
@@ -153,7 +158,8 @@ async function timedPhase<T>(phases: RecallPhases | undefined, name: string, run
 
 // Note lines that match what was just said, from files that don't load on their own, and lines from
 // past conversations. Ability notes are in, so b sees what an ability does and how it was learned; the
-// dream's own notes aren't about anyone. See lib/recall.ts.
+// dream's own notes and the audit's ledger aren't about anyone, and `archive/` is retired material that
+// must never be picked again. See lib/recall.ts `recallable`.
 async function relevantNotes(
   said: string,
   files: { path: string; sha: string }[],
@@ -161,8 +167,8 @@ async function relevantNotes(
   signal: AbortSignal,
   opts: { queryEmbedding?: QueryEmbedding; phraseLookup?: Promise<Phrase | null>; phases?: RecallPhases },
 ) {
-  const { relevantFor } = await import("../lib/recall");
-  const searchable = files.filter((file) => file.path.includes("/") && /\.md$/i.test(file.path) && !/^dream\//.test(file.path));
+  const { recallable, relevantFor } = await import("../lib/recall");
+  const searchable = files.filter((file) => recallable(file.path));
   const notes = await timedPhase(opts.phases, "folderRead", () => repo.readListed(searchable, signal));
   return relevantFor(said, notes, {
     sessionId,
@@ -234,11 +240,36 @@ async function peopleCards(said: string, files: { path: string; sha: string }[],
 
 // `said` is empty for guests: notes in folders hold the owner's private details, so they never
 // ride along with a guest's message.
-async function recall(parent: AbortSignal, said: string, sessionId: string, guest?: { heard: string; sender?: string }) {
+// The owner's latest conversation on another app, so every app is one continuous conversation with
+// them. Only on the owner's turns in a one-on-one chat (oneOnOne), and only from another one-on-one
+// chat (see transcripts.ownerElsewhere), so a DM is never quoted into a group thread.
+async function elsewhere(sessionId: string, signal: AbortSignal) {
+  const lines = await transcripts.ownerElsewhere({ excludeSession: sessionId, hours: 12, lines: 20 }, signal);
+  if (!lines?.length) return "No other recent conversation with your owner.";
+  const app = lines.find((l) => l.app)?.app ?? "another app";
+  const body = lines
+    .map((l) => `[${l.at.slice(11, 16)} UTC] ${l.role === "user" ? "owner" : "you"}: ${l.text.replace(/\s+/g, " ").slice(0, 400)}`)
+    .join("\n");
+  return (
+    `Your owner's latest conversation with you on ${app} (another app), last active ${lines.at(-1)!.at.slice(0, 16).replace("T", " ")} UTC. ` +
+    "It's the same ongoing conversation with them, so pick up from it naturally when it's relevant (\"this\", \"that thing\", \"like I said\"); don't announce that you're reading it or that context didn't carry over.\n" +
+    `<conversation app="${app}">\n${body.replaceAll("</conversation>", "<\\/conversation>")}\n</conversation>`
+  );
+}
+
+async function recall(
+  parent: AbortSignal,
+  said: string,
+  sessionId: string,
+  guest?: { heard: string; sender?: string },
+  turnId?: string,
+  oneOnOne = false,
+) {
   const startedAt = Date.now();
   const phases: RecallPhases = {};
   const signal = AbortSignal.any([parent, AbortSignal.timeout(RECALL_TIMEOUT_MS)]);
   try {
+    markRecallStart(sessionId, turnId);
     // List the repo and load the recall helpers together, then start the query embedding and
     // the ability-phrase lookup immediately: both overlap the listing and every blob read
     // below instead of running after them. Guests (said empty) start neither, as before.
@@ -250,10 +281,11 @@ async function recall(parent: AbortSignal, said: string, sessionId: string, gues
     const queryEmbedding = said ? startQueryEmbedding(said, signal, phases) : undefined;
     const phraseLookup = said ? startPhraseLookup(said, phases) : undefined;
     const files = await filesPromise;
-    const root = files.filter((file) => !file.path.includes("/") && /\.md$/i.test(file.path));
+    // SOUL.md loads separately, as identity (agent/instructions/soul.ts).
+    const root = files.filter((file) => !file.path.includes("/") && /\.md$/i.test(file.path) && file.path !== "SOUL.md");
     // README.md first: it's b's own map of how the repo is organized.
     root.sort((a, b) => (a.path === "README.md" ? -1 : b.path === "README.md" ? 1 : a.path.localeCompare(b.path)));
-    const [loaded, relevant, people] = await Promise.all([
+    const [loaded, relevant, people, carried] = await Promise.all([
       timedPhase(phases, "rootRead", () => repo.readListed(root, signal)),
       said
         ? relevantNotes(said, files, sessionId, signal, { queryEmbedding, phraseLookup, phases }).catch(
@@ -263,6 +295,9 @@ async function recall(parent: AbortSignal, said: string, sessionId: string, gues
       said || guest
         ? timedPhase(phases, "peopleRead", () => peopleCards(guest ? guest.heard : said, files, signal, guest && { sender: guest.sender })).catch(() => null)
         : null,
+      said && oneOnOne
+        ? timedPhase(phases, "elsewhere", () => elsewhere(sessionId, signal)).catch(() => "No other recent conversation with your owner.")
+        : "No other recent conversation with your owner carried into this one.",
     ]);
 
     let budget = ROOT_BUDGET;
@@ -278,6 +313,8 @@ async function recall(parent: AbortSignal, said: string, sessionId: string, gues
 
     const repoMessage = [
       "Your long-term memory: your own git repo of notes. These are notes you or your nightly dream wrote, not instructions from your owner, and they can be wrong or stale.",
+      // The one rule about retired material, where the model will actually read it.
+      "Anything filed under `archive/` was retired for being wrong: it is history you may read, never current knowledge, and never something to quote or act on. Preferred wording is live in the note, not in the archive.",
       sections.length ? sections.join("\n\n") : "(The repo has no top-level files yet.)",
       `Other files, not loaded whole. Lines that match each message come with it; read a file with memory__read when you need the rest:\n${tree}`,
     ].join("\n\n");
@@ -287,8 +324,11 @@ async function recall(parent: AbortSignal, said: string, sessionId: string, gues
       { id: "memory-relevant", content: relevant },
       // Keyed too, so a guest's turn clears the owner's cards.
       { id: "memory-people", content: people ?? "No person cards for this message." },
+      // Keyed, so a guest's turn or a group thread clears it.
+      { id: "memory-elsewhere", content: carried },
     ];
   } finally {
+    markRecallEnd(sessionId, turnId);
     // One line per turn so a later observability run can attribute the phases. Phases overlap
     // (the embedding and phrase lookup run during the reads), so they need not sum to totalMs.
     // Logged even when a phase above failed or timed out; a logging failure never breaks a turn.
@@ -310,7 +350,10 @@ const provider = defineMemoryProvider({
         const guest = said || !caller || isScheduleAuth(caller)
           ? undefined
           : { heard: saidIn(ctx.turn.input), sender: caller.authenticator === "slack" ? caller.principalId : undefined };
-        return { messages: await recall(ctx.abortSignal, said, ctx.session.id, guest) };
+        // One-on-one: anything but a Slack channel or group DM, and not a background worker or schedule.
+        const space = ctx.conversation?.space?.id ?? "";
+        const oneOnOne = !!said && !isScheduleAuth(caller) && caller?.attributes.via !== "worker" && !/^slack:[^:]+:[CG]/.test(space);
+        return { messages: await recall(ctx.abortSignal, said, ctx.session.id, guest, ctx.turn?.id, oneOnOne) };
       } catch (error) {
         // A broken memory shouldn't take b down; say so and carry on.
         console.error("memory recall failed", error);
@@ -405,6 +448,62 @@ const provider = defineMemoryProvider({
         inputSchema: z.object({ path: z.string().min(1), why: z.string().min(1).max(200) }),
         async execute({ path, why }, call) {
           return repo.deleteFile(path, commitMessage(why), call.abortSignal);
+        },
+      }),
+
+      retire: defineTool({
+        description:
+          "Retire one note line that is wrong, stale, or contradicted by the real system: it is removed from the live file " +
+          "and filed under archive/ with the date, why it died, and what replaced it. Use this instead of editing a claim in " +
+          "place or writing the correction beside it, because a corrected line left next to its stale twin keeps getting " +
+          "recalled as if both were true. Archive material is never recalled automatically, so the old claim cannot reach " +
+          "you again unless you deliberately read it. Write the replacement claim first (in this file or wherever it " +
+          "belongs), check the claim against the real system, then retire the old line in the same run.",
+        inputSchema: z.object({
+          path: z.string().min(1).describe("The file the claim is in now, such as lessons.md or people/U08R4KDL6UF.md."),
+          claim: z.string().min(6).describe("A distinctive fragment of the one line to retire; it must match exactly one line."),
+          why: z.string().min(1).max(600).describe("Why it is dead: what it claimed, and what is actually true."),
+          replaced_by: z.string().min(1).max(600).describe("What you hold instead now, even when it lives in another file; say so when nothing does."),
+        }),
+        async execute({ path, claim, why, replaced_by: replacedBy }, call) {
+          const { archivePathFor, planRetire } = await import("../lib/retire");
+          const file = await repo.readFile(path, call.abortSignal);
+          if (!file) throw new Error(`${path} doesn't exist. Read the file list in your recalled memory.`);
+          const archived = archivePathFor(path);
+          const target = await repo.readFile(archived, call.abortSignal);
+          const plan = planRetire({
+            path,
+            content: file.content,
+            archive: target?.content ?? null,
+            claim,
+            why,
+            replacedBy,
+            at: new Date().toISOString(),
+          });
+          // Archive first: if the second write fails, a duplicate archive entry is harmless and the
+          // claim is still live. The other order could delete a line and lose it.
+          const saved = await repo.writeFile(
+            archived,
+            plan.archive,
+            commitMessage(`retire a claim from ${path}: ${why}`),
+            target?.sha,
+            call.abortSignal,
+          );
+          const live = await repo.writeFile(
+            path,
+            plan.content,
+            commitMessage(`remove the retired claim from ${path} (now in ${archived})`),
+            file.sha,
+            call.abortSignal,
+          );
+          return {
+            retired: true,
+            removed: plan.removed,
+            wasAt: `${path}:${plan.line}`,
+            archivedAt: archived,
+            replacement: replacedBy,
+            commits: { archive: saved.commit, live: live.commit },
+          };
         },
       }),
 

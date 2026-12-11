@@ -9,6 +9,8 @@ import {
 
 import { ownerSlackId as ownerId, repliesAllowed, slackAuth } from "../lib/owner";
 import { handleBugReaction } from "../lib/bug-reaction";
+import { nameSatelliteField } from "../lib/approval-card";
+import { NOTHING_OPEN } from "../lib/call-ends";
 
 // Sent when someone outside the allowlist pings b: no session, no model tokens.
 const GATED_REPLY = "hey! b only replies to the owner these days. nothing personal, they're just expensive to poke :wave:";
@@ -98,6 +100,12 @@ export const nativeStreaming = defineSlackRenderer({
     const tasks = card.calls.filter((call) => call.taskId !== undefined);
     return tasks.length > 0 && tasks.every((call) => call.name === "on_satellite") ? null : next(card);
   },
+  // eve prints a call's raw input on an approval card and renders an empty string as a literal "". A
+  // satellite field the model left empty means b itself, so name it (lib/approval-card.ts).
+  interactionCard(card, next) {
+    const parts = next(card);
+    return { ...parts, controls: { ...parts.controls, blocks: nameSatelliteField(parts.controls.blocks) } };
+  },
   // In a channel thread Slack shows every thread status write as another line, so identical
   // "Thinking..." writes stack. turn.started shows it moments later, so skip the one on receipt.
   received() {},
@@ -166,6 +174,11 @@ export const nativeStreaming = defineSlackRenderer({
     async "content.completed"(event, ctx, next) {
       const state = ctx.channel.state as StreamState;
       const stream = state.bStream;
+      // A wake-up that had nothing to do answers "nothing open"; nobody should see it.
+      if (event.data.kind === "text" && typeof event.data.value === "string" && NOTHING_OPEN.test(event.data.value) && !stream?.ts) {
+        state.bStream = null;
+        return;
+      }
       if (event.data.kind !== "text" || !stream || stream.partId !== event.data.partId || !stream.ts) {
         if (event.data.kind === "text") state.bStream = null;
         return next();

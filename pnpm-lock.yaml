@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  eve: c93971ddf5b41ba03b4df81259b28765e2441bcde115620ebaba1fdd97689ff8
+  eve: 1347531a1e9bdad702f0b1362fa5bbddb2e3fcd410eb491d28747ee0e01e1930
 
 importers:
 
@@ -19,7 +19,7 @@ importers:
         version: 4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7)
       '@eve/agent-browser':
         specifier: ^0.4.0
-        version: 0.4.0(eve@1.10.0(patch_hash=c93971ddf5b41ba03b4df81259b28765e2441bcde115620ebaba1fdd97689ff8)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2))
+        version: 0.4.0(eve@1.10.0(patch_hash=1347531a1e9bdad702f0b1362fa5bbddb2e3fcd410eb491d28747ee0e01e1930)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2))
       '@json-render/chat':
         specifier: ^0.23.2
         version: 0.23.2(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(zod@4.6.7)
@@ -37,7 +37,7 @@ importers:
         version: 2.9.0
       '@vercel/connect':
         specifier: 2.9.2
-        version: 2.9.2(@chat-adapter/slack@4.45.0(ai@7.1.1(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.1(zod@4.6.7))(eve@1.10.0(patch_hash=c93971ddf5b41ba03b4df81259b28765e2441bcde115620ebaba1fdd97689ff8)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2))
+        version: 2.9.2(@chat-adapter/slack@4.45.0(ai@7.1.1(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.1(zod@4.6.7))(eve@1.10.0(patch_hash=1347531a1e9bdad702f0b1362fa5bbddb2e3fcd410eb491d28747ee0e01e1930)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2))
       '@vercel/oidc':
         specifier: 4.0.9
         version: 4.0.9
@@ -52,7 +52,7 @@ importers:
         version: 4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7)
       eve:
         specifier: ^1.10.0
-        version: 1.10.0(patch_hash=c93971ddf5b41ba03b4df81259b28765e2441bcde115620ebaba1fdd97689ff8)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2)
+        version: 1.10.0(patch_hash=1347531a1e9bdad702f0b1362fa5bbddb2e3fcd410eb491d28747ee0e01e1930)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2)
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -1853,9 +1853,9 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@eve/agent-browser@0.4.0(eve@1.10.0(patch_hash=c93971ddf5b41ba03b4df81259b28765e2441bcde115620ebaba1fdd97689ff8)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2))':
+  '@eve/agent-browser@0.4.0(eve@1.10.0(patch_hash=1347531a1e9bdad702f0b1362fa5bbddb2e3fcd410eb491d28747ee0e01e1930)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2))':
     dependencies:
-      eve: 1.10.0(patch_hash=c93971ddf5b41ba03b4df81259b28765e2441bcde115620ebaba1fdd97689ff8)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2)
+      eve: 1.10.0(patch_hash=1347531a1e9bdad702f0b1362fa5bbddb2e3fcd410eb491d28747ee0e01e1930)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2)
       zod: 4.6.7
 
   '@json-render/chat@0.23.2(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(zod@4.6.7)':
@@ -2147,13 +2147,13 @@ snapshots:
     dependencies:
       execa: 5.1.1
 
-  '@vercel/connect@2.9.2(@chat-adapter/slack@4.45.0(ai@7.1.1(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.1(zod@4.6.7))(eve@1.10.0(patch_hash=c93971ddf5b41ba03b4df81259b28765e2441bcde115620ebaba1fdd97689ff8)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2))':
+  '@vercel/connect@2.9.2(@chat-adapter/slack@4.45.0(ai@7.1.1(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.1(zod@4.6.7))(eve@1.10.0(patch_hash=1347531a1e9bdad702f0b1362fa5bbddb2e3fcd410eb491d28747ee0e01e1930)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2))':
     dependencies:
       '@vercel/oidc': 4.0.9
     optionalDependencies:
       '@chat-adapter/slack': 4.45.0(ai@7.1.1(zod@4.6.7))(debug@4.4.3)(zod@4.6.7)
       ai: 7.1.1(zod@4.6.7)
-      eve: 1.10.0(patch_hash=c93971ddf5b41ba03b4df81259b28765e2441bcde115620ebaba1fdd97689ff8)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2)
+      eve: 1.10.0(patch_hash=1347531a1e9bdad702f0b1362fa5bbddb2e3fcd410eb491d28747ee0e01e1930)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2)
 
   '@vercel/detect-agent@1.2.7': {}
 
@@ -2422,7 +2422,7 @@ snapshots:
 
   escape-string-regexp@5.0.0: {}
 
-  eve@1.10.0(patch_hash=c93971ddf5b41ba03b4df81259b28765e2441bcde115620ebaba1fdd97689ff8)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2):
+  eve@1.10.0(patch_hash=1347531a1e9bdad702f0b1362fa5bbddb2e3fcd410eb491d28747ee0e01e1930)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2):
     dependencies:
       ai: 7.1.1(zod@4.6.7)
       nitro: 3.0.261103-rc
