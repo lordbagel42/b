@@ -37,7 +37,7 @@ export function boardReason(error: unknown): string | null {
   return null;
 }
 
-const team = board();
+export const team = board();
 
 /** Turn a board refusal into something a person can act on; anything else passes through. */
 async function call<T>(fn: () => Promise<T>): Promise<T> {
