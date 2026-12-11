@@ -287,3 +287,230 @@ test("createUltrafastFallbackModel builds both models through the injectable fac
   assert.equal(infos.length, 1);
   assert.equal(infos[0]!.budgetMs, 4000);
 });
+
+const flushImmediates = async () => {
+  for (let i = 0; i < 5; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+};
+
+function gatedModel(modelId: string, gate: Promise<void>, streamPart: () => ReadableStream<unknown>, generateResult: unknown) {
+  return {
+    specificationVersion: "v4" as const,
+    provider: "fake-gateway",
+    modelId,
+    supportedUrls: { "text/*": [/^https:/] },
+    calls: { stream: [] as unknown[], generate: [] as unknown[] },
+    async doStream(options: unknown) {
+      this.calls.stream.push(options);
+      return { stream: streamPart() };
+    },
+    async doGenerate(options: unknown) {
+      this.calls.generate.push(options);
+      await gate;
+      return generateResult;
+    },
+  };
+}
+
+test("ttftBudgetMs null doStream: a first part that arrives late still uses the primary, with no fallback and no watchdog timer", async () => {
+  const infos: FallbackInfo[] = [];
+  const fallback = fakeModel(FALLBACK_MODEL_ID);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const primary = gatedModel(PRIMARY_MODEL_ID, gate, () => {
+    let sent = false;
+    return new ReadableStream<unknown>({
+      async pull(controller) {
+        await gate;
+        if (sent) return;
+        sent = true;
+        controller.enqueue(part("late"));
+        controller.close();
+      },
+    });
+  }, null);
+  const model = withModelFallback(primary as never, fallback as never, {
+    ttftBudgetMs: null,
+    onFallback: (info) => infos.push(info),
+  });
+
+  const realSetTimeout = globalThis.setTimeout;
+  let watchdogTimers = 0;
+  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    if (delay === undefined || delay >= 1000) watchdogTimers++;
+    return realSetTimeout(fn as (...args: never[]) => void, delay, ...args);
+  }) as typeof setTimeout;
+  let settled = false;
+  try {
+    const attempt = model.doStream({ prompt: [] });
+    void attempt.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    await flushImmediates();
+    assert.equal(settled, false);
+    assert.equal(fallback.calls.stream.length, 0);
+    assert.deepEqual(infos, []);
+    release();
+    const { stream } = await attempt;
+    assert.deepEqual(await collect(stream), [part("late")]);
+    assert.equal(fallback.calls.stream.length, 0);
+    assert.deepEqual(infos, []);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+  assert.equal(watchdogTimers, 0);
+});
+
+test("ttftBudgetMs null doGenerate: a result that arrives late still uses the primary, with no fallback and no onFallback", async () => {
+  const infos: FallbackInfo[] = [];
+  const fallback = fakeModel(FALLBACK_MODEL_ID);
+  const sentinel = { content: [{ type: "text", text: "late generated" }], finishReason: "stop", usage: {}, warnings: [] };
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const primary = gatedModel(PRIMARY_MODEL_ID, gate, () => fakeStream({}), sentinel);
+  const model = withModelFallback(primary as never, fallback as never, {
+    ttftBudgetMs: null,
+    onFallback: (info) => infos.push(info),
+  });
+  let settled = false;
+  const attempt = model.doGenerate({ prompt: [] });
+  void attempt.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  await flushImmediates();
+  assert.equal(settled, false);
+  assert.equal(fallback.calls.generate.length, 0);
+  assert.deepEqual(infos, []);
+  release();
+  assert.equal(await attempt, sentinel);
+  assert.equal(fallback.calls.generate.length, 0);
+  assert.deepEqual(infos, []);
+});
+
+test("ttftBudgetMs null doStream: a primary error still falls back and notifies with reason error", async () => {
+  const infos: FallbackInfo[] = [];
+  const primary = fakeModel(PRIMARY_MODEL_ID, { streamRejects: new Error("primary boom") });
+  const fallback = fakeModel(FALLBACK_MODEL_ID, { streamParts: [part("from fallback")] });
+  const model = withModelFallback(primary as never, fallback as never, {
+    ttftBudgetMs: null,
+    onFallback: (info) => infos.push(info),
+  });
+  const { stream } = await model.doStream({ prompt: [] });
+  assert.deepEqual(await collect(stream), [part("from fallback")]);
+  assert.equal(infos.length, 1);
+  assert.equal(infos[0]!.reason, "error");
+  assert.equal(infos[0]!.stage, "stream");
+  assert.equal(infos[0]!.budgetMs, null);
+});
+
+test("ttftBudgetMs null doGenerate: a primary error still falls back and notifies with reason error", async () => {
+  const infos: FallbackInfo[] = [];
+  const sentinel = { content: [{ type: "text", text: "fallback generated" }], finishReason: "stop", usage: {}, warnings: [] };
+  const primary = fakeModel(PRIMARY_MODEL_ID, { generateRejects: new Error("generate boom") });
+  const fallback = fakeModel(FALLBACK_MODEL_ID, { generateResult: sentinel });
+  const model = withModelFallback(primary as never, fallback as never, {
+    ttftBudgetMs: null,
+    onFallback: (info) => infos.push(info),
+  });
+  assert.equal(await model.doGenerate({ prompt: [] }), sentinel);
+  assert.equal(infos.length, 1);
+  assert.equal(infos[0]!.reason, "error");
+  assert.equal(infos[0]!.stage, "generate");
+  assert.equal(infos[0]!.budgetMs, null);
+});
+
+test("ttftBudgetMs null doStream: both fail still mentions both failures", async () => {
+  const infos: FallbackInfo[] = [];
+  const primary = fakeModel(PRIMARY_MODEL_ID, { streamRejects: new Error("primary boom") });
+  const fallback = fakeModel(FALLBACK_MODEL_ID, { streamRejects: new Error("fallback boom") });
+  const model = withModelFallback(primary as never, fallback as never, {
+    ttftBudgetMs: null,
+    onFallback: (info) => infos.push(info),
+  });
+  await assert.rejects(model.doStream({ prompt: [] }), (error: unknown) => {
+    const message = (error as Error).message;
+    assert.match(message, /primary boom/);
+    assert.match(message, /fallback boom/);
+    return true;
+  });
+  assert.equal(infos.length, 1);
+  assert.equal(infos[0]!.reason, "error");
+});
+
+test("ttftBudgetMs null doStream: a caller abort throws the abort reason and does not fall back", async () => {
+  const infos: FallbackInfo[] = [];
+  const primary = fakeModel(PRIMARY_MODEL_ID, { streamHang: true });
+  const fallback = fakeModel(FALLBACK_MODEL_ID);
+  const model = withModelFallback(primary as never, fallback as never, {
+    ttftBudgetMs: null,
+    onFallback: (info) => infos.push(info),
+  });
+  const controller = new AbortController();
+  const attempt = model.doStream({ prompt: [], abortSignal: controller.signal });
+  void sleep(10).then(() => controller.abort());
+  await assert.rejects(attempt, (error: unknown) => (error as { name?: string }).name === "AbortError");
+  assert.equal(fallback.calls.stream.length, 0);
+  assert.deepEqual(infos, []);
+});
+
+test("ttftBudgetMs null doGenerate: a caller abort throws the abort reason and does not fall back", async () => {
+  const infos: FallbackInfo[] = [];
+  const primary = fakeModel(PRIMARY_MODEL_ID, { generateHang: true });
+  const fallback = fakeModel(FALLBACK_MODEL_ID);
+  const model = withModelFallback(primary as never, fallback as never, {
+    ttftBudgetMs: null,
+    onFallback: (info) => infos.push(info),
+  });
+  const controller = new AbortController();
+  const attempt = model.doGenerate({ prompt: [], abortSignal: controller.signal });
+  void sleep(10).then(() => controller.abort());
+  await assert.rejects(attempt, (error: unknown) => (error as { name?: string }).name === "AbortError");
+  assert.equal(fallback.calls.generate.length, 0);
+  assert.deepEqual(infos, []);
+});
+
+test("ttftBudgetMs as a small number still trips at that budget", async () => {
+  const infos: FallbackInfo[] = [];
+  const primary = fakeModel(PRIMARY_MODEL_ID, { streamHang: true });
+  const fallback = fakeModel(FALLBACK_MODEL_ID, { streamParts: [part("rescued")] });
+  const model = withModelFallback(primary as never, fallback as never, {
+    ttftBudgetMs: 30,
+    onFallback: (info) => infos.push(info),
+  });
+  const { stream } = await model.doStream({ prompt: [] });
+  assert.deepEqual(await collect(stream), [part("rescued")]);
+  assert.equal(infos.length, 1);
+  assert.equal(infos[0]!.reason, "ttft");
+  assert.equal(infos[0]!.budgetMs, 30);
+});
+
+test("ttftBudgetMs absent still trips at the default 4000 budget, driven by the injectable clock", async () => {
+  const infos: FallbackInfo[] = [];
+  const sentinel = { content: [{ type: "text", text: "fallback generated" }], finishReason: "stop", usage: {}, warnings: [] };
+  const primary = fakeModel(PRIMARY_MODEL_ID, { generateHang: true });
+  const fallback = fakeModel(FALLBACK_MODEL_ID, { generateResult: sentinel });
+  let nowCalls = 0;
+  const now = () => (nowCalls++ === 0 ? 0 : 100000);
+  const model = withModelFallback(primary as never, fallback as never, {
+    now,
+    onFallback: (info) => infos.push(info),
+  });
+  assert.equal(await model.doGenerate({ prompt: [] }), sentinel);
+  assert.equal(infos.length, 1);
+  assert.equal(infos[0]!.reason, "ttft");
+  assert.equal(infos[0]!.stage, "generate");
+  assert.equal(infos[0]!.budgetMs, TTFT_BUDGET_MS);
+});

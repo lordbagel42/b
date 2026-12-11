@@ -10,8 +10,10 @@ import { gateway } from "ai";
 // 4000 ms is deliberately above the normal case, not a tight timeout: measured Nexus
 // time-to-first-token is ~1.2-1.9 s on a small prompt and ~3.2 s mean on real 52k-token
 // prompts, so 4 s only trips on pathological spikes (one production call was measured at
-// 31.7 s TTFT). When it does trip, the DeepSeek fallback answers in ~0.4 s more, so the
-// worst case is ~4.4 s instead of half a minute.
+// 31.7 s TTFT). When it does trip, production measured 5.9-10.5 s end to end once the
+// fallback runs (measured 2026-12-11). Scheduled runs skip the TTFT budget entirely
+// (ttftBudgetMs: null in agent.ts): nobody is waiting on their first token there, and a
+// trip would hand a long background run to the paid fallback for no benefit.
 export const PRIMARY_MODEL_ID = "vmc/fireworks";
 export const FALLBACK_MODEL_ID = "deepseek/deepseek-v4.1-flash";
 export const TTFT_BUDGET_MS = 4000;
@@ -24,7 +26,7 @@ export interface FallbackInfo {
   stage: FallbackStage;
   primary: string;
   fallback: string;
-  budgetMs: number;
+  budgetMs: number | null;
   elapsedMs: number;
   error?: unknown;
 }
@@ -47,6 +49,12 @@ export type LanguageModelFactory = (modelId: string) => LanguageModelLike;
 export interface WithModelFallbackOptions {
   /** Budget in ms for the primary's first stream part (stream) or for it to resolve (generate). */
   budgetMs?: number;
+  /**
+   * TTFT watchdog budget in ms. A number overrides budgetMs. Null disables the TTFT race
+   * entirely (no timer, no ttft fallback), while the error fallback still applies. Absent
+   * means budgetMs, or TTFT_BUDGET_MS when that is absent too.
+   */
+  ttftBudgetMs?: number | null;
   /** Called exactly once per call that actually falls back, before the fallback attempt. */
   onFallback?: (info: FallbackInfo) => void;
   /** Clock, injectable for tests. Defaults to Date.now(). */
@@ -128,6 +136,24 @@ async function withBudget<T>(
   } finally {
     if (timer) clearTimeout(timer);
     if (callerSignal && onAbort) callerSignal.removeEventListener("abort", onAbort);
+  }
+}
+
+// Race a promise against the caller's abortSignal only, with no timer. Used when the TTFT
+// watchdog is disabled: the primary is awaited directly, but an abort still rejects promptly
+// even if the primary ignores its signal.
+async function withCallerAbort<T>(promise: PromiseLike<T>, callerSignal: AbortSignal | undefined): Promise<T> {
+  if (!callerSignal) return await promise;
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(abortReason(callerSignal));
+    if (callerSignal.aborted) onAbort();
+    else callerSignal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    if (onAbort) callerSignal.removeEventListener("abort", onAbort);
   }
 }
 
@@ -219,7 +245,8 @@ export function withModelFallback(
   fallback: LanguageModelLike,
   options: WithModelFallbackOptions = {},
 ): LanguageModelLike {
-  const budgetMs = options.budgetMs ?? TTFT_BUDGET_MS;
+  const budgetMs: number | null =
+    options.ttftBudgetMs === null ? null : (options.ttftBudgetMs ?? options.budgetMs ?? TTFT_BUDGET_MS);
   const now = options.now ?? Date.now;
 
   const wrapped: LanguageModelLike = {
@@ -257,14 +284,17 @@ export function withModelFallback(
         const attempt = Promise.resolve(
           primary.doGenerate({ ...(callOptions ?? {}), abortSignal: primaryController.signal }),
         );
-        const result = await withBudget(
-          attempt,
-          budgetMs - (now() - startedAt),
-          budgetMs,
-          primary.modelId,
-          callerSignal,
-          () => primaryController.abort(),
-        );
+        const result =
+          budgetMs === null
+            ? await withCallerAbort(attempt, callerSignal)
+            : await withBudget(
+                attempt,
+                budgetMs - (now() - startedAt),
+                budgetMs,
+                primary.modelId,
+                callerSignal,
+                () => primaryController.abort(),
+              );
         unlink();
         return result;
       } catch (error) {
@@ -297,28 +327,31 @@ export function withModelFallback(
           elapsedMs: now() - startedAt,
           error,
         });
-      const remaining = () => budgetMs - (now() - startedAt);
+      const remaining = () => (budgetMs === null ? Number.POSITIVE_INFINITY : budgetMs - (now() - startedAt));
 
       let primaryReader: ReadableStreamDefaultReader<any> | undefined;
       try {
-        const primaryResult = await withBudget(
-          Promise.resolve(
-            primary.doStream({ ...(callOptions ?? {}), abortSignal: primaryController.signal }),
-          ),
-          remaining(),
-          budgetMs,
-          primary.modelId,
-          callerSignal,
-          () => primaryController.abort(),
+        const primaryAttempt = Promise.resolve(
+          primary.doStream({ ...(callOptions ?? {}), abortSignal: primaryController.signal }),
         );
+        const primaryResult =
+          budgetMs === null
+            ? await withCallerAbort(primaryAttempt, callerSignal)
+            : await withBudget(primaryAttempt, remaining(), budgetMs, primary.modelId, callerSignal, () => {
+                primaryController.abort();
+              });
         primaryReader = primaryResult.stream.getReader();
         const reader = primaryReader;
-        const first = await withBudget(reader.read(), remaining(), budgetMs, primary.modelId, callerSignal, () => {
-          // Abort only. Cancelling the reader here could settle the pending read (as
-          // done) before the timeout rejection reaches the race; the catch below cancels
-          // the reader once the timeout has actually won.
-          primaryController.abort();
-        });
+        const firstRead = reader.read();
+        const first =
+          budgetMs === null
+            ? await withCallerAbort(firstRead, callerSignal)
+            : await withBudget(firstRead, remaining(), budgetMs, primary.modelId, callerSignal, () => {
+                // Abort only. Cancelling the reader here could settle the pending read (as
+                // done) before the timeout rejection reaches the race; the catch below cancels
+                // the reader once the timeout has actually won.
+                primaryController.abort();
+              });
         // A first part arrived within budget: the primary owns this call now, including
         // any error it raises later. unlink runs when its stream ends (see streamFromReader).
         return { ...primaryResult, stream: streamFromReader(reader, first, unlink) };
