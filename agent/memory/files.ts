@@ -4,6 +4,7 @@ import { defineMemory, defineMemoryProvider } from "eve/memory";
 import { defineTool, toolOutput, toolOutputPart } from "eve/tools";
 import { z } from "zod";
 import { isOwner } from "../lib/owner";
+import { isVague, sniff } from "../lib/sniff";
 
 // b's file storage: a private Vercel Blob store. Every file someone sends b lands here on its own,
 // under inbox/<date>/, and b can keep anything else it wants. Nothing in the store is public; b
@@ -72,11 +73,15 @@ const provider = defineMemoryProvider({
           try {
             const found = await bytesOf(part, async (path) => (await ctx.getSandbox()).readBinaryFile({ path, signal: ctx.abortSignal }));
             if (!found) return `- ${shown}: not saved, eve didn't hand over its contents.`;
-            const name = cleanName(part.filename ? posix.basename(part.filename) : (found.name ?? "file"));
+            let name = cleanName(part.filename ? posix.basename(part.filename) : (found.name ?? "file"));
+            // Some platforms send files as application/octet-stream with no extension; read the bytes.
+            const sniffed = isVague(part.mediaType) ? sniff(found.bytes) : undefined;
+            const mediaType = sniffed?.type ?? part.mediaType;
+            if (sniffed && !name.endsWith(`.${sniffed.ext}`)) name = `${name.replace(/\.[^.]*$/, "")}.${sniffed.ext}`;
             const hash = createHash("sha256").update(found.bytes).digest("hex").slice(0, 10);
             // The hash makes the path stable, so a retried turn rewrites the same blob.
-            const saved = await store(`inbox/${day}/${hash}-${name}`, found.bytes, part.mediaType, true, ctx.abortSignal);
-            return `- ${shown} (${part.mediaType ?? "unknown type"}, ${saved.bytes} bytes) → ${saved.pathname}`;
+            const saved = await store(`inbox/${day}/${hash}-${name}`, found.bytes, mediaType, true, ctx.abortSignal);
+            return `- ${shown} (${mediaType ?? "unknown type"}, ${saved.bytes} bytes) → ${saved.pathname}`;
           } catch (error) {
             console.error("saving an inbound file failed", error);
             return `- ${shown}: not saved (${(error as Error).message})`;
@@ -86,7 +91,7 @@ const provider = defineMemoryProvider({
       return {
         messages: [
           {
-            content: `Files that came with this message, saved to your file storage:\n${lines.join("\n")}\nThey're private. Open one again later with files__open, or make a public link with files__share.`,
+            content: `Files that came with this message, saved to your file storage:\n${lines.join("\n")}\nThey're private. These storage paths are the lasting copies: any /workspace/.eve/attachments path for them is a temporary sandbox copy that can disappear, so open them with files__open (copyTo puts one back in the sandbox), or make a public link with files__share.`,
           },
         ],
       };
@@ -128,7 +133,8 @@ const provider = defineMemoryProvider({
           const result = await get(pathname, { access, useCache: false, abortSignal: call.abortSignal });
           if (!result || result.statusCode !== 200) throw new Error(`${pathname} isn't in your file storage. List it to find the right path.`);
           const bytes = Buffer.from(await new Response(result.stream).arrayBuffer());
-          const mediaType = result.blob.contentType.split(";")[0]!.trim();
+          const stored = result.blob.contentType.split(";")[0]!.trim();
+          const mediaType = (isVague(stored) && sniff(bytes)?.type) || stored;
           let copiedTo: string | undefined;
           if (copyTo) {
             copiedTo = posix.normalize(copyTo);
