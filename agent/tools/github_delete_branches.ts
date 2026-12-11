@@ -9,7 +9,8 @@ import { github } from "../lib/github-rest";
 const github_delete_branches = defineTool({
   description:
     "Delete branches from a GitHub repo as b-the-agent, such as ones whose PRs have merged. Takes up to 100 at once and reports each. " +
-    "The repo's default branch is always skipped. Check a branch is really done (merged or abandoned) before deleting it.",
+    "The repo's default branch is always skipped. alreadyGone means the branch didn't exist when you asked (deleted earlier by someone or something else), " +
+    "so count it as done, not as a failure. Check a branch is really done (merged or abandoned) before deleting it.",
   inputSchema: z.object({
     repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/, "owner/name, like lordbagel42/b"),
     branches: z.array(z.string().min(1)).min(1).max(100),
@@ -31,10 +32,19 @@ const github_delete_branches = defineTool({
       results.push(
         res.status === 204
           ? { branch, deleted: true }
-          : { branch, deleted: false, reason: res.status === 422 || res.status === 404 ? "no such branch" : `${res.status}: ${(await res.text()).slice(0, 200)}` },
+          : res.status === 422 || res.status === 404
+            ? { branch, deleted: false, alreadyGone: true }
+            : { branch, deleted: false, reason: `${res.status}: ${(await res.text()).slice(0, 200)}` },
       );
     }
-    return { repo, deleted: results.filter((r) => r.deleted).length, results };
+    // "Already gone" isn't a failure: something else (a person, a worker, GitHub's auto-delete) removed it first.
+    return {
+      repo,
+      deleted: results.filter((r) => r.deleted).length,
+      alreadyGone: results.filter((r) => "alreadyGone" in r).length,
+      failed: results.filter((r) => "reason" in r && r.reason !== "default branch").length,
+      results,
+    };
   },
 });
 
