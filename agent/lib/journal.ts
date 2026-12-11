@@ -33,36 +33,91 @@ export function historyText(messages: readonly Message[]) {
 }
 
 export async function flush(session: { id: string; who: string }, messages: readonly Message[], signal?: AbortSignal) {
-  const text = historyText(messages);
-  if (text.length < 2_000) return null;
-  const { generateText } = await import("ai");
-  const { text: found } = await generateText({
-    model: MODEL,
-    abortSignal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(90_000)]),
-    system: `This is b's working history from one long session, about to be compacted into a short summary. People's and b's words are kept elsewhere; tool calls and their results are not. Write down what b would need in a later session and could only find again by redoing the work:
+  const startedAt = Date.now();
+  let chars = 0;
+  let modelMs: number | undefined;
+  let writeMs: number | undefined;
+  let modelStartedAt: number | undefined;
+  let writeStartedAt: number | undefined;
+  let inputTokens: number | undefined;
+  let outputTokens: number | undefined;
+  let totalTokens: number | undefined;
+  // One journal_flush line per exit, so the model call and the repo write stop being one silent
+  // gap. Like the pre_model line, this is what makes the cost queryable later. Never throws.
+  const log = (outcome: "short" | "nothing" | "saved" | "unsaved" | "error") => {
+    try {
+      console.log(
+        "journal_flush " +
+          JSON.stringify({
+            ms: Date.now() - startedAt,
+            chars,
+            outcome,
+            ...(modelMs !== undefined ? { modelMs } : {}),
+            ...(writeMs !== undefined ? { writeMs } : {}),
+            ...(inputTokens !== undefined ? { inputTokens } : {}),
+            ...(outputTokens !== undefined ? { outputTokens } : {}),
+            ...(totalTokens !== undefined ? { totalTokens } : {}),
+          }),
+      );
+    } catch {
+      // The log line is never worth breaking the flush for.
+    }
+  };
+  try {
+    const text = historyText(messages);
+    chars = text.length;
+    if (text.length < 2_000) {
+      log("short");
+      return null;
+    }
+    const { generateText } = await import("ai");
+    modelStartedAt = Date.now();
+    const { text: found, usage } = await generateText({
+      model: MODEL,
+      abortSignal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(90_000)]),
+      system: `This is b's working history from one long session, about to be compacted into a short summary. People's and b's words are kept elsewhere; tool calls and their results are not. Write down what b would need in a later session and could only find again by redoing the work:
 - names, IDs, hosts, paths, and settings b found (an entity ID, which machine runs what)
 - the exact call or command that finally worked, and what didn't and why
 - decisions made and things left unfinished
 
 One self-contained bullet per fact, with enough context to make sense alone. No chit-chat, no narration, no secrets, tokens, passwords, or keys. If nothing is worth keeping, reply with exactly NOTHING.`,
-    prompt: text,
-  });
-  const bullets = found.trim();
-  if (!bullets || bullets === "NOTHING") return null;
-
-  const repo = await import("./memory-repo.js");
-  const day = new Date().toISOString().slice(0, 10);
-  const path = `journal/${day}.md`;
-  const entry = `\n## ${new Date().toISOString().slice(11, 16)}Z, ${session.who}, session ${session.id}\n\n${bullets}\n`;
-  // Two sessions can compact at once; a stale sha means re-read and append again.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const file = await repo.readFile(path, signal);
-    const content = file ? `${file.content.trimEnd()}\n${entry}` : `# Journal ${day}\n\nWhat long sessions found before compaction. The dream folds these into notes.\n${entry}`;
-    try {
-      return await repo.writeFile(path, content, `Journal: what session ${session.id} found before compaction`, file?.sha, signal);
-    } catch (error) {
-      if (attempt === 2 || !/HTTP (409|422)/.test(String(error))) throw error;
+      prompt: text,
+    });
+    modelMs = Date.now() - modelStartedAt;
+    inputTokens = typeof usage?.inputTokens === "number" ? usage.inputTokens : undefined;
+    outputTokens = typeof usage?.outputTokens === "number" ? usage.outputTokens : undefined;
+    totalTokens = typeof usage?.totalTokens === "number" ? usage.totalTokens : undefined;
+    const bullets = found.trim();
+    if (!bullets || bullets === "NOTHING") {
+      log("nothing");
+      return null;
     }
+
+    writeStartedAt = Date.now();
+    const repo = await import("./memory-repo.js");
+    const day = new Date().toISOString().slice(0, 10);
+    const path = `journal/${day}.md`;
+    const entry = `\n## ${new Date().toISOString().slice(11, 16)}Z, ${session.who}, session ${session.id}\n\n${bullets}\n`;
+    // Two sessions can compact at once; a stale sha means re-read and append again.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const file = await repo.readFile(path, signal);
+      const content = file ? `${file.content.trimEnd()}\n${entry}` : `# Journal ${day}\n\nWhat long sessions found before compaction. The dream folds these into notes.\n${entry}`;
+      try {
+        const saved = await repo.writeFile(path, content, `Journal: what session ${session.id} found before compaction`, file?.sha, signal);
+        writeMs = Date.now() - writeStartedAt;
+        log("saved");
+        return saved;
+      } catch (error) {
+        if (attempt === 2 || !/HTTP (409|422)/.test(String(error))) throw error;
+      }
+    }
+    writeMs = Date.now() - writeStartedAt;
+    log("unsaved");
+    return null;
+  } catch (error) {
+    if (modelMs === undefined && modelStartedAt !== undefined) modelMs = Date.now() - modelStartedAt;
+    if (writeMs === undefined && writeStartedAt !== undefined) writeMs = Date.now() - writeStartedAt;
+    log("error");
+    throw error;
   }
-  return null;
 }
