@@ -4,7 +4,8 @@ A design for four things raygen asked for, read out of the code as it is on 2026
 (`origin/main` at `3cdc9d8`; this branch is cut from `2f7944b`, and the two commits in
 between only touch credential pages and Amp's MCP connection, none of the files cited here).
 raygen has since decided the CLI gets **a new transport of its
-own** rather than riding the `mcp` channel; section 3 is that decision:
+own** rather than riding the `mcp` channel, and confirmed the frontend is pi-tui with
+extensibility as the point; sections 3 and 6 are those two decisions:
 
 1. a CLI on the Mac to talk to b,
 2. b as a coding agent that can run on the Mac when it has to,
@@ -27,8 +28,10 @@ than reading, I say so. Section 11 lists what I could not determine.
 - **A device token, minted by b, kept in the Mac's Keychain.** `b login` shows a code,
   raygen taps Approve in Slack, the token arrives once over TLS and is stored nowhere else.
   No shared secret in a file, nothing pasted into chat.
-- **The pi frontend is only the view.** `eve remote connect` stays as a debugging
-  fallback; the product is `b`, and later a pi-tui skin on the same transport (section 6).
+- **The frontend is pi-tui, and extensibility is a requirement, not a nicety.** A plugin
+  system in two planes: view extensions live in the CLI's process (panes, commands,
+  keybindings, renderers), loop extensions stay server-side in b, because b's loop is not
+  local (section 6). `eve remote connect` is only a debugging fallback.
 - **The Mac is a device, not a tunnel.** A `b local` daemon on the Mac *pulls* work from
   b (`claim`/`result`), the same way `openuse` already keeps an outbound socket.
   No cloudflared, no DNS record, no Access app, no inbound listener on the laptop.
@@ -405,60 +408,203 @@ so it goes in its own PR and deserves raygen's sign-off.
 
 ---
 
-## 6. What "the Pi frontend" is
+## 6. The frontend: pi-tui, and an extension model to match it
 
-**I could not confirm this from raygen's own artefacts, so I am naming the most likely thing
-and pricing it. The one-line check is at the end of this section.**
+Confirmed by raygen (2026-12-11): "yes, i mean the TUI for the pi coding agent". And the
+property they want copied is not the look: "i like how extensible it is, it should be the
+same for this". So this section is mostly about the extension model, with the rendering as
+its substrate.
 
-Evidence against the local readings: `github__search_repositories` for
-`user:lordbagel42 pi` returns nothing (the account has 146 repos; I read the top 100 by
-relevance), and `github__search_code` for `pi-tui`/`mariozechner`/`pi-coding-agent` across
-their repos returns nothing, as does `memory__search_notes("pi frontend")`. Their own `pi`
-is a Satellite on a headless Raspberry Pi (`satellite/satellite.ts`, labels `pi,gpio,arm64`);
-the TUI that *looks* like a frontend, the
-mission-control dashboard, runs on the **b** Satellite and is displayed on the Inspiron
-(`/opt/b-missioncontrol/mc.py`, a Python Textual app mirrored into `missioncontrol/` in this
-repo). It is a read-only status dashboard, has no composer, and does not talk to a coding
-agent, so "steal it and hook you up to that so I can use you from my terminal, as a coding
-agent" does not describe it.
+### 6.1 What pi's extensibility actually is
 
-**The thing that fits that sentence is pi, the terminal coding agent**
-(`github.com/earendil-works/pi`, moved from `badlogic/pi-mono`; site `pi.dev`; MIT). It is a
-TypeScript monorepo:
+pi (`github.com/earendil-works/pi`, moved from `badlogic/pi-mono`, `pi.dev`, MIT) is a
+TypeScript monorepo, and its frontend is `@earendil-works/pi-tui`: a retained-mode TUI
+library with differential rendering, CSI 2026 synchronized output, `Editor` with
+autocomplete, `Markdown`, `SelectList`, `ScrollView`, `Loader`, inline images, overlays, and
+`TuiMainScreen`/`TuiAltScreen` renderers over a contract of
+`render(width): readonly string[]`, optional `handleInput`, optional `handleMouse`,
+`invalidate()`.
 
-- `@earendil-works/pi-coding-agent` (formerly `@mariozechner/pi-coding-agent`) is the CLI:
-  session management, tools, themes, extensions, slash commands, project context files, and
-  four modes: interactive TUI, `-p` print/JSON, RPC over stdio, and SDK.
-- `@earendil-works/pi-tui` is the *frontend*: a minimal retained-mode TUI library with
-  differential rendering ("only updates what changed"), CSI 2026 synchronized output, an
-  `Editor` with autocomplete, a `Markdown` renderer, `SelectList`, `SettingsList`,
-  `ScrollView`, inline images, overlays, and `TuiMainScreen`/`TuiAltScreen` renderers. The
-  component contract is tiny: `render(width): readonly string[]`, optional `handleInput`,
-  optional `handleMouse`, `invalidate()`.
-- `@earendil-works/pi-ai` / `pi-agent-core` are the model client and agent loop, which b does
-  **not** want (b's loop is eve's).
+Its extensibility is **a real plugin system, not "it's a library you compose"**
+(`packages/coding-agent/docs/extensions.md`):
 
-Both packages are published on npm and is-typed, so **"steal the pi frontend" is an import,
-not a fork**. Concretely:
+- An extension is a TypeScript module whose default export is
+  `function (pi: ExtensionAPI)`.
+- Discovery: `~/.pi/agent/extensions/*.ts` (global) and `.pi/extensions/` (project-local,
+  loaded only after the project is trusted), one level deep, or a subdirectory with a
+  `package.json` carrying `pi.extensions`. Settings can also name `npm:`, `git:` and local
+  paths, `pi install`/`pi list`/`pi remove` manage them, `-e ./file.ts` runs one for a single
+  launch, and `/reload` hot-reloads discovered ones.
+- What an extension can register:
+  - **events**: `pi.on(name, handler)` over the whole lifecycle (`input`,
+    `before_agent_start`, `context`, `context_with_system`, `tool_call`, `tool_result`,
+    `turn_start`/`turn_end`, `agent_settled`, `session_*`, `model_select`,
+    `resources_discover`, `project_trust`, provider hooks);
+  - **tools**: `pi.registerTool({ name, parameters: Type.Object(...), execute })`, with
+    dynamic loading and remote execution;
+  - **commands**: `pi.registerCommand("stats", { description, getArgumentCompletions, handler })`,
+    and collisions are kept as `/review:1`, `/review:2`;
+  - **keybindings**: `pi.registerShortcut("ctrl+shift+p", { description, handler })`;
+  - **rendering**: `registerMessageRenderer`, `registerEntryRenderer`,
+    `registerToolRenderer`, `registerMarkdownTransformer`, all producing `pi-tui` components;
+  - **UI**: `ctx.ui.select/confirm/input/editor/notify`, `ctx.ui.setStatus`, `setWidget`
+    (above or below the editor), `setFooter`, `setHeader`, `setWorkingIndicator`,
+    `onTerminalInput`, and `ctx.ui.custom(factory, { overlay: true })` for a full pane or a
+    floating modal with its own keyboard handling;
+  - **state and features**: `pi.appendEntry` / `pi.sendMessage` (durable entries and
+    messages), `pi.events` (an extension bus), `registerMcpServer`, `registerProvider`,
+    `registerVirtualModel`, `setActiveTools`.
+- The trust line is one sentence in their docs: "An extension runs inside the Pi process with
+  the same operating-system permissions. It can inspect prompts, tool calls, files,
+  credentials, and session history, so load extensions only from sources you trust."
 
-| Piece | Where it comes from |
-| --- | --- |
-| Terminal I/O, differential render, synchronized output, resize, bracketed paste | `pi-tui` (`ProcessTerminal`, `TuiMainScreen`) |
-| Composer with autocomplete and multi-line editing | `pi-tui` `Editor` |
-| Message bubbles, markdown, code blocks | `pi-tui` `Markdown`, `Text`, `Box` |
-| Tool-call rows and the "running" spinner | `pi-tui` `Loader`, `Container`: layout copied from `pi-coding-agent`'s transcript renderer |
-| Slash commands, keybindings, themes | copied patterns from `pi-coding-agent` |
-| Session, streaming, approvals | **b**: the `cli` channel's routes (section 3.2) |
+The power that shapes everything below: **because pi's agent loop lives in the same process,
+an extension can block or rewrite a tool call** (`pi.on("tool_call")` returning
+`{ block: true }`), change the context sent to the model, and see the raw session. That is
+not a rendering feature. It is a hook into the loop.
 
-The honest cost: about 600 to 900 lines of new code in `cli/` (a stream adapter mapping eve
-events to `pi-tui` components, an approval/question overlay from `interaction.opened`, a
-slash-command set, a theme), and no fork to maintain. Forking `pi-coding-agent` itself is the
-wrong move: it is ~10k+ lines entangled with pi's own session format, tool definitions and
-agent loop, and we would be deleting most of it.
+### 6.2 Why b's version is two planes, not one
 
-**What settles it:** one sentence from raygen ("pi = github.com/earendil-works/pi?"), or
-`which pi && pi --version` on their Mac. If they mean something else, section 6 and PR 1.5
-change and nothing else does.
+b's loop is on Vercel. A terminal process cannot intercept b's model request, cannot block a
+tool call before it runs, and cannot see another session. So pi's single plugin surface
+splits along the only line that is physically honest:
+
+| pi capability | Where it lives for b today | What the CLI must add |
+| --- | --- | --- |
+| Add a tool the model can call | server: `agent/tools/*.ts` (`defineTool`, `defineDynamic` per-caller gating), `do_` abilities, an eve extension package mounted in `agent/extensions/` (b mounts `browser.ts` → `@eve/agent-browser`, `docs/extensions/index.md`) | a *local* tool plane, 6.4 |
+| Block or gate a tool call | server: `ownerApproval` (`agent/lib/owner.ts`), per-tool `approval`, `defineDynamic` returning null to hide a tool | nothing: a local extension cannot do this, by design |
+| Inject context | server: `agent/instructions/*.ts` (`defineDynamic`/`defineInstructions`), the memory provider (`agent/memory/memory.ts`); eve hooks cannot add context (`docs/guides/hooks.md`) | nothing |
+| Observe the loop | server: `agent/hooks/` (b has none yet), `agent/instrumentation/*` | the CLI's own event stream, 6.3 |
+| Slash commands, keybindings, panes, renderers, themes | nothing | 6.3 |
+| Durable per-extension state | nothing | 6.3 (`~/.b/state/`) |
+| MCP servers, model providers | server: connections (`agent/connections/*`) and the `mcp` channel | nothing: eve refuses client-provided MCP servers on the ACP path and the CLI has no such door either |
+
+Two rules fall out, and they are the design:
+
+1. **Anything that touches the model, tools, approvals or memory is server-side**, added the
+   way b already adds things: a PR to `lordbagel42/b`, deployed, gated by `ownerApproval`.
+   A local extension cannot reach it.
+2. **Anything that touches the screen is local**, in the CLI's process, and can be as wild as
+   pi's, because it can only draw and prompt.
+
+### 6.3 The model I picked: `b` extensions on the view plane
+
+An extension is a TypeScript module whose default export is `function (b: B)`, discovered and
+distributed exactly the way pi does it (same directories, same manifest shape, same flags),
+so raygen's muscle memory carries over:
+
+```
+~/.b/extensions/solar.ts                 global, loads without asking
+~/.b/extensions/solar/index.ts           or a directory with index.ts
+~/.b/extensions/solar/package.json       {"b": {"extensions": ["./src/index.ts"]}}
+~/.b/extensions/solar/node_modules/      its own deps
+<repo>/.b/extensions/*.ts                project-local, loads only after `b trust`
+```
+
+`b install npm:@acme/b-pane@1.2.3`, `git:github.com/acme/b-pane@v1`, `./local`, `b list`,
+`b remove`, `b reload` (hot), `b -e ./scratch.ts` (one launch). Discovery one level deep,
+manifest for anything bigger, `dependencies` installed and `devDependencies` not, host
+packages never listed, same as pi's rules.
+
+The API it gets (`@b/cli` types), deliberately shaped like pi's:
+
+```ts
+export default function (b: B) {
+  // the render plane
+  b.registerPane({ id: "solar", title: "Solar", placement: "aboveEditor", render })
+  b.registerStatus("solar", "3.2 kW")
+  b.registerRenderer("tool:code", (call, theme) => Component)   // a tool row, ours instead
+  b.registerMarkdownTransformer((md) => md)
+
+  // the input plane
+  b.registerCommand("deploy", { description, getArgumentCompletions, handler })
+  b.registerKeybinding("ctrl+shift+l", { description, handler })
+
+  // the loop, as a client sees it
+  b.on("turn.start" | "content.delta" | "tool.call" | "tool.result" | "turn.end"
+     | "interaction.open" | "session.open" | "stream.reconnect", (event, ctx) => {})
+  b.openScreen(factory, { overlay: true })     // pi's ctx.ui.custom(), same semantics
+  b.ui.notify | select | confirm | input
+  b.prompt("check the failing test", { reason })  // the only way to reach b
+  b.state                                       // ~/.b/state/<name>.json, ours to keep
+}
+```
+
+The mapping onto `pi-tui` is mechanical, which is the whole point of using it: `registerPane`
+above/below the editor is `tui.setWidget(id, factory, { placement })`; `registerStatus` is
+`ctx.ui.setStatus` (the footer's extension row); a full pane or modal is
+`ctx.ui.custom(factory, { overlay: true })` with `handle.focus()`; `registerKeybinding` is
+`tui.addInputListener` with `matchesKey`; `registerRenderer` replaces the row builder for a
+given tool or message kind; `registerMarkdownTransformer` is display-only, exactly as pi
+documents it. Slash commands go through the CLI's command table ahead of b's built-ins, and
+collisions are namespaced `/solar:deploy` rather than pi's `/review:1` suffixes, because a
+terminal that types what it sees is friendlier.
+
+Nothing in that list is invented: every one has a named counterpart in pi's docs, which is
+why the CLI can be extensible in one afternoon instead of designing a plugin ABI from zero.
+
+### 6.4 Local tools: the one place the CLI reaches the model
+
+An extension can also register a tool the model may call, with the sharpest possible limit:
+it runs on the Mac, only while the daemon is up, and only in a session that is already
+`family = 'local'`.
+
+```ts
+b.registerTool({ name: "xcode_build", description, schema, execute })
+```
+
+Mechanism: the CLI sends the extension tools' `{name, description, jsonSchema}` in the
+`messages` body; the `cli` channel stores them on the `b_local_session` row and again on a
+`b_local_tool` table; a `defineDynamic` in `agent/tools/local_tools.ts` exposes them as
+`ext__<name>` only for sessions whose manifest lists them; a call is routed over the pull
+transport (section 4) to the daemon, executed in the extension's process, and returned as
+JSON. Timeouts are the tool's own; a call while the daemon is down fails with "the Mac agent
+isn't running", never silently.
+
+Why not host these server-side instead: because the point is *local*. A tool that reads the
+Mac's Xcode, `sips`, `pmset`, a device on raygen's LAN, belongs here. Everything that is not local belongs
+in `agent/tools/` as a normal b tool, where it is reviewed and deployed. Ship this after the
+view plane: it is the only piece that widens a trust surface into the model, and it should
+land once the CLI is already useful.
+
+### 6.5 The trust boundary, stated plainly
+
+- **Extensions are trusted code.** The CLI does not sandbox them, and should not pretend to:
+  same stance as pi ("load only from sources you trust"), running as raygen's user with their
+  files. The mitigation is *provenance*, not a jail: global extensions are things they
+  installed, and project-local `.b/extensions` load only after `b trust` prints what the
+  directory will load and asks once (pi's `project_trust`, same threat: a cloned repo carries
+  code).
+- **Three things they never get:**
+  1. **The device token.** It lives in the Keychain and is read only inside the CLI's net
+     layer. Extensions call `b.session.*`, never raw HTTP, so an extension cannot start a
+     session of its own, read another session, or act as raygen on b.
+  2. **Another session's events.** The extension sees the session this terminal is attached
+     to, because that is all the CLI holds.
+  3. **Unattributed prompts.** `b.prompt()` is the only door into b, it requires `reason`, the
+     CLI prefixes the message `[extension: <name>]`, and it refuses unless the extension is
+     enabled in `~/.b/extensions.json` for that repo. The tag rides the transcript, so it
+     shows up in the thread and on the page (section 9.3).
+- **What stays b's, always:** approvals, tool availability, memory writes, the credential
+  store, outbound messages to other people, anything `ownerApproval`-gated. A local extension
+  cannot approve, cannot write memory, cannot use a saved credential. If it wants those, it
+  asks b with `b.prompt()`, and b decides.
+- **Auditability is free:** the CLI channel is a channel, so those turns land in
+  `b_transcript`, in hooks, and in the session stream like every other turn. There is no
+  second, invisible path.
+
+### 6.6 What "steal the pi frontend" costs now
+
+- `@earendil-works/pi-tui` as a pinned dependency (MIT), wrapped in `cli/render.ts` and
+  nowhere else, because its API already moved once in-repo (`new TUI(terminal)` versus
+  `TuiMainScreen`/`TuiAltScreen`).
+- ~600 to 900 lines for the base view: terminal, transcript, composer, tool rows, approvals,
+  theme. ~250 lines for the extension loader, panes and command/keybinding registries.
+  ~300 more for local tools (6.4).
+- We do **not** fork `pi-coding-agent`: its extension *runtime* is not reused, its session
+  format and agent loop are irrelevant here, and it is ~10k+ lines. What is reused is the
+  shape (directory discovery, a factory function, `on`/`register*` names), so an extension
+  written for pi reads as familiar without pretending to be compatible.
 
 ---
 
@@ -567,7 +713,7 @@ to `chat`.
 | Capability | Exists | Must be built |
 | --- | --- | --- |
 | Session events with cursor positions | `sessions.attach(id).stream()`, `meta.position` | the SSE relay in `cli.ts` |
-| Terminal UI against b | `eve remote connect` (debug fallback only) | `cli/` client, and later a pi-tui view (section 6) |
+| Terminal UI against b | `eve remote connect` (debug fallback only) | `cli/` client on `pi-tui` (section 6) |
 | A conversation transport for a terminal | eve's continuation-token mechanism (`from(address)`, `attachSession`) | `agent/channels/cli.ts`: the five session routes (3.2) |
 | Streaming events to a CLI | eve's session stream and `meta.position` cursors | SSE relay with cursor reconnect in `cli.ts` |
 | A device credential for the Mac | satellite pairing card; `encrypt()`/`checkSecret()` patterns | `b_cli_device`, `/eve/v1/cli/devices*`, Keychain write in `b login` |
@@ -583,7 +729,9 @@ to `chat`.
 | A website listing threads | `pages.ts` HTML precedent | `agent/channels/sessions.ts` (HTML + JSON), bearer auth |
 | Approval/question UI in a terminal | `interaction.opened` events; `respond()` on an address | render and answer them in the CLI, off by default |
 | Isolated carryover | heuristic at `memory.ts:347` | family column + three predicates |
-| pi-tui frontend | published npm packages | `cli/` renderer (~600 to 900 lines), optional |
+| pi-tui rendering | published package (`@earendil-works/pi-tui`) | `cli/render.ts`, ~600 to 900 lines |
+| A plugin system for the CLI | pi's model to copy (`docs/extensions.md`) | `B` API, discovery under `~/.b/extensions` and `.b/extensions`, `b install`, `b trust` |
+| Tools the model can call from an extension | server tools (`agent/tools/*`, eve extensions) | `registerTool` + `ext__<name>` dynamic + the pull transport (6.4) |
 
 ---
 
@@ -600,7 +748,9 @@ Ordered so each lands independently. Sizes are my honest guesses, not estimates.
 | 1.2 | `feat(cli): the session family and its where`: `agent/lib/family.ts`, `b_local_session` fed from the message's `where` | 1.0 | Isolation lands before there is anything to isolate (see 4.0) |
 | 1.3 | `feat(cli): b`: `cli/` package: SSE reader, streaming render, tool rows, `interaction.opened` prompts, `/new /cancel /model`, `b --here`, `b show`, `b sessions`, `<repo>/.b/session` | 1.1, 1.2 | First useful CLI. ~400 lines |
 | 1.4 | `feat(cli): install`: `curl … | sh`, Keychain write in `b login`, `b` on `PATH` | 1.3 | |
-| 1.5 | *(optional)* `feat(cli): a pi-tui view`: `pi-tui` dependency, eve-event to component adapter, theme, tool-call rows | 1.3 | Section 6. This is the "steal the Pi frontend" PR |
+| 1.5 | `feat(cli): the pi-tui view`: `pi-tui` dependency, eve-event to component adapter, transcript, composer, tool rows, theme | 1.3 | Section 6.1, 6.6 |
+| 1.6 | `feat(cli): extensions`: the `B` API, discovery in `~/.b/extensions` and `.b/extensions`, `b install/list/remove/reload`, `b trust`, panes, commands, keybindings, renderers, `~/.b/state` | 1.5 | Section 6.3. The extensibility raygen asked for |
+| 1.7 | *(optional)* `feat(cli): local tools`: `registerTool`, the `ext__<name>` dynamic, execution over the pull transport | 1.6, 2.2 | Section 6.4. The only piece that widens the trust surface into the model |
 
 ### 9.2 Mac execution (ask 2)
 
@@ -629,7 +779,7 @@ Ordered so each lands independently. Sizes are my honest guesses, not estimates.
 | 4.1 | `feat(transcripts): family on every line`: column, backfill, `saveTurn` | 4.0 | |
 | 4.2 | `feat(memory): where a local session is`: the `where` block from `b_local_session` | 1.2, 4.1 | |
 
-Dependency picture: 4.0 lands alone today. 1.0 → 1.1 → 1.2 → 1.3 is the CLI spine. 2.0 → 2.1 → 2.2
+Dependency picture: 4.0 lands alone today. 1.0 → 1.1 → 1.2 → 1.3 is the CLI spine, then 1.5 → 1.6 for the frontend and its extension model. 2.0 → 2.1 → 2.2
 is the Mac spine, independent of the CLI until 2.4. 3.0 needs only 1.0. Every "optional"
 row can be dropped without breaking the rest.
 
@@ -667,6 +817,11 @@ row can be dropped without breaking the rest.
 - **The `b_transcript` backfill touches every row.** It must be idempotent
   (`WHERE family IS NULL`), must not rewrite `created_at`, and should run as a route like
   `report-title-backfill.ts` did, not in a migration that runs on deploy.
+- **Extensions are trusted code, and the trust prompt is the only fence.** A `.b/extensions`
+  folder in a cloned repo is attacker-controlled input; `b trust` must print exactly what
+  will load and stay per-directory, and `b.prompt()` must stay the only door into the model.
+  The moment an extension gets raw HTTP with the device token, the whole boundary in 6.5 is
+  gone, so that rule belongs in code review, not in a comment.
 - **pi-tui's version churn.** Its README in the current repo shows both `new TUI(terminal)`
   and the newer `TuiMainScreen`/`TuiAltScreen` interface, so the API moved at least once.
   Pin a version, wrap it in `cli/render.ts`, and don't import it anywhere else.
@@ -675,11 +830,12 @@ row can be dropped without breaking the rest.
 
 ## 11. What I could not determine
 
-1. **Which "Pi frontend" raygen means.** Section 6 names pi (earendil-works/pi, formerly
-   badlogic/pi-mono) as the only fit for "steal it and use you from my terminal, as a coding
-   agent", and rules out their own repos (no repo named `pi`) and the
-   mission-control TUI (a read-only dashboard on the **b** Satellite, displayed on the
-   Inspiron). If they meant something else, only section 6 and PR 1.5 change.
+1. **How much of pi's extension surface raygen actually wants.** Section 6.3 picks a first
+   slice (panes, commands, keybindings, renderers, transformers, lifecycle events, state).
+   pi also exposes provider registration, virtual models, MCP server registration,
+   `setActiveTools`, session tree navigation and compaction overrides; none of those have a
+   meaning for a remote loop, and I left them out rather than invent analogues. If they want
+   one, it is its own PR.
 2. **How long b can hold an SSE response** (`maxDuration` on this Vercel setup). The
    reconnect path is designed, not measured; if the cap is short, a 3-minute tool call may
    cost several reconnects. It changes nothing but the CLI's read loop.
