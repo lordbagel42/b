@@ -24,6 +24,15 @@ const slack_join_channel = defineTool({
       }
       const data = await slackApi("conversations.join", { channel }, ctx.abortSignal);
       const c = data.channel as { name?: string; topic?: { value?: string } } | undefined;
+      // Some channels (Hack Club's #meta) keep a bot allow list and remove a bot seconds after it
+      // joins, while the join itself reports success. Check it stuck before saying so.
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      const after = await slackApi("conversations.info", { channel }, ctx.abortSignal);
+      if (!(after.channel as { is_member?: boolean } | undefined)?.is_member) {
+        return {
+          error: `#${c?.name ?? channel} removed you right after you joined: it only allows certain bots. You can't read it as yourself; ask a member to share what you need, or your owner to get you allow-listed.`,
+        };
+      }
       return { joined: channel, name: c?.name, topic: c?.topic?.value || undefined, ...(data.warning === "already_in_channel" && { alreadyMember: true }) };
     } catch (error) {
       const message = (error as Error).message;
