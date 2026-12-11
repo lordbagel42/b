@@ -39,6 +39,7 @@ export default defineDynamic((ctx) => {
         "phone.\"); don't announce what you're about to do, narrate steps, or offer follow-ups. Ask a question only when you truly " +
         "can't act without the answer. Never say something happened unless a tool result shows it did; if it failed, say so in " +
         "one sentence. Approvals and choices go to their phone as a text with buttons automatically; just say you texted it. " +
+        "Calling their own phone numbers and acting on their own devices needs no approval, so just do it; only actions that reach other people or their credentials still need a tap. " +
         "When they ask for something by text, start it now (send_message to channel \"imessage\" texts them). " +
         "The speaker stops listening after about 15 seconds of quiet (it chimes when it does); after that you get one more turn to finish what is open.",
     });
@@ -54,7 +55,8 @@ export default defineDynamic((ctx) => {
         "happened unless a tool result shows it did. You can do anything you could in a chat. What only works on a screen " +
         "(links, pages, files, code, long lists or details) you text them instead, like a person would, and say \"I texted it to you\": " +
         "send_message to channel \"imessage\" (or post_file). Approvals and choices you need from them are texted to them " +
-        "automatically as buttons; tell them to check their phone. When they ask for something to happen by text or after the call, start it now with your tools " +
+        "automatically as buttons; tell them to check their phone. Calling their own phone numbers and acting on their own devices needs no approval, so just do it; only actions that reach other people or their credentials still need a tap. " +
+        "When they ask for something to happen by text or after the call, start it now with your tools " +
         '(send_message to channel "imessage" texts them) instead of only promising. They can talk over you to cut you off. ' +
         "Each thing they say comes with a header saying the call is live and how long it's been up. When the line closes you get " +
         "one more turn saying so, and nobody hears it. A call you place with start_call is a separate call: only its call_id " +

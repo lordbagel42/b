@@ -98,6 +98,10 @@ export function callEnded(how?: string) {
 
 export const UNSENT_PROMISE_MARKER = "[Your last reply promised a message";
 
+// The reply b gives a wake-up that turns out to have nothing to do. Channels drop it instead of
+// posting it, since to the person it reads as a non sequitur.
+export const NOTHING_OPEN = /^\s*nothing open[.!]?\s*$/i;
+
 // Turns that ended promising a message ("texting you on WhatsApp now") without sending one.
 const promises = () =>
   open(

@@ -1,7 +1,7 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { ownerApproval } from "../lib/owner.js";
+import { isOwnerNumber, ownerApproval } from "../lib/owner.js";
 import { FLOWS, describeTarget, isOwnPhone, parseTarget, pbx, pbxConfigured, type Call } from "../lib/pbx.js";
 
 const start_call = defineTool({
@@ -19,11 +19,15 @@ const start_call = defineTool({
   }),
   availableInSubagents: false,
   approval: {
-    // Ringing one of their own desk phones is harmless and they ask for it by voice, where approvals can't
-    // be given; numbers outside the PBX still need their tap.
+    // Ringing one of their own desk phones or calling one of their own phone numbers runs freely: both
+    // are harmless and they ask for it by voice, where approvals can't be given; numbers belonging to
+    // anyone else still need their tap.
     ...ownerApproval((ctx) => {
       const target = parseTarget(String((ctx.toolInput as { to?: unknown } | undefined)?.to ?? ""));
-      return "type" in target && target.type === "sccp" && isOwnPhone(target.device);
+      return (
+        "type" in target &&
+        ((target.type === "sccp" && isOwnPhone(target.device)) || (target.type === "pstn" && isOwnerNumber(target.number)))
+      );
     }),
     prompt: ({ input }) => {
       const target = parseTarget(input.to);

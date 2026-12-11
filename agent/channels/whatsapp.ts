@@ -4,6 +4,7 @@ import type { Message, Thread } from "chat";
 import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
 
 import { delegateAuth, isPhotonOwner, photonAuth, type PhotonPlatform } from "../lib/owner";
+import { NOTHING_OPEN } from "../lib/call-ends";
 import { photon, platformOfAgent, rememberPlatform } from "../lib/photon";
 
 // Like Slack, only the owner gets a session; anyone else costs model tokens and adds nothing.
@@ -106,6 +107,7 @@ export const { bot, channel, send } = chatSdkChannel({
       if (data.kind !== "text" || typeof data.value !== "string" || !channel.thread) return;
       // An email session is an event: b's text is for its own record, and it replies with send_email.
       if (session.auth.current?.attributes.via === "events") return;
+      if (NOTHING_OPEN.test(data.value)) return;
       const reply = data.phase === "reply";
       try {
         for (const text of texts(data.value)) {
@@ -172,12 +174,48 @@ function fromOwner(platform: PhotonPlatform, message: Message) {
   return isPhotonOwner(platform, message.author.userName);
 }
 
+// Photon's attachment lookup can come back without a content type or name, and then the file reaches
+// b as application/octet-stream that no model or tool will open. Read the type from the bytes. A
+// WhatsApp file Photon hasn't finished fetching downloads as WhatsApp's still-encrypted blob (no
+// known header), so look again a few times before giving up.
+async function nameAttachments(message: Message) {
+  const { isVague, sniff } = await import("../lib/sniff.js");
+  await Promise.all(
+    (message.attachments ?? []).map(async (attachment) => {
+      if (!isVague(attachment.mimeType) || !attachment.fetchData) return;
+      const id = (attachment.fetchMetadata as { attachmentId?: string } | undefined)?.attachmentId;
+      for (const waitMs of [0, 2000, 4000, 8000]) {
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        const info = id
+          ? await photon("GET", `/attachments/${id}`)
+              .then((r) => (r.ok ? (r.json() as Promise<{ contentType?: string; filename?: string; sizeBytes?: number }>) : undefined))
+              .catch(() => undefined)
+          : undefined;
+        const data = await attachment.fetchData().catch(() => null);
+        const bytes = data && new Uint8Array(data);
+        const found = bytes ? sniff(bytes) : undefined;
+        const type = found?.type ?? (bytes || isVague(info?.contentType) ? undefined : info?.contentType);
+        console.log(`photon_attachment ${JSON.stringify({ id, waitMs, info, bytes: bytes?.length, sniffed: found?.type })}`);
+        if (!type) continue;
+        const base = (info?.filename ?? attachment.name ?? "file").replace(/\.[^.]*$/, "");
+        Object.assign(attachment, {
+          mimeType: type,
+          type: type.startsWith("image/") ? "image" : type.startsWith("video/") ? "video" : type.startsWith("audio/") ? "audio" : "file",
+          name: found ? `${base}.${found.ext}` : (info?.filename ?? attachment.name),
+        });
+        return;
+      }
+    }),
+  );
+}
+
 async function handle(platform: PhotonPlatform, thread: Thread, message: Message) {
   // Only direct chats: send_message DMs people, it doesn't post into groups.
   if (thread.id.endsWith(":direct")) {
     const { rememberChat } = await import("../lib/photon-chats.js");
     await rememberChat(platform, message.author.userName, thread.id).catch(() => undefined);
   }
+  await nameAttachments(message);
   await send(messageContentOf(message), {
     thread,
     auth: photonAuth(platform, message.author.userName),
