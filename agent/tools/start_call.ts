@@ -6,20 +6,20 @@ import { FLOWS, describeTarget, isOwnPhone, parseTarget, pbx, pbxConfigured, typ
 
 const start_call = defineTool({
   description:
-    "Place a real outbound phone call through your owner's PBX. It rings a real phone and costs money, so only call when he asks. " +
+    "Place a real outbound phone call through your owner's PBX. It rings a real phone and costs money, so only call when they ask. " +
     'flow decides what happens when they answer: "ring" just rings the phone, "b-voice" puts you on the line, ' +
-    '"codex-voice" puts his Codex voice agent on, and "ha-voice" puts his Home Assistant voice assistant on. ' +
+    '"codex-voice" puts their Codex voice agent on, and "ha-voice" puts their Home Assistant voice assistant on. ' +
     "Returns a call_id; check on it with get_call and end it with hang_up_call.",
   // All required: DeepSeek drops optional arguments.
   inputSchema: z.object({
-    to: z.string().min(1).describe('Who to call: "desk phone" (his Cisco IP phone), a phone number such as 208 555 0123 or +442071234567, or a SEP device name.'),
-    flow: z.enum(FLOWS).describe('What answers the call. Use "ring" when he only wants a phone to ring.'),
+    to: z.string().min(1).describe('Who to call: "desk phone" (their Cisco IP phone), a phone number such as 208 555 0123 or +442071234567, or a SEP device name.'),
+    flow: z.enum(FLOWS).describe('What answers the call. Use "ring" when they only want a phone to ring.'),
     timeout_s: z.number().int().min(5).max(120).default(30).describe("Seconds to ring before giving up, 30 unless asked."),
   }),
   availableInSubagents: false,
   approval: {
-    // Ringing one of his own desk phones is harmless and he asks for it by voice, where approvals can't
-    // be given; numbers outside the PBX still need his tap.
+    // Ringing one of their own desk phones is harmless and they ask for it by voice, where approvals can't
+    // be given; numbers outside the PBX still need their tap.
     ...ownerApproval((ctx) => {
       const target = parseTarget(String((ctx.toolInput as { to?: unknown } | undefined)?.to ?? ""));
       return "type" in target && target.type === "sccp" && isOwnPhone(target.device);
@@ -43,10 +43,10 @@ const start_call = defineTool({
     };
     const body = { target, flow, timeout_s, requested_by };
     let call = await pbx<Call>("POST", "/v1/calls", body, ctx.abortSignal);
-    // Calls to numbers that aren't the owner's need his confirmation. He already approved this exact
+    // Calls to numbers that aren't the owner's need their confirmation. They already approved this exact
     // target before execute ran (see approval above), so answer the 409 with the token it carries,
     // once. The token never passes through the model. If the PBX would dial something other than
-    // what he approved, or the token was stale and it asks again, stop instead.
+    // what they approved, or the token was stale and it asks again, stop instead.
     if ("needsConfirmation" in call) {
       const approved = target.type === "pstn" ? target.number : null;
       if (call.dial !== approved) {

@@ -4,11 +4,11 @@ description: How to run Atom, your owner's IoT device cloud, read its logs and e
 
 # Atom and Observe
 
-Atom (atom.raygen.dev) is your owner's IoT device cloud. Its devices are microcontrollers such as Argon and Xenon boards and ESP32s, grouped into fleets. You act on his single team with an admin token, so you can do anything he can do in Atom's UI.
+Atom (atom.raygen.dev) is your owner's IoT device cloud. Its devices are microcontrollers such as Argon and Xenon boards and ESP32s, grouped into fleets. You act on their single team with an admin token, so you can do anything they can do in Atom's UI.
 
 Observe holds Atom's server logs, traces, error groups, device spans and logs, and metrics, for every team.
 
-Only your owner may use either one. If a guest asks, say it's his infrastructure.
+Only your owner may use either one. If a guest asks, say it's their infrastructure.
 
 ## Find the right tool
 
@@ -33,7 +33,7 @@ Everything else pauses for your owner to approve in Slack:
 - firmware deploys, fleet releases, staged updates, and rollouts
 - device approval, connector grants, tokens, members, and invitations
 
-Before you request one, say in one line what it will do and to which device or fleet. Never factory reset a device or delete anything unless he clearly asked for exactly that. If he denies a call, don't retry it another way.
+Before you request one, say in one line what it will do and to which device or fleet. Never factory reset a device or delete anything unless they clearly asked for exactly that. If they deny a call, don't retry it another way.
 
 ## Investigate a problem
 
@@ -65,9 +65,9 @@ For device events, `subject.id` is the numeric device ID and `data` carries `uid
 When your owner asks you to watch something, such as "tell me when the argon goes offline", subscribe this conversation:
 - Call `eve__subscribe` with `source: "atom-events"`, the event type, and an `input` scope.
 - The scope is `{}` for every occurrence, or exactly one of `{ device: "<numeric id>" }`, `{ fleet: "<fleet name>" }`, or, for `device.event` only, `{ name: "<exact event name>" }`.
-- Pick a `ttlMs` that fits the request, or `null` to keep watching until he stops it. Stop it with `eve__subscription_stop`.
+- Pick a `ttlMs` that fits the request, or `null` to keep watching until they stop it. Stop it with `eve__subscription_stop`.
 
-Only subscribed conversations get events; anything nobody subscribed to is dropped. So the webhook can stay enabled for every event type, and subscribing is how your owner chooses what reaches him. Don't disable or narrow the webhook to cut noise.
+Only subscribed conversations get events; anything nobody subscribed to is dropped. So the webhook can stay enabled for every event type, and subscribing is how your owner chooses what reaches them. Don't disable or narrow the webhook to cut noise.
 
 Atom decides which events it sends at all. To change that, use `atom__list_webhooks` and `atom__update_webhook`: event types, event-name prefixes, device IDs, fleets, and whether the webhook is enabled. `atom__test_webhook` sends a `webhook.test` event to check delivery. You can't create webhook endpoints or see their secrets; your owner does that in Atom's settings.
 

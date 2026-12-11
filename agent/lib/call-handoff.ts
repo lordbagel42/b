@@ -1,6 +1,6 @@
 // On a call, anything that needs a screen goes to the owner's phone by text, like a person would:
 // an approval or a choice becomes a one-tap page, a sign-in becomes its link. Tapping answers the
-// waiting request, so the turn carries on while he's still on the call.
+// waiting request, so the turn carries on while they're still on the call.
 import type { InteractionOpenedData } from "eve/events";
 
 import { delegateAuth } from "./owner.js";
@@ -22,7 +22,7 @@ async function textOwner(markdown: string) {
   return false;
 }
 
-/** Texts the owner what an open request needs from him. False when there was nothing to text. */
+/** Texts the owner what an open request needs from them. False when there was nothing to text. */
 export async function handOff(sessionId: string, data: InteractionOpenedData) {
   const { request } = data;
   const link = request.signIn?.url ?? request.link?.url;

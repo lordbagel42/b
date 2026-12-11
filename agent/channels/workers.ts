@@ -15,11 +15,11 @@ type Target = { id: string; cancel?: boolean };
 const MAX_REPORT = 20_000;
 const deliverUrl = () => `${process.env.B_PUBLIC_URL ?? "https://b.raygen.dev"}/eve/v1/workers/deliver`;
 
-// Reports come from their own principal, not the owner's: they queue behind his running turn
-// instead of steering it and can't answer or withdraw his approvals. Anything gated on him by
-// principal (approvals, his accounts, memory writes) is refused in that turn, so b relays the
-// report and hands any checking or follow-up work back to a worker. `app` keeps the origin's
-// writing style.
+// Reports come from their own principal, not the owner's: they queue behind the owner's running turn
+// instead of steering it and can't answer or withdraw the owner's approvals. Anything gated on the
+// owner by principal (approvals, their real accounts, memory writes) is refused in that turn, so b
+// relays the report and hands any checking or follow-up work back to a worker. `app` keeps the
+// origin's writing style.
 function reportAuth(id: string, origin: Auth): Auth {
   return {
     authenticator: "b-worker",

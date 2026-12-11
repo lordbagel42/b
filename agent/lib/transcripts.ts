@@ -125,7 +125,7 @@ export async function search(
 }
 
 // Lines from other conversations that contain every meaningful word of `text`, for recall. Only the
-// owner's own words and b's replies: not workers, webhooks, his coding agent, or guests.
+// owner's own words and b's replies: not workers, webhooks, their coding agent, or guests.
 export async function related(query: { text: string; excludeSession: string; limit: number }, signal?: AbortSignal) {
   // Postgres stems the words itself.
   const { words: meaningful } = await import("./relevant.js");

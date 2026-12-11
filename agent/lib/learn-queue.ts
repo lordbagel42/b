@@ -1,6 +1,6 @@
 // Finished turns waiting for the learner. eve runs a memory capture inside the step that settles a
-// turn, so a model call there would hold up his next message; on a phone call that's a pause he
-// hears. The capture only queues the turn here and pings /eve/v1/learn (channels/learn.ts), which
+// turn, so a model call there would hold up their next message; on a phone call that's a pause they
+// hear. The capture only queues the turn here and pings /eve/v1/learn (channels/learn.ts), which
 // answers at once and learns in the background. The collect schedule sweeps anything a ping missed.
 
 import type { Turn } from "./learn.js";

@@ -4,7 +4,7 @@ import { eveChannel, type EveAuthFn } from "eve/channels/eve";
 import { bearerMatches, delegateAuth } from "../lib/owner";
 
 // `eve eval --url https://b.raygen.dev` with EVE_EVAL_AUTH_TOKEN set to B_EVAL_TOKEN: the eval acts as
-// the owner so his abilities show up, may stub tools so nothing real runs, and can read agent info.
+// the owner so their abilities show up, may stub tools so nothing real runs, and can read agent info.
 const evalRunner: EveAuthFn = async (request) =>
   bearerMatches(request, process.env.B_EVAL_TOKEN) ? { ...delegateAuth("eval"), allowToolStubs: true, allowAgentInfo: true } : null;
 

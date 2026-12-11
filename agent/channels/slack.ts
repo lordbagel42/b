@@ -11,7 +11,7 @@ import { ownerSlackId as ownerId, repliesAllowed, slackAuth } from "../lib/owner
 import { handleBugReaction } from "../lib/bug-reaction";
 
 // Sent when someone outside the allowlist pings b: no session, no model tokens.
-const GATED_REPLY = "hey! b only replies to his owner these days. nothing personal, he's just expensive to poke :wave:";
+const GATED_REPLY = "hey! b only replies to the owner these days. nothing personal, they're just expensive to poke :wave:";
 
 const RESET = /^\s*\/?reset\s*$/i;
 // Owner-only bail-out: "leave", "leave thread", "leave this thread", "stop listening", with or

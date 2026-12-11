@@ -30,15 +30,15 @@ export function slackAuth(userId: string | undefined) {
   };
 }
 
-// Something acting for the owner rather than the owner typing: an event from a webhook he set up,
-// or his coding agent over MCP. It has all his tools and sign-ins, so b can act on events. `via`
-// marks it, so approvals, which need him to tap, are refused instead of hanging where nobody sees
-// them, and transcripts don't file its words as his.
-// An eval is a test run against the live agent (evals/): it acts as him so his abilities show up, but
+// Something acting for the owner rather than the owner typing: an event from a webhook they set up,
+// or their coding agent over MCP. It has all their tools and sign-ins, so b can act on events. `via`
+// marks it, so approvals, which need them to tap, are refused instead of hanging where nobody sees
+// them, and transcripts don't file its words as theirs.
+// An eval is a test run against the live agent (evals/): it acts as them so their abilities show up, but
 // its do_ calls only dry-run and nothing it says is learned from.
 export type Delegate = "events" | "mcp" | "voice" | "eval";
 
-// A voice delegate is a phone call unless `device` says it's the speaker in his room (the Inspiron).
+// A voice delegate is a phone call unless `device` says it's the speaker in their room (the Inspiron).
 export function delegateAuth(via: Delegate, device?: "speaker") {
   const { attributes, ...auth } = slackAuth(ownerSlackId);
   return { ...auth, attributes: { ...attributes, via, ...(device && { device }) } };
@@ -109,10 +109,10 @@ export function ownerApproval(runsFreely: (ctx: ApprovalContext) => boolean = ()
       if (!isOwner(ctx.session.auth.current)) return { type: "denied" as const, reason: "Only b's owner can use this." };
       const hints = ctx.toolAnnotations;
       if (hints?.readOnlyHint === true || hints?.destructiveHint === false || runsFreely(ctx)) return "not-applicable" as const;
-      // On a call the approval is texted to his phone (lib/call-handoff.ts); other delegates can't ask anyone.
+      // On a call the approval is texted to their phone (lib/call-handoff.ts); other delegates can't ask anyone.
       const via = ctx.session.auth.current?.attributes.via;
       if (via && via !== "voice") {
-        return { type: "denied" as const, reason: "This needs your owner's approval, which he can only give himself on Slack, WhatsApp, or iMessage: ask him there." };
+        return { type: "denied" as const, reason: "This needs your owner's approval, which they can only give themselves on Slack, WhatsApp, or iMessage: ask them there." };
       }
       return "user-approval" as const;
     },

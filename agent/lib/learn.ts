@@ -1,13 +1,13 @@
 // Learning on its own, like Hermes' and OpenClaw's background skill review. After one of the owner's
-// turns, three things can happen, none of which he waits for (the slow ones run from a queue, see
+// turns, three things can happen, none of which they wait for (the slow ones run from a queue, see
 // lib/learn-queue.ts):
 //
 //  - The turn did something through a connection without an ability: one quick model call reads
-//    exactly what ran and decides whether it's a request he'll make again. If so, the calls that did
+//    exactly what ran and decides whether it's a request they'll make again. If so, the calls that did
 //    it become an ability, or widen one with a parameter (on and off become one ability with a
 //    {{state}} slot). Saved calls must reproduce, exactly, every call that worked before.
-//  - A do_ tool answered him: his words become a phrase that runs it instantly next time.
-//  - The turn before ran an ability and now he's correcting it: that phrase stops dispatching and the
+//  - A do_ tool answered them: their words become a phrase that runs it instantly next time.
+//  - The turn before ran an ability and now they're correcting it: that phrase stops dispatching and the
 //    run counts as a failure, so a second strike retires the ability.
 
 import type { AbilityCall } from "./abilities.js";
@@ -57,7 +57,7 @@ function shortReply(replied: string) {
   return line.length <= 80 && !line.includes("\n") ? line : "";
 }
 
-/** A finished turn as the learner reads it: what he said, what b said, and every call that ran. */
+/** A finished turn as the learner reads it: what they said, what b said, and every call that ran. */
 export type Turn = { said: string; replied: string; ran: Ran[] };
 
 export function turnOf(said: string, replied: string, messages: readonly Message[]): Turn {
@@ -103,7 +103,7 @@ function schemaFor(z: typeof import("zod").z) {
       .string()
       .describe("When widening: JSON array with the param values for each of the ability's existing examples, in order; [] otherwise"),
     reply: z.string().describe("A few words b says after it works, with {{param}} slots, such as \"Lights {{state}}.\""),
-    selfContained: z.boolean().describe("Whether the owner's words would mean exactly this action whenever he says them"),
+    selfContained: z.boolean().describe("Whether the owner's words would mean exactly this action whenever they say them"),
     reason: z.string(),
   });
 }
@@ -111,9 +111,9 @@ function schemaFor(z: typeof import("zod").z) {
 const SYSTEM = `You review one finished turn of b, a personal assistant, and decide whether it should become a saved ability: fixed tool calls that b will replay, with no thinking, the next time the owner asks the same thing.
 
 Save only when all of these hold:
-- The owner asked for an action he will plausibly ask for again (switch a light, start a device, run a routine), not a one-off question, research, a lookup, or a fix.
+- The owner asked for an action they will plausibly ask for again (switch a light, start a device, run a routine), not a one-off question, research, a lookup, or a fix.
 - Some of the successful calls did exactly what was asked, with arguments that don't depend on this moment (no timestamps, one-time IDs, or free text).
-- Those calls did no more than asked. If he asked for one light and a call hit every light, don't save it.
+- Those calls did no more than asked. If they asked for one light and a call hit every light, don't save it.
 
 Pick only the calls that perform the action, not the searches and reads that found the way.
 
@@ -229,7 +229,7 @@ export async function reviewCorrection(previous: Turn, now: Turn, signal?: Abort
     abortSignal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(20_000)]),
     output: Output.object({ schema: z.object({ correction: z.boolean(), why: z.string() }) }),
     system:
-      "b, a personal assistant, just ran a saved ability for its owner. Decide whether the owner's next message says that ability did the wrong thing: the wrong device, too much, the wrong setting, or something he didn't ask for. A new request, thanks, or a follow-up is not a correction.",
+      "b, a personal assistant, just ran a saved ability for its owner. Decide whether the owner's next message says that ability did the wrong thing: the wrong device, too much, the wrong setting, or something they didn't ask for. A new request, thanks, or a follow-up is not a correction.",
     prompt: [
       `Owner said: ${previous.said.slice(0, 1_000)}`,
       `b ran ability ${out.slug} with ${JSON.stringify(out.args ?? {})} and replied: ${previous.replied.slice(0, 500)}`,

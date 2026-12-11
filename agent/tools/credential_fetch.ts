@@ -49,7 +49,7 @@ const credential_fetch = defineTool({
     }
     for (const c of values.values()) {
       if (!store.hostAllowed(target.hostname, c.hosts)) {
-        return { error: `${c.name} may only go to ${c.hosts.join(", ")}, not ${target.hostname}. Ask your owner to request it again with that host if he wants.` };
+        return { error: `${c.name} may only go to ${c.hosts.join(", ")}, not ${target.hostname}. Ask your owner to request it again with that host if they want.` };
       }
     }
 

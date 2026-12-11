@@ -2,23 +2,23 @@ import { defineMcpClientConnection } from "eve/connections";
 import { offloadContent } from "eve/tools";
 
 // openuse (https://openuse.sh) lets an agent see and drive my owner's Mac: desktop apps through
-// macOS's accessibility tree, plus a dedicated Chrome profile with his existing sessions. The Mac
-// app holds one outbound WebSocket to this relay, so nothing listens on his machine and no tunnel is
+// macOS's accessibility tree, plus a dedicated Chrome profile with their existing sessions. The Mac
+// app holds one outbound WebSocket to this relay, so nothing listens on their machine and no tunnel is
 // needed — the relay forwards my calls down that socket.
 //
 // Connections are the right layer here, not Executor: this is a primitive with a bearer key, the same
 // shape as firecrawl.ts. Executor would add a hop for no benefit.
 //
 // Two things to keep in mind when using these tools:
-//   - This acts with his authority on his own machine. He can see it happening (a visible ring and a
+//   - This acts with their authority on their own machine. They can see it happening (a visible ring and a
 //     labelled cursor that my screenshots don't include) and Cmd+Shift+Esc stops it instantly.
-//   - Anything destructive or surprising on his Mac deserves a question first, not a confident click.
-//     His screen is not my sandbox.
+//   - Anything destructive or surprising on their Mac deserves a question first, not a confident click.
+//     Their screen is not my sandbox.
 export default defineMcpClientConnection({
   url: "https://openuse.sh/mcp",
   description:
     "openuse: see and drive my owner's Mac: desktop apps, screen, keyboard and mouse via the macOS " +
-    "accessibility tree, plus a dedicated Chrome profile with his signed-in sessions.",
+    "accessibility tree, plus a dedicated Chrome profile with their signed-in sessions.",
   instanceKey: "openuse",
   protocolVersionDiscovery: false,
   auth: {

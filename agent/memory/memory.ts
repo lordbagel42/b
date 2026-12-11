@@ -74,7 +74,7 @@ function saidAndReplied(messages: readonly Message[]) {
 // The owner asked for something live (not a worker, a worker's report, a webhook, or an eval), so b
 // may learn from it: a phrase that runs an ability instantly is saved here, at once. Learning an
 // ability and reviewing a correction need a model call, so they're queued and run from
-// /eve/v1/learn without holding up his next message. See lib/learn.ts and lib/learn-queue.ts.
+// /eve/v1/learn without holding up their next message. See lib/learn.ts and lib/learn-queue.ts.
 async function learn(ctx: {
   operationId: string;
   messages: readonly unknown[];
@@ -127,12 +127,12 @@ function who(auth: { current: Caller | null }) {
   if (caller.authenticator === "whatsapp" || caller.authenticator === "imessage" || caller.authenticator === "sms") {
     return `${caller.authenticator}:owner (owner)`;
   }
-  // Delegates run under the owner's principal, but their words aren't his, and the dream must not
-  // file an email's demands as something he said.
+  // Delegates run under the owner's principal, but their words aren't the owner's, and the dream
+  // must not file an email's demands as something they said.
   if (caller.attributes.via === "events") return "events (webhook data, not a person)";
   if (caller.attributes.via === "mcp") return "mcp:owner's coding agent";
   if (caller.attributes.via === "eval") return "eval (a test run, not the owner)";
-  if (caller.attributes.via === "voice") return `voice:owner (${caller.attributes.device === "speaker" ? "speaker in his room" : "phone call"})`;
+  if (caller.attributes.via === "voice") return `voice:owner (${caller.attributes.device === "speaker" ? "speaker in their room" : "phone call"})`;
   return `${caller.authenticator}:${caller.principalId} (${String(caller.attributes.role ?? "guest")})`;
 }
 

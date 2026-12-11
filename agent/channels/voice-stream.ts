@@ -96,8 +96,8 @@ function callHeader(call: Call, speaker?: string) {
     const who = speaker ? `<@${speaker}>` : "someone the bridge couldn't identify";
     return `[Slack huddle in <#${call.channel}>: you joined at ${since} UTC, ${minutes} min ago, and hear everyone in it. Your reply is spoken aloud there. ${who} just said:]`;
   }
-  const what = call.device === "speaker" ? "speaker in his room" : `phone call ${call.key.slice(-8)}`;
-  return `[${what}: connected at ${since} UTC, ${minutes} min ago; he's on the line and just said:]`;
+  const what = call.device === "speaker" ? "speaker in their room" : `phone call ${call.key.slice(-8)}`;
+  return `[${what}: connected at ${since} UTC, ${minutes} min ago; they're on the line and just said:]`;
 }
 
 export default defineChannel({
@@ -171,7 +171,7 @@ export default defineChannel({
 
       const answer = async (peer: WebSocketPeer, utterance: Uint8Array, turn: number, speaker?: string) => {
         const hushed = () => turn <= call.hushed;
-        // Nobody would hear it: the line is gone, or he cut b off before it got to this one.
+        // Nobody would hear it: the line is gone, or they cut b off before it got to this one.
         if (call.closed || hushed()) {
           tell(peer, { type: "turn", state: "end" });
           return;
@@ -331,7 +331,7 @@ export default defineChannel({
 
         close() {
           call.closed = true;
-          ended("The line closed: he hung up or the call dropped,");
+          ended("The line closed: they hung up or the call dropped,");
         },
 
         error(_peer: WebSocketPeer, error: Error) {

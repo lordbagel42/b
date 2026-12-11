@@ -7,7 +7,7 @@ import { delegateAuth, isPhotonOwner, photonAuth, type PhotonPlatform } from "..
 import { photon, platformOfAgent, rememberPlatform } from "../lib/photon";
 
 // Like Slack, only the owner gets a session; anyone else costs model tokens and adds nothing.
-const GATED_REPLY = "hey! b only replies to his owner these days. nothing personal, he's just expensive to poke 👋";
+const GATED_REPLY = "hey! b only replies to the owner these days. nothing personal, they're just expensive to poke 👋";
 
 function photonAdapter() {
   const adapter = createPhotonAdapter();

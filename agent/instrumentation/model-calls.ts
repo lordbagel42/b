@@ -6,7 +6,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 // One runtime log line per model call, so b can find its own calls with get_runtime_logs
 // (query "model_call") and look up exact speed with model_timing. Spans carry the actual
 // prompts and model responses too (recordInputs/recordOutputs): the owner asked for
-// full-fidelity tracing (2026-12-09) — his infra, his data, nothing redacted.
+// full-fidelity tracing (2026-12-09) — their infra, their data, nothing redacted.
 export default defineInstrumentation({
   tracePolicy: () => ({ emit: true, recordInputs: true, recordOutputs: true }),
   events: {

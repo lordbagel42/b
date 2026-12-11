@@ -1,5 +1,5 @@
 // Client for raygen's PBX outbound-call API. Placing a call rings a real phone and costs money,
-// so the tools that use this are owner-only and start_call needs his approval.
+// so the tools that use this are owner-only and start_call needs their approval.
 
 export const FLOWS = ["ring", "b-voice", "codex-voice", "ha-voice"] as const;
 export type Flow = (typeof FLOWS)[number];
@@ -25,7 +25,7 @@ export type Call = {
 const ALIASES: Record<string, Target> = {
   "desk phone": { type: "sccp", device: "SEP0C2724317F2E" },
 };
-// He also calls the desk phone his Cisco phone.
+// They also call the desk phone their Cisco phone.
 for (const name of ["cisco phone", "cisco ip phone", "ip phone"]) ALIASES[name] = ALIASES["desk phone"];
 
 export function pbxConfigured(): boolean {
