@@ -41,7 +41,7 @@ export async function chatFor(platform: string, handle: string): Promise<string 
   const r = await (await db()).query(
     `select thread_id from photon_chat
      where platform = $1
-       and (handle = $2 or handle = $3 or ($4 <> '' and regexp_replace(handle, '\\D', '', 'g') = $4))
+       and (handle = $2 or handle = $3 or ($4 <> '' and regexp_replace(handle, '[^0-9]', '', 'g') = $4))
      order by updated_at desc limit 1`,
     [platform, canonical, handle.trim().toLowerCase(), digits.length >= 7 ? digits : ""],
   );
