@@ -1,5 +1,6 @@
 import { defineAgent } from "eve";
 import { defineDynamic } from "eve/models";
+import { isScheduleAuth } from "eve/schedules";
 
 import { contextBudget } from "./lib/context-budget.js";
 import { fireworksCacheProviderOptions } from "./lib/fireworks-cache.js";
@@ -176,6 +177,7 @@ export default defineAgent({
     }
     const providerOptions = fireworksCacheProviderOptions(ctx.session);
     const wrapped = createUltrafastFallbackModel({
+      ttftBudgetMs: isScheduleAuth(ctx.session.auth.current) ? null : undefined,
       onFallback: ({ reason, stage, primary, fallback, budgetMs, elapsedMs }) => {
         demoteSession(rootId);
         console.log(
