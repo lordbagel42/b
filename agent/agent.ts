@@ -49,8 +49,14 @@ const modelSelectLoggedTurns = new Set<string>();
 //   budget again, then ultrafast is tried again. That demotion is best-effort in-process
 //   state (see lib/model-selection.ts): serverless instances are not shared, so it may not
 //   stick across instances.
+// Run data is kept, not deleted when a run ends. Without this, eve derives retention from the
+// session's resolved trace policy and requests deletion (`experimental_retention: 0`) whenever the
+// policy excludes either content direction. agent/instrumentation/otel.ts now allows both, so the
+// derived value would already be the World's default; pinning it here means a later policy change,
+// or an eve upgrade that changes the derivation, cannot quietly start deleting transcripts.
 export default defineAgent({
   compaction,
+  experimental: { workflow: { retention: "default" } },
   model: defineDynamic(async (ctx) => {
     // Timing only: where this resolver's time goes on a cold instance, logged once per turn as
     // model_select (ids and numbers only, no content). Every timing/logging statement is wrapped
