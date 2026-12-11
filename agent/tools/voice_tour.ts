@@ -39,7 +39,7 @@ const voice_tour = defineTool({
   approval: ownerApproval(() => true),
   label: { start: () => "Starting a voice tour" },
   async execute({ voices, text }, ctx) {
-    const { TOUR_VOICES, buildTour, queueTour, tourText } = await import("../lib/voice-tour.js");
+    const { TOUR_VOICES, buildTour, queueTour, takeTour, tourText } = await import("../lib/voice-tour.js");
     const { currentVoice } = await import("../lib/voice.js");
 
     const requested = voices
@@ -103,6 +103,9 @@ const voice_tour = defineTool({
         reason ??= "the PBX did not place the call";
       }
     }
+
+    // Consume the queued script so a failed dial cannot play the tour on the owner's next inbound call.
+    await takeTour().catch(() => undefined);
 
     // No call: send the same lines as files, so the owner can still hear the voices.
     const { speak, wavFromPcm } = await import("../lib/voice-audio.js");
