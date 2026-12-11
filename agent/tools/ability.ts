@@ -181,8 +181,14 @@ async function send(call: AbilityCall, ctx: ToolContext): Promise<CallResult> {
   );
 }
 
-async function replay(a: Ability, args: Record<string, unknown>, ctx: ToolContext) {
+async function replay(listed: Ability, args: Record<string, unknown>, ctx: ToolContext) {
   const lib = await import("../lib/abilities.js");
+  // The tool list is built once per turn, so an ability grown since then would replay its old calls.
+  // Read the file now and run what it says.
+  const { readFile } = await import("../lib/memory-repo.js");
+  const file = await readFile(lib.path(listed.slug), ctx.abortSignal).catch(() => null);
+  const a = file ? lib.parse(listed.slug, file.content) : listed;
+  if (a.retired || !a.run.length) return { ok: false, slug: a.slug, next: `${a.slug} has no calls to replay any more. Do the job by hand.` };
   const calls = lib.fill(a.run, args);
   const reply = lib.fill(a.reply, args) || undefined;
   // Evals check that b picks the ability, without touching their house.
