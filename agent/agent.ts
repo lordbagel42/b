@@ -4,7 +4,7 @@ import { defineDynamic } from "eve/models";
 import { contextBudget } from "./lib/context-budget.js";
 import { fireworksCacheProviderOptions } from "./lib/fireworks-cache.js";
 import { createUltrafastFallbackModel } from "./lib/model-fallback.js";
-import { clearDemotion, demoteSession, getDemotionExpiry, rootSessionId, selectModel, ultrafastOffUntilFromEnv, ultrafastSwitch } from "./lib/model-selection.js";
+import { clearDemotion, demoteSession, getDemotionExpiry, rememberedUltrafastOn, rememberUltrafastSwitch, rootSessionId, selectModel, ultrafastOffUntilFromEnv, ultrafastSwitch } from "./lib/model-selection.js";
 import { offsetMs } from "./lib/turn-clock.js";
 
 // DeepSeek V4.1 Flash reads images too and reasons far less than GLM-5.3-Flash, so replies come back faster.
@@ -152,8 +152,10 @@ export default defineAgent({
       );
     const turn = toolCalls(messages.slice(messages.map((message) => message.role).lastIndexOf("user") + 1));
     const needsThought = turn.some((call) => call.toolName === "think") || turn.length >= 3;
-    const { lastUltrafastOn, clearsDemotion } = ultrafastSwitch(messages);
+    const { lastUltrafastOn: historyUltrafastOn, clearsDemotion } = ultrafastSwitch(messages);
     const rootId = rootSessionId(ctx.session);
+    if (historyUltrafastOn !== undefined) rememberUltrafastSwitch(rootId, historyUltrafastOn);
+    const lastUltrafastOn = historyUltrafastOn ?? rememberedUltrafastOn(rootId);
     if (clearsDemotion) clearDemotion(rootId);
     const offUntil = ultrafastOffUntilFromEnv();
     const decision = selectModel({
