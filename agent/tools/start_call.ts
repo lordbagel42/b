@@ -9,10 +9,11 @@ const start_call = defineTool({
     "Place a real outbound phone call through your owner's PBX. It rings a real phone and costs money, so only call when they ask. " +
     'flow decides what happens when they answer: "ring" just rings the phone, "b-voice" puts you on the line, ' +
     '"codex-voice" puts their Codex voice agent on, and "ha-voice" puts their Home Assistant voice assistant on. ' +
-    "Returns a call_id; check on it with get_call and end it with hang_up_call.",
+    "Returns a call_id; check on it with get_call and end it with hang_up_call. " +
+    "Your owner can also reach you from their desk phone by dialing extension 222, which puts them straight on the line with you.",
   // All required: DeepSeek drops optional arguments.
   inputSchema: z.object({
-    to: z.string().min(1).describe('Who to call: "desk phone" (their Cisco IP phone), a phone number such as 208 555 0123 or +442071234567, or a SEP device name.'),
+    to: z.string().min(1).describe('Who to call: "desk phone" (their Cisco IP phone, extension 6738), a PBX extension such as 6738, a phone number such as 208 555 0123 or +442071234567, or a SEP device name.'),
     flow: z.enum(FLOWS).describe('What answers the call. Use "ring" when they only want a phone to ring.'),
     timeout_s: z.number().int().min(5).max(120).default(30).describe("Seconds to ring before giving up, 30 unless asked."),
   }),
