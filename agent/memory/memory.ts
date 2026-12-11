@@ -276,7 +276,8 @@ async function recall(
     const queryEmbedding = said ? startQueryEmbedding(said, signal, phases) : undefined;
     const phraseLookup = said ? startPhraseLookup(said, phases) : undefined;
     const files = await filesPromise;
-    const root = files.filter((file) => !file.path.includes("/") && /\.md$/i.test(file.path));
+    // SOUL.md loads separately, as identity (agent/instructions/soul.ts).
+    const root = files.filter((file) => !file.path.includes("/") && /\.md$/i.test(file.path) && file.path !== "SOUL.md");
     // README.md first: it's b's own map of how the repo is organized.
     root.sort((a, b) => (a.path === "README.md" ? -1 : b.path === "README.md" ? 1 : a.path.localeCompare(b.path)));
     const [loaded, relevant, people, carried] = await Promise.all([
