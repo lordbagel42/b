@@ -131,7 +131,7 @@ test("trialDue is true only inside the window and only when it has not already r
   assert.equal(trialDue(new Date(start + TRIAL_WINDOW_MS + 1), false), false);
 });
 
-test("VOICE_CANDIDATES has three entries with non-empty model, voiceId and why", () => {
+test("VOICE_CANDIDATES has three entries with non-empty model, voiceId, why and price", () => {
   assert.equal(VOICE_CANDIDATES.length, 3);
   assert.deepEqual(
     VOICE_CANDIDATES.map((c) => c.label),
@@ -141,5 +141,6 @@ test("VOICE_CANDIDATES has three entries with non-empty model, voiceId and why",
     assert.ok(candidate.model.trim());
     assert.ok(candidate.voiceId.trim());
     assert.ok(candidate.why.trim());
+    assert.ok(candidate.price.trim());
   }
 });

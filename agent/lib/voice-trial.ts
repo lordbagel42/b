@@ -6,9 +6,27 @@ import { speak, wavFromPcm } from "./voice-audio.js";
 
 // Each candidate is verified to exist in the AI Gateway. Edit this list freely; the trial only reads it.
 export const VOICE_CANDIDATES = [
-  { label: "grok", model: "spacexai/grok-tts", voiceId: "eve", why: "Grok TTS, built for phone audio, 5 voices, supports wav" },
-  { label: "gemini", model: "google/gemini-3.8-flash-tts", voiceId: "Kore", why: "Gemini Flash TTS, prebuilt voice names, case-sensitive, wav by default" },
-  { label: "voxtral", model: "mistral/voxtral-mini-tts-3", voiceId: "voice_478", why: "Mistral Voxtral 3, preset voice ids like voice_478 (Sheila, en-US), supports wav" },
+  {
+    label: "grok",
+    model: "spacexai/grok-tts",
+    voiceId: "eve",
+    why: "Grok TTS, built for phone audio, 5 voices, supports wav",
+    price: "$0.000015 per character on the gateway, about a cent a minute of speech",
+  },
+  {
+    label: "gemini",
+    model: "google/gemini-3.8-flash-tts",
+    voiceId: "Kore",
+    why: "Gemini Flash TTS, prebuilt voice names, case-sensitive, wav by default",
+    price: "$0.000009 per audio output token, roughly 1.3 cents a minute of speech",
+  },
+  {
+    label: "voxtral",
+    model: "mistral/voxtral-mini-tts-3",
+    voiceId: "voice_478",
+    why: "Mistral Voxtral 3, preset voice ids like voice_478 (Sheila, en-US), supports wav",
+    price: "$0.000016 per character, about 1.6 cents per 1,000 characters",
+  },
 ];
 
 export const TRIAL_LINE = "hey, it's b. i can hear you fine, so what's up? this is what i sound like now.";
@@ -28,6 +46,7 @@ export type VoiceTrialCandidateResult = {
   model: string;
   voiceId: string;
   why: string;
+  price: string;
   ok: boolean;
   bytes: number;
   path?: string;
@@ -77,11 +96,12 @@ export async function runVoiceTrial() {
 
   const lines = candidates.map((candidate) =>
     candidate.ok
-      ? `- ${candidate.label}: model ${candidate.model}, voice ${candidate.voiceId}, cost per character not checked here, ${candidate.bytes} bytes, blob ${candidate.path}. why: ${candidate.why}`
-      : `- ${candidate.label}: model ${candidate.model}, voice ${candidate.voiceId}, cost per character not checked here, failed: ${candidate.error}`,
+      ? `- ${candidate.label}: model ${candidate.model}, voice ${candidate.voiceId}, price: ${candidate.price}, ${candidate.bytes} bytes, blob ${candidate.path}. why: ${candidate.why}`
+      : `- ${candidate.label}: model ${candidate.model}, voice ${candidate.voiceId}, price: ${candidate.price}, failed: ${candidate.error}`,
   );
   const text = [
     "voice trial: what b could sound like on the phone and the room speaker. nothing was applied.",
+    "the files are 8 kHz because that is the rate the phone line uses, so they sound like the call does rather than a hi-fi recording.",
     `i said this line in each one: "${TRIAL_LINE}"`,
     "",
     ...lines,
