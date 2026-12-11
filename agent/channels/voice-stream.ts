@@ -54,10 +54,23 @@ const ADDRESSED = /\b(b|bee|hey be)\b/i;
 
 const NOTHING_HEARD = new Set(["", "silence", "music", "no speech", "you", "thank you"]);
 
+/** A caller saying these is just listening. Given a turn, b restates its last answer, so it says one thing four ways. */
+const ACKNOWLEDGED = new Set([
+  "mm", "mmm", "mhm", "mm hmm", "mmhmm", "hmm", "uhhuh", "uh huh", "yeah", "yep", "yup", "yes", "ok", "okay", "k", "alright", "all right",
+  "right", "cool", "nice", "great", "perfect", "sure", "got it", "sounds good", "thanks", "okay thanks", "cool thanks",
+]);
+
+const plainWords = (transcript: string) => transcript.toLowerCase().replace(/[^a-z ]/g, "").replace(/\s+/g, " ").trim();
+
 /** A transcript of a cough, a click, or line noise is not worth a turn. */
 function isSpeech(transcript: string) {
-  const plain = transcript.toLowerCase().replace(/[^a-z ]/g, "").trim();
+  const plain = plainWords(transcript);
   return plain.length > 0 && !NOTHING_HEARD.has(plain);
+}
+
+/** "Mm" or "yeah" after an answer needs no reply; after a question it's the answer. */
+function isJustListening(transcript: string, lastSaid: string) {
+  return ACKNOWLEDGED.has(plainWords(transcript)) && !lastSaid.trim().endsWith("?");
 }
 
 type Call = {
@@ -81,6 +94,8 @@ type Call = {
   /** Numbers utterances as they're queued; those up to `hushed` were cut off with "Hey B". */
   turns: number;
   hushed: number;
+  /** The last sentence b spoke, so a "yeah" can tell an answer to its question from someone just listening. */
+  lastSaid: string;
   closed: boolean;
   /** When the line connected, and the b conversation once the first turn starts one. */
   startedAt: number;
@@ -140,6 +155,7 @@ export default defineChannel({
         queue: Promise.resolve(),
         turns: 0,
         hushed: 0,
+        lastSaid: "",
         closed: false,
         startedAt: Date.now(),
       };
@@ -169,6 +185,7 @@ export default defineChannel({
           // Cut off while this sentence was being voiced.
           if (call.closed || hushed()) return;
           peer.send(audio);
+          call.lastSaid = text;
           call.playingUntil = Math.max(Date.now(), call.playingUntil) + audio.length / bytesPerMs;
         } catch (error) {
           console.error("voice TTS failed", error);
@@ -190,7 +207,11 @@ export default defineChannel({
           tell(peer, { type: "turn", state: "end" });
           return;
         }
-        if (call.closed || !isSpeech(transcript) || (call.device === "huddle" && !ADDRESSED.test(transcript))) {
+        const ignored =
+          !isSpeech(transcript) ||
+          isJustListening(transcript, call.lastSaid) ||
+          (call.device === "huddle" && !ADDRESSED.test(transcript));
+        if (call.closed || ignored) {
           tell(peer, { type: "turn", state: "end" });
           return;
         }
