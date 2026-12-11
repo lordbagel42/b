@@ -80,19 +80,22 @@ test("tools disappear without env vars or for guests", async () => {
   for (const tool of [startCall, getCall, hangUpCall]) assert.equal(await resolve(tool, guest), null);
 });
 
-test("start_call asks the owner to approve, and refuses where he can't tap", async () => {
+test("start_call asks the owner to approve, and refuses guests and callers who can't tap", async () => {
   const tool = await resolve(startCall, owner);
   const approval = (auth: Auth) => tool.approval.request({ session: { auth: { current: auth } }, toolInput: {} });
   assert.equal(approval({ authenticator: "slack", principalId: "U1", attributes: { role: "owner" } }), "user-approval");
   assert.equal(approval(guest).type, "denied");
-  assert.equal(approval(voice).type, "denied");
-  assert.equal(tool.approval.prompt({ input: { to: "desk phone", flow: "ring", timeout_s: 30 } }), "Call desk phone (SEP0C2724317F2E) (ring, rings up to 30s)?");
+  // On a call the approval is texted to the owner's phone as a one-tap page (lib/call-handoff.ts), so a
+  // voice session may ask; delegates that run without them on the line still can't.
+  assert.equal(approval(voice), "user-approval");
+  assert.equal(approval({ authenticator: "slack", principalId: "U1", attributes: { role: "owner", via: "events" } }).type, "denied");
+  assert.equal(tool.approval.prompt({ input: { to: "desk phone", flow: "ring", timeout_s: 30 } }), "Call desk phone (ext 6738, SEP0C2724317F2E) (ring, rings up to 30s)?");
 });
 
 test("start, check, list, and hang up a call", async () => {
   requests.length = 0;
   const started = await (await resolve(startCall, owner)).execute({ to: "desk phone", flow: "ring", timeout_s: 30 }, ctx(owner));
-  assert.deepEqual(started, { started: true, call_id: "c1", state: "queued", to: "desk phone (SEP0C2724317F2E)", flow: "ring" });
+  assert.deepEqual(started, { started: true, call_id: "c1", state: "queued", to: "desk phone (ext 6738, SEP0C2724317F2E)", flow: "ring" });
   assert.deepEqual(requests[0], {
     method: "POST",
     url: "/v1/calls",
