@@ -1,6 +1,7 @@
 import { defineAgent } from "eve";
 import { defineDynamic } from "eve/models";
 
+import { contextBudget } from "./lib/context-budget.js";
 import { fireworksCacheProviderOptions } from "./lib/fireworks-cache.js";
 import { createUltrafastFallbackModel } from "./lib/model-fallback.js";
 import { clearDemotion, demoteSession, getDemotionExpiry, rootSessionId, selectModel, ultrafastOffUntilFromEnv, ultrafastSwitch } from "./lib/model-selection.js";
@@ -23,6 +24,11 @@ const fireworksContextWindowTokens = 1_000_000;
 // single conversation needs. The durable record lives in memory notes, not in the raw turns: the
 // dream re-reads the transcripts and keeps the notes current, so compacting away the oldest turns
 // no longer loses anything that mattered.
+//
+// At 0.5 every model call still carried up to ~500K tokens, and a long chat turn makes several, so
+// sessions ran ~1M prompt tokens per turn into eve's usage limit. lib/context-budget.ts now compacts
+// at an absolute measured size (B_CONTEXT_BUDGET_TOKENS, default 128K) before any model call,
+// workers' mid-turn calls included; this threshold remains the fallback when the budget is off.
 const compaction = { threshold: 0.5 };
 
 // Turns whose model_select timing line has already been logged, so the resolver (which runs
@@ -58,7 +64,7 @@ const modelSelectLoggedTurns = new Set<string>();
 // or an eve upgrade that changes the derivation, cannot quietly start deleting transcripts.
 export default defineAgent({
   compaction,
-  experimental: { workflow: { retention: "default" } },
+  experimental: { compaction: contextBudget, workflow: { retention: "default" } },
   model: defineDynamic(async (ctx) => {
     // Timing only: where this resolver's time goes on a cold instance, logged once per turn as
     // model_select (ids and numbers only, no content). Every timing/logging statement is wrapped
