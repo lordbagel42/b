@@ -1,6 +1,6 @@
 import { defineInstrumentation } from "eve/instrumentation";
 
-import { beginTurn, endTurn, offsetMs } from "../lib/turn-clock.js";
+import { beginTurn, endTurn, offsetMs, recallOffsets } from "../lib/turn-clock.js";
 
 // One log line per turn, between the turn starting and its first model call: the gap b's own
 // code (dispatch, memory recall, prompt assembly) adds before the model even starts. Measured
@@ -27,9 +27,18 @@ export default defineInstrumentation({
         if (!turnId) return;
         const ms = offsetMs(sessionId, turnId);
         if (ms === undefined) return;
+        const recall = recallOffsets(sessionId, turnId);
         // Only the first model call of a turn logs; later steps are tool loops, not pre-model time.
         endTurn(sessionId, turnId);
-        console.log("pre_model " + JSON.stringify({ ms, session: sessionId, turn: turnId }));
+        console.log(
+          "pre_model " +
+            JSON.stringify({
+              ms,
+              ...(recall ? { at: recall.at, end: recall.end, after: ms - recall.end } : {}),
+              session: sessionId,
+              turn: turnId,
+            }),
+        );
       } catch {
         // Nothing to do: the turn matters more than the timing line.
       }
