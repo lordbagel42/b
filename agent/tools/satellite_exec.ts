@@ -2,6 +2,7 @@ import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { ownerApproval } from "../lib/owner.js";
+import { machineName } from "../lib/satellite-name.js";
 
 const MAX_OUTPUT = 20_000;
 
@@ -17,9 +18,13 @@ const satellite_exec = defineTool({
   // A shell can send a credential anywhere, so unlike credential_fetch there's no host check: the owner approves each run.
   approval: {
     ...ownerApproval((ctx) => !(ctx.toolInput?.credentials as string[] | undefined)?.length),
-    prompt: ({ input }) => `Run on ${input.satellite} with ${input.credentials.join(", ")}?\n${input.command}`,
+    prompt: ({ input }) => {
+      const credentials = Array.isArray(input.credentials) ? input.credentials : [];
+      const withCredentials = credentials.length ? ` with ${credentials.join(", ")}` : "";
+      return `Run on ${machineName(input.satellite)}${withCredentials}?\n${String(input.command ?? "")}`;
+    },
   },
-  label: { start: ({ satellite }) => `Running a command on ${satellite}` },
+  label: { start: ({ satellite }) => `Running a command on ${machineName(satellite)}` },
   async execute({ satellite, command, timeoutSeconds, credentials }, ctx) {
     const { callSatellite, getSatellite } = await import("../lib/satellites.js");
     const sat = await getSatellite(satellite);
