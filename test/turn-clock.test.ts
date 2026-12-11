@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { beginTurn, endTurn, offsetMs } from "../agent/lib/turn-clock.ts";
+import { beginTurn, endTurn, markRecallEnd, markRecallStart, offsetMs, recallOffsets } from "../agent/lib/turn-clock.ts";
 
 test("offsetMs is undefined for an unknown turn", () => {
   assert.equal(offsetMs("clock-session-unknown", "clock-turn-unknown"), undefined);
@@ -26,6 +26,68 @@ test("endTurn on an unknown turn is a no-op, and turns are keyed by session and 
   assert.equal(offsetMs("clock-session-other", "clock-turn-b"), undefined);
   assert.equal(typeof offsetMs("clock-session-b", "clock-turn-b"), "number");
   endTurn("clock-session-b", "clock-turn-b");
+});
+
+test("recallOffsets is undefined for an unknown turn, a tracked turn with no recall start, and undefined turn ids", () => {
+  assert.equal(recallOffsets("clock-session-recall-unknown", "clock-turn-recall-unknown"), undefined);
+  assert.equal(recallOffsets("clock-session-recall-unknown", undefined), undefined);
+  assert.doesNotThrow(() => {
+    markRecallStart("clock-session-recall-unknown", undefined);
+    markRecallEnd("clock-session-recall-unknown", undefined);
+    // Marks on an unknown turn do not create an entry.
+    markRecallStart("clock-session-recall-unknown", "clock-turn-recall-unknown");
+    markRecallEnd("clock-session-recall-unknown", "clock-turn-recall-unknown");
+  });
+  assert.equal(recallOffsets("clock-session-recall-unknown", "clock-turn-recall-unknown"), undefined);
+  assert.equal(offsetMs("clock-session-recall-unknown", "clock-turn-recall-unknown"), undefined);
+
+  beginTurn("clock-session-recall-none", "clock-turn-recall-none");
+  assert.equal(recallOffsets("clock-session-recall-none", "clock-turn-recall-none"), undefined);
+  // An end mark without a start still leaves recallOffsets undefined.
+  markRecallEnd("clock-session-recall-none", "clock-turn-recall-none");
+  assert.equal(recallOffsets("clock-session-recall-none", "clock-turn-recall-none"), undefined);
+  endTurn("clock-session-recall-none", "clock-turn-recall-none");
+});
+
+test("recall marks measure offsets from the turn start, first mark wins, and endTurn clears them", async () => {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  beginTurn("clock-session-recall", "clock-turn-recall");
+  markRecallStart("clock-session-recall", "clock-turn-recall");
+  const started = recallOffsets("clock-session-recall", "clock-turn-recall");
+  assert.ok(started);
+  assert.equal(typeof started.at, "number");
+  assert.ok(started.at >= 0);
+  // With no end mark yet, end falls back to now.
+  assert.ok(started.end >= started.at);
+
+  await sleep(10);
+  // Second start mark is ignored: at is still the first mark's offset.
+  markRecallStart("clock-session-recall", "clock-turn-recall");
+  markRecallEnd("clock-session-recall", "clock-turn-recall");
+  const ended = recallOffsets("clock-session-recall", "clock-turn-recall");
+  assert.ok(ended);
+  assert.equal(ended.at, started.at);
+  assert.ok(ended.end >= ended.at);
+
+  await sleep(10);
+  // Second end mark is ignored too.
+  markRecallEnd("clock-session-recall", "clock-turn-recall");
+  assert.deepEqual(recallOffsets("clock-session-recall", "clock-turn-recall"), ended);
+
+  endTurn("clock-session-recall", "clock-turn-recall");
+  assert.equal(recallOffsets("clock-session-recall", "clock-turn-recall"), undefined);
+  assert.equal(offsetMs("clock-session-recall", "clock-turn-recall"), undefined);
+  // Marks after the turn ended do not resurrect it or its marks.
+  markRecallStart("clock-session-recall", "clock-turn-recall");
+  assert.equal(recallOffsets("clock-session-recall", "clock-turn-recall"), undefined);
+
+  // Beginning the turn again replaces the entry, marks and all.
+  beginTurn("clock-session-recall", "clock-turn-recall");
+  markRecallStart("clock-session-recall", "clock-turn-recall");
+  assert.ok(recallOffsets("clock-session-recall", "clock-turn-recall"));
+  beginTurn("clock-session-recall", "clock-turn-recall");
+  assert.equal(recallOffsets("clock-session-recall", "clock-turn-recall"), undefined);
+  endTurn("clock-session-recall", "clock-turn-recall");
 });
 
 test("the registry clears wholesale past 200 entries instead of growing without bound", () => {

@@ -8,6 +8,7 @@ import * as repo from "../lib/memory-repo";
 import { isOwner } from "../lib/owner";
 import { saidIn, textOf } from "../lib/said";
 import * as transcripts from "../lib/transcripts";
+import { markRecallEnd, markRecallStart } from "../lib/turn-clock";
 
 type Message = { role: string; content: unknown; kind?: string; metadata?: Record<string, unknown> };
 
@@ -234,11 +235,12 @@ async function peopleCards(said: string, files: { path: string; sha: string }[],
 
 // `said` is empty for guests: notes in folders hold the owner's private details, so they never
 // ride along with a guest's message.
-async function recall(parent: AbortSignal, said: string, sessionId: string, guest?: { heard: string; sender?: string }) {
+async function recall(parent: AbortSignal, said: string, sessionId: string, guest?: { heard: string; sender?: string }, turnId?: string) {
   const startedAt = Date.now();
   const phases: RecallPhases = {};
   const signal = AbortSignal.any([parent, AbortSignal.timeout(RECALL_TIMEOUT_MS)]);
   try {
+    markRecallStart(sessionId, turnId);
     // List the repo and load the recall helpers together, then start the query embedding and
     // the ability-phrase lookup immediately: both overlap the listing and every blob read
     // below instead of running after them. Guests (said empty) start neither, as before.
@@ -289,6 +291,7 @@ async function recall(parent: AbortSignal, said: string, sessionId: string, gues
       { id: "memory-people", content: people ?? "No person cards for this message." },
     ];
   } finally {
+    markRecallEnd(sessionId, turnId);
     // One line per turn so a later observability run can attribute the phases. Phases overlap
     // (the embedding and phrase lookup run during the reads), so they need not sum to totalMs.
     // Logged even when a phase above failed or timed out; a logging failure never breaks a turn.
@@ -310,7 +313,7 @@ const provider = defineMemoryProvider({
         const guest = said || !caller || isScheduleAuth(caller)
           ? undefined
           : { heard: saidIn(ctx.turn.input), sender: caller.authenticator === "slack" ? caller.principalId : undefined };
-        return { messages: await recall(ctx.abortSignal, said, ctx.session.id, guest) };
+        return { messages: await recall(ctx.abortSignal, said, ctx.session.id, guest, ctx.turn?.id) };
       } catch (error) {
         // A broken memory shouldn't take b down; say so and carry on.
         console.error("memory recall failed", error);
