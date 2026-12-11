@@ -142,6 +142,32 @@ test("an ultrafast opt-out in the messages logs deepseek after the messages phas
   assert.equal(logged[0]!.wrap, 0);
 });
 
+test("the global off-until gate logs deepseek with ultrafast:off-until and the deadline", async () => {
+  const offUntil = Date.now() + 60_000;
+  const previousEnv = process.env.B_ULTRAFAST_OFF_UNTIL;
+  process.env.B_ULTRAFAST_OFF_UNTIL = String(offUntil);
+  let lines: string[] = [];
+  try {
+    beginTurn("select-session-f", "select-turn-f");
+    lines = await captureLogs(async () => {
+      const result = await resolveModel(fakeCtx({ sessionId: "select-session-f", turnId: "select-turn-f" }));
+      assert.equal(result.model, "deepseek/deepseek-v4.1-flash");
+      assert.equal(result.reasoning, "none");
+    });
+    endTurn("select-session-f", "select-turn-f");
+  } finally {
+    if (previousEnv === undefined) delete process.env.B_ULTRAFAST_OFF_UNTIL;
+    else process.env.B_ULTRAFAST_OFF_UNTIL = previousEnv;
+  }
+  const logged = modelSelectLines(lines!);
+  assert.equal(logged.length, 1);
+  assert.equal(logged[0]!.model, "deepseek");
+  assert.equal(logged[0]!.ultrafast, "off-until");
+  assert.equal(logged[0]!.offUntil, offUntil);
+  assert.equal(logged[0]!.session, "select-session-f");
+  assert.equal(logged[0]!.turn, "select-turn-f");
+});
+
 test("a throwing console.log never breaks the resolver or changes its result", async () => {
   const original = console.log;
   console.log = () => {

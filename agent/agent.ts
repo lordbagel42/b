@@ -3,7 +3,7 @@ import { defineDynamic } from "eve/models";
 
 import { fireworksCacheProviderOptions } from "./lib/fireworks-cache.js";
 import { createUltrafastFallbackModel } from "./lib/model-fallback.js";
-import { clearDemotion, demoteSession, getDemotionExpiry, rootSessionId, selectUltrafast, ultrafastSwitch } from "./lib/model-selection.js";
+import { clearDemotion, demoteSession, getDemotionExpiry, rootSessionId, selectModel, ultrafastOffUntilFromEnv, ultrafastSwitch } from "./lib/model-selection.js";
 import { offsetMs } from "./lib/turn-clock.js";
 
 // DeepSeek V4.1 Flash reads images too and reasons far less than GLM-5.3-Flash, so replies come back faster.
@@ -35,8 +35,10 @@ const modelSelectLoggedTurns = new Set<string>();
 // answers without reasoning until the turn shows it needs some: b called `think`, or the turn
 // has grown into multi-step tool work. Background workers always reason: nobody waits on them.
 //
-// Model choice, per step (see selectUltrafast in lib/model-selection.ts for the full order):
+// Model choice, per step (see selectModel in lib/model-selection.ts for the full order):
 // - Background workers (the early return below) always use DeepSeek (`model`) exactly as before.
+// - A global kill switch, `B_ULTRAFAST_OFF_UNTIL` (ISO 8601 or epoch ms), keeps every other
+//   conversation on DeepSeek until that instant, then expires by itself with no deploy.
 // - Otherwise ultrafast (Fireworks Nexus, behind the TTFT watchdog in lib/model-fallback.ts) is
 //   the default for every conversation.
 // - The most recent `ultrafast` tool call in the conversation overrides the default:
@@ -97,7 +99,7 @@ export default defineAgent({
     } catch {
       // The turn matters more than the timing line.
     }
-    const logSelect = (selected: string) => {
+    const logSelect = (selected: string, offUntilGate?: { ultrafast: "off-until"; offUntil: number }) => {
       try {
         const key = `${sessionId}:${turnId}`;
         if (modelSelectLoggedTurns.has(key)) return;
@@ -113,6 +115,7 @@ export default defineAgent({
               messages: marks.messages - marks.dispatch,
               wrap: marks.wrap - marks.messages,
               model: selected,
+              ...(offUntilGate ? { ultrafast: offUntilGate.ultrafast, offUntil: offUntilGate.offUntil } : {}),
               session: sessionId,
               turn: turnId,
             }),
@@ -146,14 +149,21 @@ export default defineAgent({
     const { lastUltrafastOn, clearsDemotion } = ultrafastSwitch(messages);
     const rootId = rootSessionId(ctx.session);
     if (clearsDemotion) clearDemotion(rootId);
-    const ultrafast = selectUltrafast({
+    const offUntil = ultrafastOffUntilFromEnv();
+    const decision = selectModel({
       lastUltrafastOn,
       demotedUntil: getDemotionExpiry(rootId),
+      offUntil,
     });
     const reasoning = needsThought ? "provider-default" : "none";
     mark("messages");
-    if (!ultrafast) {
-      logSelect("deepseek");
+    if (!decision.ultrafast) {
+      logSelect(
+        "deepseek",
+        decision.reason === "off-until" && offUntil !== undefined
+          ? { ultrafast: "off-until", offUntil }
+          : undefined,
+      );
       return { model, reasoning };
     }
     const providerOptions = fireworksCacheProviderOptions(ctx.session);
