@@ -132,6 +132,18 @@
     var n = parseInt(h, 16);
     return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + alpha + ")";
   }
+  function alphaOf(color, alpha) {
+    return hexRgba(color, alpha) || ("color-mix(in srgb, " + color + " " + Math.round(alpha * 100) + "%, transparent)");
+  }
+  function lightenTowardWhite(hex, amount) {
+    if (typeof hex !== "string" || hex.charAt(0) !== "#") return null;
+    var h = hex.slice(1);
+    if (h.length === 3) h = h.split("").map(function (c) { return c + c; }).join("");
+    if (h.length !== 6) return null;
+    var n = parseInt(h, 16);
+    function mix(c) { return Math.round(c + (255 - c) * amount); }
+    return "rgb(" + mix((n >> 16) & 255) + "," + mix((n >> 8) & 255) + "," + mix(n & 255) + ")";
+  }
   function palette(theme) {
     return [theme.accent || "#22d3ee", "#a78bfa", "#34d399", "#fbbf24", "#f472b6", "#60a5fa", "#fb923c", "#94a3b8"];
   }
@@ -187,7 +199,7 @@
     if (props.borderColor) { var bc = resolveColor(props.borderColor, theme, null); if (bc) node.style.borderColor = bc; }
     if (props.radius != null) node.style.borderRadius = sizePx(props.radius, null);
     var col = resolveColor(props.color, theme, null);
-    if (col) node.style.color = col;
+    if (col && !node.__bPreserveColor) node.style.color = col;
     if (props.opacity != null) node.style.opacity = String(props.opacity);
     var w = dimValue(props.width); if (w) node.style.width = w;
     var h = dimValue(props.height); if (h) node.style.height = h;
@@ -429,7 +441,7 @@
         n.appendChild(ic);
       }
       if (p.label != null && p.label !== "") {
-        var lab = labelStyle(el("div"), p, ctx.theme);
+        var lab = labelStyle(el("div"), { size: p.labelSize != null ? p.labelSize : 14, color: p.labelColor }, ctx.theme);
         lab.textContent = String(p.label);
         n.appendChild(lab);
       }
@@ -467,11 +479,26 @@
       var n = el("span");
       n.style.display = "inline-flex"; n.style.alignItems = "center"; n.style.gap = "6px";
       n.style.alignSelf = "flex-start";
-      var accent = resolveColor(p.color, ctx.theme, null) || ctx.theme.accent || "var(--accent)";
+      // The badge's text colour is computed here (tint + lightened text below); keep the
+      // generic applyCommon pass from overwriting it with the raw props.color again.
+      n.__bPreserveColor = true;
+      var themeTokens = { muted: 1, accent: 1, primary: 1, text: 1, white: 1, body: 1 };
+      var explicitColor = p.color != null && p.color !== "" ? resolveColor(p.color, ctx.theme, null) : null;
       var bg = resolveColor(p.background || p.bg, ctx.theme, null);
-      n.style.background = bg || hexRgba(ctx.theme.accent, 0.16) || "rgba(34,211,238,.16)";
-      n.style.color = bg ? (resolveColor(p.textColor, ctx.theme, null) || "#fff") : accent;
-      if (!bg) n.style.border = "1px solid " + (hexRgba(ctx.theme.accent, 0.45) || "rgba(34,211,238,.45)");
+      var textColor = resolveColor(p.textColor, ctx.theme, null);
+      if (explicitColor && !bg) {
+        // An explicit colour means "tint it": translucent fill, same-colour border, and
+        // text lightened toward white so a dark hex stays readable on the dark panel.
+        // A theme token instead keeps the accent for its text.
+        n.style.background = alphaOf(explicitColor, 0.18);
+        n.style.color = textColor || (themeTokens[String(p.color)] ? (ctx.theme.accent || "var(--accent)") : (lightenTowardWhite(explicitColor, 0.55) || explicitColor));
+        n.style.border = "1px solid " + alphaOf(explicitColor, 0.45);
+      } else {
+        var accent = explicitColor || ctx.theme.accent || "var(--accent)";
+        n.style.background = bg || hexRgba(ctx.theme.accent, 0.16) || "rgba(34,211,238,.16)";
+        n.style.color = textColor || (bg ? "#fff" : accent);
+        if (!bg) n.style.border = "1px solid " + (hexRgba(ctx.theme.accent, 0.45) || "rgba(34,211,238,.45)");
+      }
       n.style.borderRadius = sizePx(p.radius, "999px");
       n.style.padding = p.padding != null ? sizePx(p.padding, null) : "4px 12px";
       n.style.fontSize = sizePx(p.size, "15px");
@@ -870,13 +897,21 @@
     var ext = dataExtent(series);
     var lo = p.min != null ? num(p.min, ext[0]) : ext[0];
     var hi = p.max != null ? num(p.max, ext[1]) : ext[1];
+    // Pad each auto side of the domain by ~6% of the span so a series (and its
+    // last-point label) never runs into the frame or the top gridline. An explicit
+    // min/max is still honoured exactly on the side it was given.
+    var domainSpan = hi - lo;
+    if (domainSpan > 0) {
+      if (p.min == null) lo -= domainSpan * 0.06;
+      if (p.max == null) hi += domainSpan * 0.06;
+    }
     var n = Math.max(categories.length, 1);
     series.forEach(function (s) { n = Math.max(n, s.values.length); });
     if (!categories.length) categories = Array.from({ length: n }, function (_, i) { return String(i); });
     var scale = niceScale(lo, hi);
     var H = Math.max(180, Math.min(560, num(p.height, 320) || 320));
     var W = 800;
-    var left = p.yLabel ? 74 : 56, right = 20, top = 18, bottom = p.xLabel ? 54 : 36;
+    var left = p.yLabel ? 74 : 56, right = 20, top = 26, bottom = p.xLabel ? 54 : 36;
     var plotW = W - left - right, plotH = H - top - bottom;
     var xFor = function (i) { return n <= 1 ? left + plotW / 2 : left + (i / (n - 1)) * plotW; };
     var yFor = function (v) { return top + (1 - (v - scale.lo) / (scale.hi - scale.lo)) * plotH; };
@@ -946,8 +981,12 @@
             var lx = xFor(j), ly = yFor(s.values[j]);
             var label = fmt(s.values[j]) + (p.unit ? String(p.unit) : "");
             var anchorEnd = lx > left + plotW - 110;
+            // Keep the label inside the plot: clamped below the top edge (never above
+            // `top`, where the card padding would clip it) and above the x-axis labels.
+            // The padded domain already keeps the point itself off both edges.
+            var labelY = Math.max(plotTop + 13, Math.min(plotBottom - 4, ly - 10));
             svg += '<circle cx="' + lx.toFixed(1) + '" cy="' + ly.toFixed(1) + '" r="5" fill="' + esc(col) + '" stroke="#0a0e14" stroke-width="2"/>';
-            svg += '<text x="' + (lx + (anchorEnd ? -9 : 9)).toFixed(1) + '" y="' + Math.max(15, ly - 10).toFixed(1) + '" text-anchor="' + (anchorEnd ? "end" : "start") + '" font-size="15" font-weight="700" fill="' + esc(col) + '">' + esc(label) + "</text>";
+            svg += '<text x="' + (lx + (anchorEnd ? -9 : 9)).toFixed(1) + '" y="' + labelY.toFixed(1) + '" text-anchor="' + (anchorEnd ? "end" : "start") + '" font-size="15" font-weight="700" fill="' + esc(col) + '">' + esc(label) + "</text>";
             break;
           }
         }
