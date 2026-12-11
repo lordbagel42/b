@@ -70,6 +70,70 @@ test("the title is the message's first line, trimmed to ~80 characters", () => {
   assert.equal(reportTitle("a".repeat(300)).endsWith("…"), true);
 });
 
+test("a title that fits is left byte for byte, including exactly at the cap", () => {
+  assert.equal(reportTitle("the printer integration is on fire"), "the printer integration is on fire");
+  // 80 characters is still "fits": the cap only bites past it.
+  assert.equal(reportTitle("a".repeat(80)), "a".repeat(80));
+  assert.equal(reportTitle(`  ${"b".repeat(78)}  `), "b".repeat(78));
+  // A message of nothing but whitespace has no line to title, so it gets the fallback.
+  assert.equal(reportTitle("   \n\t\n   "), "a Slack message with no text");
+});
+
+test("a long title cuts at a word boundary, not mid-word, with nothing dangling", () => {
+  const said = "the tool i have updates the body but has no way to touch the edit history, and this is what it should say";
+  const title = reportTitle(said);
+  // The old cut gave "...edit history, and…": a stray comma and a conjunction pointing at nothing.
+  assert.equal(title, "the tool i have updates the body but has no way to touch the edit history…");
+  // The kept part is a real prefix, and the cut landed on a space in the original.
+  const kept = title.slice(0, -1);
+  assert.ok(said.startsWith(kept));
+  assert.ok(/[\s,;:\-]/.test(said.charAt(kept.length)), JSON.stringify(said.charAt(kept.length)));
+  assert.equal(/[,;:\-]\s*$/.test(kept), false);
+  assert.equal(/\s(and|but|or|the|a|to|of|with|that|which)$/i.test(kept), false);
+  // No space crept in before the ellipsis.
+  assert.equal(/\s…$/.test(title), false);
+});
+
+test("a cut that leaves a chain of dangling bits is stripped back to a whole phrase", () => {
+  // "..., and" in the source, plus a stray ellipsis the cut could double up on.
+  assert.equal(
+    reportTitle("the tool i have updates the body but has no way to touch the edit history, and... this is what it should say"),
+    "the tool i have updates the body but has no way to touch the edit history…",
+  );
+  const chained = reportTitle("so the thing is, and but or the a to of with that which, then it goes on for a while longer here");
+  assert.equal(chained, "so the thing is, and but or the a to of with that which, then it goes…");
+  assert.equal(chained.replace(/…$/, "").endsWith("which"), false);
+});
+
+test("no title is over 80 characters, ends in exactly one ellipsis, or stops on a dangling word", () => {
+  const long = [
+    "the printer integration is on fire and everything else is broken too please look at it now",
+    "so the thing is, and but or the a to of with that which, then it goes on for a while longer here",
+    "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen",
+    `prefix ${"word ".repeat(40)}`,
+    "i have: a thing; then another, and yet another one that runs on well past the cap for sure",
+  ];
+  for (const text of long) {
+    const title = reportTitle(text);
+    const kept = title.slice(0, -1);
+    assert.ok(title.length <= 80, `${title.length} characters is over the cap: ${title}`);
+    assert.ok(title.endsWith("…"), `no ellipsis: ${title}`);
+    assert.equal(title.includes(" …"), false, `space before the ellipsis: ${title}`);
+    assert.equal(kept.endsWith("…"), false, `doubled ellipsis: ${title}`);
+    assert.equal(/[,;:\-]\s*$/.test(kept), false, `dangling punctuation: ${title}`);
+    assert.equal(/\s(and|but|or|the|a|to|of|with|that|which)$/i.test(kept), false, `dangling word: ${title}`);
+    assert.ok(text.startsWith(kept), `not a prefix of the message: ${title}`);
+  }
+});
+
+test("a single word longer than the cap is the one allowed mid-word cut", () => {
+  const url = `https://example.com/${"a".repeat(200)}`;
+  assert.equal(reportTitle(url), `${url.slice(0, 79)}…`);
+  assert.equal(reportTitle("x".repeat(200)), `${"x".repeat(79)}…`);
+  // A hash pasted with nothing else on the line keeps its 80-character ceiling.
+  assert.equal(reportTitle(`#${"9".repeat(120)}`).length, 80);
+});
+
 test("details carry the text, the author, the permalink, and the thread root", () => {
   const details = reportDetails({
     channelId: "C123",
@@ -109,6 +173,24 @@ test("the DM notice is the report id, one line, and the link, and nothing else",
   const empty = dmNotice({ reportId: "r_x", channelId: "C9", ts: "1.2", text: "" });
   assert.match(empty, /a message in <#C9>/);
   assert.match(empty, /no permalink \(channel C9, ts 1\.2\)/);
+});
+
+test("the DM snippet cuts on a word too, so the notice and the title read the same way", () => {
+  const said = "the tool i have updates the body but has no way to touch the edit history, and this is what it should say";
+  const notice = dmNotice({ reportId: "r_x", channelId: "C9", ts: "1.2", text: said });
+  const line = notice.split("\n")[1]!;
+  // Under 120 the whole line survives, exactly as it did before.
+  assert.equal(line, `"${said}" in <#C9>`);
+
+  const longer = `${said} ${"and then some more detail that keeps going ".repeat(6)}`;
+  const snippet = dmNotice({ reportId: "r_x", channelId: "C9", ts: "1.2", text: longer }).split("\n")[1]!;
+  const cut = snippet.slice(1, snippet.lastIndexOf('"'));
+  assert.ok(cut.length <= 120, `${cut.length} is over the snippet cap`);
+  assert.ok(cut.endsWith("…"));
+  assert.equal(/\s…$/.test(cut), false);
+  assert.equal(/[,;:\-]\s*…$/.test(cut), false);
+  assert.equal(/\s(and|but|or|the|a|to|of|with|that|which)\s*…$/i.test(cut), false, cut);
+  assert.ok(longer.startsWith(cut.slice(0, -1)));
 });
 
 test("the owner's :bug: files one report and DMs it to the owner, not the thread", async () => {
