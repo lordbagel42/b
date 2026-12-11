@@ -38,6 +38,9 @@ const db = () =>
     alter table b_report alter column session_id drop not null;`,
   );
 
+/** The reports table's connection, for code that lives outside this module (report-title-backfill). */
+export const reportsDb = () => db();
+
 const row = (r: any): Report => ({
   id: r.id,
   kind: r.kind,
