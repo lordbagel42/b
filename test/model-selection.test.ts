@@ -11,9 +11,12 @@ import { test } from "node:test";
 import {
   DEMOTION_MS,
   clearDemotion,
+  clearUltrafastSwitchMemory,
   demoteSession,
   getDemotionExpiry,
   parseUltrafastOffUntil,
+  rememberedUltrafastOn,
+  rememberUltrafastSwitch,
   rootSessionId,
   selectModel,
   selectUltrafast,
@@ -189,10 +192,14 @@ const toolResult = () => ({
 });
 const assistantText = (text: string) => ({ role: "assistant" as const, content: [{ type: "text" as const, text }] });
 
-// The same steps agent.ts takes per step: read the switch state, clear the demotion
-// only when told to, then select.
+// The same steps agent.ts takes per step: read the switch state, remember it when
+// history has one (an `on: true` clears the memory), fall back to the remembered
+// value when history has none (the post-compaction case), clear the demotion only
+// when told to, then select.
 function selectForMessages(messages: Parameters<typeof ultrafastSwitch>[0], rootId: string, now: number) {
-  const { lastUltrafastOn, clearsDemotion } = ultrafastSwitch(messages);
+  const { lastUltrafastOn: historyUltrafastOn, clearsDemotion } = ultrafastSwitch(messages);
+  if (historyUltrafastOn !== undefined) rememberUltrafastSwitch(rootId, historyUltrafastOn);
+  const lastUltrafastOn = historyUltrafastOn ?? rememberedUltrafastOn(rootId);
   if (clearsDemotion) clearDemotion(rootId);
   return {
     lastUltrafastOn,
@@ -265,4 +272,91 @@ test("no ultrafast call yet in the current turn clears nothing; a same-turn on:t
   assert.equal(result.clearsDemotion, true);
   assert.equal(result.lastUltrafastOn, true);
   assert.equal(result.ultrafast, true);
+});
+
+// --- Remembered switch across compaction (mirrors the agent.ts wiring) ---
+
+test("opt-out seen, then history compacted so the call is gone: still deepseek", () => {
+  const rootId = "sel-compacted-1";
+  clearUltrafastSwitchMemory(rootId);
+  const before = selectForMessages(
+    [userMessage("slow down"), assistantUltrafast(false), toolResult()],
+    rootId,
+    1_000,
+  );
+  assert.equal(before.lastUltrafastOn, false);
+  assert.equal(before.ultrafast, false);
+  assert.equal(rememberedUltrafastOn(rootId), false);
+
+  // Compaction replaced the older messages (including the ultrafast call) with a
+  // summary, so history now has no switch at all.
+  const compacted = [assistantText("[summary of earlier turns]"), userMessage("continue")];
+  assert.deepEqual(ultrafastSwitch(compacted), { lastUltrafastOn: undefined, clearsDemotion: false });
+  const after = selectForMessages(compacted, rootId, 1_000);
+  assert.equal(after.lastUltrafastOn, false);
+  assert.equal(after.ultrafast, false);
+  clearUltrafastSwitchMemory(rootId);
+});
+
+test("opt-out seen, then on:true in a later turn: ultrafast, and the remembered value is cleared", () => {
+  const rootId = "sel-compacted-2";
+  clearUltrafastSwitchMemory(rootId);
+  const optedOut = selectForMessages(
+    [userMessage("slow down"), assistantUltrafast(false), toolResult()],
+    rootId,
+    1_000,
+  );
+  assert.equal(optedOut.lastUltrafastOn, false);
+  assert.equal(optedOut.ultrafast, false);
+  assert.equal(rememberedUltrafastOn(rootId), false);
+
+  const backOn = selectForMessages(
+    [
+      userMessage("slow down"),
+      assistantUltrafast(false),
+      toolResult(),
+      userMessage("faster again"),
+      assistantUltrafast(true),
+      toolResult(),
+    ],
+    rootId,
+    1_000,
+  );
+  assert.equal(backOn.lastUltrafastOn, true);
+  assert.equal(backOn.ultrafast, true);
+  // on:true cleared the memory, so a later switch-less (e.g. compacted) history
+  // stays on the ultrafast default rather than reviving the old opt-out.
+  assert.equal(rememberedUltrafastOn(rootId), undefined);
+  const switchLess = selectForMessages([assistantText("[summary]"), userMessage("continue")], rootId, 1_000);
+  assert.equal(switchLess.lastUltrafastOn, undefined);
+  assert.equal(switchLess.ultrafast, true);
+  clearUltrafastSwitchMemory(rootId);
+});
+
+test("nothing in history and nothing remembered: ultrafast, unchanged default", () => {
+  const rootId = "sel-compacted-3";
+  clearUltrafastSwitchMemory(rootId);
+  assert.equal(rememberedUltrafastOn(rootId), undefined);
+  const result = selectForMessages([userMessage("hi"), assistantText("hello")], rootId, 1_000);
+  assert.equal(result.lastUltrafastOn, undefined);
+  assert.equal(result.ultrafast, true);
+  // No root id remembers or recalls anything either.
+  rememberUltrafastSwitch(undefined, false);
+  assert.equal(rememberedUltrafastOn(undefined), undefined);
+});
+
+test("history that still contains on:false: identical to today's behavior", () => {
+  const rootId = "sel-compacted-4";
+  clearUltrafastSwitchMemory(rootId);
+  const messages = [userMessage("slow down"), assistantUltrafast(false), toolResult(), assistantText("done")];
+  const result = selectForMessages(messages, rootId, 1_000);
+  assert.equal(result.lastUltrafastOn, false);
+  assert.equal(result.ultrafast, false);
+  assert.deepEqual(selectModel({ lastUltrafastOn: result.lastUltrafastOn, now: 1_000 }), {
+    ultrafast: false,
+    reason: "opt-out",
+  });
+  // Repeated steps over the same history stay on DeepSeek.
+  assert.equal(selectForMessages(messages, rootId, 1_000).ultrafast, false);
+  clearUltrafastSwitchMemory(rootId);
 });

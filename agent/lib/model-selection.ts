@@ -179,3 +179,36 @@ export function getDemotionExpiry(rootId: string | undefined, now: number = Date
   }
   return expiry;
 }
+
+// A conversation's `ultrafast(on: false)` opt-out lives in the message history, and
+// compaction rewrites that history, dropping the assistant message that carried the
+// tool call — so without a memory of its own the opt-out would silently disappear
+// mid-conversation and the session would flip back to ultrafast. Remembering the last
+// switch seen solves the observed case: history still wins when it has a switch, an
+// explicit `on: true` clears the remembered value (so a conversation can always be
+// switched back on, and a later switch-less history stays on the ultrafast default),
+// and only when history has no switch — the post-compaction case — is the remembered
+// value used.
+//
+// This stickiness is best-effort in-process state, like the demotion map above: a Map
+// keyed by the session's root session id. Serverless instances are not shared, so a
+// switch recorded on one instance may not be seen by a later step that lands on
+// another instance, and it may not stick across instances at all. That is accepted:
+// this fixes the same-instance mid-turn case, which is the observed one, and when the
+// memory is not there the history/default rules apply exactly as before.
+const ultrafastOnBySession = new Map<string, boolean>();
+
+export function rememberUltrafastSwitch(rootId: string | undefined, on: boolean): void {
+  if (!rootId) return;
+  if (on) ultrafastOnBySession.delete(rootId);
+  else ultrafastOnBySession.set(rootId, on);
+}
+
+export function rememberedUltrafastOn(rootId: string | undefined): boolean | undefined {
+  if (!rootId) return undefined;
+  return ultrafastOnBySession.get(rootId);
+}
+
+export function clearUltrafastSwitchMemory(rootId: string | undefined): void {
+  if (rootId) ultrafastOnBySession.delete(rootId);
+}
