@@ -25,6 +25,9 @@ export const mcpServers = {
     auth: envToken("ATOM_API_TOKEN", "Atom"),
     protocolVersionDiscovery: false,
   },
+  // Amp's Puck (ampcode.com/mcp): talk to Puck, start and steer the owner's Amp agents, list orbs.
+  // OAuth only, through Vercel Connect's CIMD client (connector ampcode.com/amp).
+  amp: { url: "https://ampcode.com/mcp", auth: connect({ connector: "ampcode.com/amp", createSubject: ownerSubject }) },
   executor: { url: "https://mcp.executor.sh/mcp", auth: connect({ connector: "mcp.executor.sh/b-executor", createSubject: ownerSubject }) },
   github: {
     url: "https://api.githubcopilot.com/mcp/x/all",
