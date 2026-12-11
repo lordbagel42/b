@@ -41,7 +41,9 @@ Components and props:
 - Button { id, label, style?: "default"|"primary"|"danger", value? }: when clicked, you get a message saying which button was pressed.
 - LinkButton { label, url }
 
-The card appears as its own message, in this thread unless you set channel. If the tool returns issues, fix the spec and call it again.`,
+The card appears as its own message, in this thread unless you set channel. If the tool returns issues, fix the spec and call it again.
+
+Text and Field content takes Slack markdown, so name a channel as <#C08T6CY7S10> (it shows the channel's name and clicks) and a message as its permalink, https://hackclub.slack.com/archives/C08T6CY7S10/p1796973139817189. slack_link builds both from a channel name or ID and a ts; never put a bare channel ID or a bare ts in a card.`,
   // All required, with "" for here: DeepSeek drops optional arguments.
   inputSchema: z.object({
     elements: z.array(element).min(1),
