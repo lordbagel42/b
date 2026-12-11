@@ -9,7 +9,12 @@
 // verifier), and an unsigned request never gets this far.
 //
 // Trigger: reaction_added, reaction exactly "bug", the reactor is the owner, on a message. Guests
-// get nothing (no report, no reply). reaction_removed and every other emoji are ignored.
+// get nothing (no report, no notice). reaction_removed and every other emoji are ignored.
+//
+// The notice is a DM to the owner with the new report id and a link back to the message they
+// reacted to (owner request, 2026-12-10: "the bug report notice is dmed to me in slack with a link
+// to the message i reacted to rather than in the thread"). The old in-thread line survives only as
+// a fallback for when Slack refuses the DM.
 
 import { ownerSlackId, slackAuth } from "./owner.js";
 import { db as open } from "./db.js";
@@ -40,6 +45,23 @@ export function reportTitle(text: string): string {
     .find((l) => l.length > 0);
   if (!line) return "a Slack message with no text";
   return line.length > 80 ? `${line.slice(0, 79).trimEnd()}…` : line;
+}
+
+/**
+ * What the owner gets by DM: two or three short lines, so it reads and copies on a phone. The
+ * report id, one line of the message, and the link back to it. `<#C…>` renders as the channel name.
+ */
+export function dmNotice(r: { reportId: string; channelId: string; ts: string; text: string; permalink?: string }): string {
+  const line = r.text
+    .split("\n")
+    .map((l) => l.trim())
+    .find((l) => l.length > 0);
+  const snippet = line && line.length > 120 ? `${line.slice(0, 119).trimEnd()}…` : line;
+  return [
+    `:bug: filed as \`${r.reportId}\``,
+    snippet ? `"${snippet}" in <#${r.channelId}>` : `a message in <#${r.channelId}>`,
+    r.permalink ?? `no permalink (channel ${r.channelId}, ts ${r.ts})`,
+  ].join("\n");
 }
 
 export type ReactedMessageContent = {
@@ -156,6 +178,15 @@ async function permalink(slack: SlackApi, channelId: string, ts: string) {
   }
 }
 
+/** DMs the owner, opening the DM first so it works even if b has never written to them. Throws when
+ * Slack refuses, so the caller can fall back instead of leaving the reaction silent. */
+async function dmOwner(slack: SlackApi, ownerId: string, markdown: string) {
+  const opened = (await call(slack, "conversations.open", { users: ownerId })) as { channel?: { id?: string } };
+  const channel = opened.channel?.id;
+  if (!channel) throw new Error("Slack conversations.open returned no DM channel");
+  await call(slack, "chat.postMessage", { channel, text: markdown, unfurl_links: false, unfurl_media: false });
+}
+
 // One row per reacted message, so a Slack redelivery (or me reacting twice) files once.
 const db = () =>
   open(
@@ -192,8 +223,8 @@ export type BugReactionResult =
   | { status: "filed"; reportId: string };
 
 /**
- * Files the report and leaves one line in the message's thread. `claim`/`file` are injectable so the
- * filter and dedupe can be tested without Postgres or the issue webhook.
+ * Files the report and DMs the owner the notice. `claim`/`file` are injectable so the filter and
+ * dedupe can be tested without Postgres or the issue webhook.
  */
 export async function handleBugReaction(input: {
   event: Record<string, unknown>;
@@ -203,8 +234,9 @@ export async function handleBugReaction(input: {
   finish?: (channelId: string, ts: string, reportId: string | null) => Promise<void>;
   file?: typeof submitReport;
 }): Promise<BugReactionResult> {
-  const target = bugReactionTarget(input.event, input.ownerId ?? ownerSlackId);
-  if (!target) return { status: "ignored", reason: "not the owner reacting with :bug: on a message" };
+  const owner = input.ownerId ?? ownerSlackId;
+  const target = bugReactionTarget(input.event, owner);
+  if (!target || !owner) return { status: "ignored", reason: "not the owner reacting with :bug: on a message" };
 
   const claim = input.claim ?? claimReaction;
   const finish = input.finish ?? finishReaction;
@@ -213,6 +245,8 @@ export async function handleBugReaction(input: {
   if (!(await claim(target.channelId, target.ts))) return { status: "duplicate" };
 
   let reportId: string;
+  let text = "";
+  let link: string | undefined;
   try {
     const { message, threadTs, threadRootText } = await readReactedMessage(input.slack, target.channelId, target.ts);
     const content = {
@@ -225,13 +259,15 @@ export async function handleBugReaction(input: {
       threadTs,
       threadRootText,
     };
+    text = content.text;
+    link = content.permalink;
     reportId = await file({
       kind: "bug",
       title: reportTitle(content.text),
       details: reportDetails(content),
       // No session: the reaction isn't a conversation turn. Status updates about it go to the owner.
       sessionId: null,
-      auth: slackAuth(input.ownerId ?? ownerSlackId),
+      auth: slackAuth(owner),
       idempotencyKey: `bug-reaction:${target.channelId}:${target.ts}`,
       where: { channelId: target.channelId, threadTs: threadTs ?? target.ts, source: "slack :bug: reaction" },
     });
@@ -242,18 +278,24 @@ export async function handleBugReaction(input: {
   }
 
   await finish(target.channelId, target.ts, reportId);
-  // One line back in the thread, so the reaction visibly did something. A channel b can't post in
-  // stays silent.
+  // The notice is a DM, inside the same claim guard as the filing above, so a second reaction on the
+  // same message sends nothing. If the DM is refused, say so in the log and fall back to the old
+  // in-thread line: a reaction should never do nothing at all.
   try {
-    await call(input.slack, "chat.postMessage", {
-      channel: target.channelId,
-      thread_ts: target.ts,
-      text: `filed as ${reportId}`,
-      unfurl_links: false,
-      unfurl_media: false,
-    });
-  } catch {
-    // Already filed; a missing acknowledgement is not worth a retry.
+    await dmOwner(input.slack, owner, dmNotice({ reportId, channelId: target.channelId, ts: target.ts, text, permalink: link }));
+  } catch (error) {
+    console.error(`bug-reaction: couldn't DM the notice for ${reportId}, falling back to the thread:`, error);
+    try {
+      await call(input.slack, "chat.postMessage", {
+        channel: target.channelId,
+        thread_ts: target.ts,
+        text: `filed as ${reportId}`,
+        unfurl_links: false,
+        unfurl_media: false,
+      });
+    } catch {
+      // Both notices refused; the report is filed, which is what matters.
+    }
   }
   return { status: "filed", reportId };
 }
