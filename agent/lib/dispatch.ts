@@ -26,6 +26,12 @@ export async function dispatchModel(ctx: DynamicModelContext) {
       const { onlyText } = await import("./said.js");
       const { findPhrase, phraseOf } = await import("./abilities.js");
       const text = onlyText(input);
+      // A routine that replays an ability (schedules/routines.ts). Only a routine's own auth can ask.
+      if (caller.attributes.via === "routine") {
+        const { ROUTINE_ABILITY_LINE } = await import("./routines.js");
+        const line = text?.match(ROUTINE_ABILITY_LINE);
+        return line ? { phrase: "", slug: line[1]!, args: JSON.parse(line[2]!) as Record<string, unknown>, reply: "" } : null;
+      }
       const phrase = text && phraseOf(text);
       return phrase ? await findPhrase(phrase) : null;
     })
