@@ -1,6 +1,8 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
+import { isOwner } from "../lib/owner";
+
 const element = z.object({
   id: z.string().min(1).optional().describe("Unique id; required on any element a parent lists as a child."),
   type: z.enum([
@@ -39,13 +41,28 @@ Components and props:
 - Button { id, label, style?: "default"|"primary"|"danger", value? }: when clicked, you get a message saying which button was pressed.
 - LinkButton { label, url }
 
-The card appears as its own message. If the tool returns issues, fix the spec and call it again.`,
-  inputSchema: z.object({ elements: z.array(element).min(1) }),
+The card appears as its own message, in this thread unless you set channel. If the tool returns issues, fix the spec and call it again.`,
+  // All required, with "" for here: DeepSeek drops optional arguments.
+  inputSchema: z.object({
+    elements: z.array(element).min(1),
+    channel: z
+      .string()
+      .describe('Post somewhere else on Slack: a channel ID like C08T6CY7S10, or a user ID like U08R4KDL6UF for their DM. "" for this thread. Only your owner can send cards elsewhere.'),
+    thread_ts: z.string().describe('With channel: the ts of a thread to reply in. "" to post top-level.'),
+  }),
   availableInSubagents: false,
   label: { start: () => "Drawing a card" },
-  async execute({ elements }, ctx) {
+  async execute({ elements, channel, thread_ts }, ctx) {
     const { slackBot, slackThreadId } = await import("../lib/slack-bot.js");
-    const threadId = await slackThreadId(ctx.channel?.metadata);
+    const target = channel.trim();
+    if (target && !isOwner(ctx.session.auth.current)) return { posted: false, issues: ["Only your owner can have you post cards elsewhere."] };
+    if (target && !/^[CDGUW][A-Z0-9]+$/.test(target)) return { posted: false, issues: [`${target} isn't a Slack channel or user ID.`] };
+    if (thread_ts.trim() && !/^\d+\.\d+$/.test(thread_ts.trim())) return { posted: false, issues: [`${thread_ts} isn't a message ts.`] };
+    const threadId = !target
+      ? await slackThreadId(ctx.channel?.metadata)
+      : /^[UW]/.test(target)
+        ? (await (await slackBot()).openDM(target)).id
+        : `slack:${target}:${thread_ts.trim()}`;
     if (!threadId) {
       return { posted: false, issues: ["Cards only work in chat threads; answer with text here."] };
     }
