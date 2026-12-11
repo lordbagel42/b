@@ -22,6 +22,10 @@ import { submitReport } from "./reports.js";
 
 export const BUG_REACTION = "bug";
 
+// What details says where the message's text would be, when it had none. reportDetails writes it and
+// the title backfill reads it back, so the two agree on the placeholder.
+export const NO_TEXT = "(no text: see the attachments in Slack)";
+
 // Slack's reaction_added payload, narrowed to the fields that matter. Everything else passes through
 // untouched.
 export type ReactedMessage = { channelId: string; ts: string };
@@ -37,76 +41,30 @@ export function bugReactionTarget(event: Record<string, unknown>, ownerId: strin
   return { channelId: item.channel, ts: item.ts };
 }
 
-/** The report title's cap, ellipsis included. The stored title never grows past what it already was. */
-export const TITLE_LIMIT = 80;
-
-const ELLIPSIS = "…";
-
-// Punctuation that leaves a phrase hanging when a cut lands right after it.
-const TRAILING_PUNCTUATION = /[,;:\-–—]+$/;
-
-// Words that make a title read unfinished when they're the last thing in it.
-const DANGLING_WORDS = new Set([
-  "a", "an", "and", "but", "of", "or", "the", "to", "that", "which", "with",
-  "as", "at", "by", "for", "from", "in", "into", "is", "it", "on", "so", "than", "then",
-]);
-
-function lastSpace(input: string): number {
-  return Math.max(input.lastIndexOf(" "), input.lastIndexOf("\t"));
-}
-
-/** Strips what a cut left dangling: extra spaces, a duplicated ellipsis, punctuation, a last word
- *  like "and" or "the". Runs until nothing changes, so "…, and" can't leave an "or" behind. */
-function tidyEnd(input: string): string {
-  let cut = input.trimEnd();
-  for (;;) {
-    const before = cut;
-    cut = cut.replace(/(?:\.\.\.|…)+$/, "").trimEnd();
-    cut = cut.replace(TRAILING_PUNCTUATION, "").trimEnd();
-    const space = lastSpace(cut);
-    if (space > 0 && DANGLING_WORDS.has(cut.slice(space + 1).toLowerCase())) cut = cut.slice(0, space).trimEnd();
-    if (cut === before) return cut;
-  }
-}
-
-/**
- * Cuts text to at most `limit` characters including the trailing ellipsis, at a word boundary, then
- * tidies the end so the title reads like a phrase instead of stopping mid-word on "and…". A single
- * word longer than the limit (a URL, a hash) is the one case where a mid-word cut is unavoidable.
- */
-function clipToWords(text: string, limit: number): string {
-  if (text.length <= limit) return text;
-  const room = limit - ELLIPSIS.length;
-  const head = text.slice(0, room);
-  const space = lastSpace(head);
-  const cut = space > 0 ? tidyEnd(head.slice(0, space)) : "";
-  // Nothing left to keep means no boundary to cut at: take the hard cut rather than return "…".
-  if (!cut) return `${head.trimEnd()}${ELLIPSIS}`;
-  return `${cut}${ELLIPSIS}`;
-}
-
-/** One line of the message, at most 80 characters, cut at a word boundary. Falls back when there's
- *  no text to read. */
-export function reportTitle(text: string): string {
-  const line = text
+/** The message's first line with something in it, trimmed, or undefined when there is none. */
+function firstLine(text: string): string | undefined {
+  return text
     .split("\n")
     .map((l) => l.trim())
     .find((l) => l.length > 0);
-  if (!line) return "a Slack message with no text";
-  return clipToWords(line, TITLE_LIMIT);
 }
 
 /**
- * What the owner gets by DM: two or three short lines, so it reads and copies on a phone. The
- * report id, one line of the message, and the link back to it. `<#C…>` renders as the channel name.
+ * The message's whole first line, trimmed, with no length limit and no ellipsis (owner request,
+ * 2026-12-11: "i would rather just not see it get cut at all"). A long title reads better than a
+ * clipped one, so nothing here ever cuts. Falls back when there's no text to read.
+ */
+export function reportTitle(text: string): string {
+  return firstLine(text) ?? "a Slack message with no text";
+}
+
+/**
+ * What the owner gets by DM: the report id, one line of the message, and the link back to it.
+ * `<#C…>` renders as the channel name. The line is the whole first line, the same one the title
+ * uses, because the owner doesn't want the message cut here either.
  */
 export function dmNotice(r: { reportId: string; channelId: string; ts: string; text: string; permalink?: string }): string {
-  const line = r.text
-    .split("\n")
-    .map((l) => l.trim())
-    .find((l) => l.length > 0);
-  // The same word-boundary cut as the title, a bit longer: the DM's snippet should end on a word too.
-  const snippet = line ? clipToWords(line, 120) : undefined;
+  const snippet = firstLine(r.text);
   return [
     `:bug: filed as \`${r.reportId}\``,
     snippet ? `"${snippet}" in <#${r.channelId}>` : `a message in <#${r.channelId}>`,
@@ -132,7 +90,7 @@ export function reportDetails(m: ReactedMessageContent): string {
     "Filed from raygen's :bug: reaction on a Slack message.",
     "",
     `Message from ${who} in ${m.channelId}:`,
-    m.text.trim() || "(no text: see the attachments in Slack)",
+    m.text.trim() || NO_TEXT,
     "",
     ...(m.threadRootText
       ? [`Thread root: ${m.threadRootText.trim().split("\n")[0]?.slice(0, 300) ?? ""}`, ""]
