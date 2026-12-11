@@ -8,6 +8,12 @@ import { test } from "node:test";
 import agent from "../agent/agent.ts";
 import { beginTurn, endTurn } from "../agent/lib/turn-clock.ts";
 
+// Hermetic suite: the resolver reads `B_ULTRAFAST_OFF_UNTIL` from `process.env` on
+// every call, and on Vercel the build environment carries the project's production
+// env vars — so an ambient kill switch must not change what these tests assert.
+// Clear it before any test runs; the gate test below sets (and restores) its own.
+delete process.env.B_ULTRAFAST_OFF_UNTIL;
+
 // eve keeps the defineDynamic function on its sentinel under this cross-instance symbol;
 // there is no public evaluator export on the eve/models entry.
 const resolveModel = (agent as { model: Record<symbol, (ctx: never) => Promise<Record<string, unknown>>> }).model[
@@ -58,6 +64,13 @@ function modelSelectLines(lines: string[]): Record<string, unknown>[] {
 }
 
 const PHASES = ["import", "dispatch", "messages", "wrap"] as const;
+
+test("suite starts hermetic: B_ULTRAFAST_OFF_UNTIL is unset", () => {
+  // If the delete at the top of this file goes away, this fails on purpose on any
+  // machine that happens to carry the production kill switch, instead of the
+  // resolver tests below silently asserting against the ambient env.
+  assert.equal(process.env.B_ULTRAFAST_OFF_UNTIL, undefined);
+});
 
 test("logs one model_select per turn on the first resolver call, with the turn offset", async () => {
   const ctx = fakeCtx({ sessionId: "select-session-a", turnId: "select-turn-a" });
