@@ -1,7 +1,7 @@
 // Audio in and out for the phone line, all of it on Vercel.
 //
 // The bridge on the PBX used to be smart: ElevenLabs did turn detection, transcription and speech for
-// it. Now the bridge is a dumb socket that pumps AudioSocket frames and everything else happens here —
+// it. Now the bridge is a dumb socket that pumps AudioSocket frames and everything else happens here,
 // which is why the free Fish Audio models matter, and why the formats have to be right.
 //
 // Everything is signed 16-bit little-endian mono PCM: 8 kHz for AudioSocket on the phone line, 16 kHz
@@ -10,13 +10,15 @@
 
 import { experimental_generateSpeech as generateSpeech, experimental_resampleAudio as resampleAudio, transcribe } from "ai";
 
+import { clearVoiceCache, currentVoice, type Voice } from "./voice.js";
+
 /** $0 on the AI Gateway. Batch, not streaming, which is why a turn waits for end of speech. */
 export const STT_MODEL = "fish-audio/transcribe-2-pro";
 
-/** $0 on the AI Gateway. */
+/** $0 on the AI Gateway. The built-in fallback when no voice is configured in the DB (lib/voice.ts). */
 export const TTS_MODEL = "fish-audio/s3-pro-free";
 
-/** A male, General American voice from Fish's library. Without one, Fish picks a new voice every call. */
+/** A male, General American voice from Fish's library. Without one, Fish picks a new voice every call. Also the built-in fallback. */
 export const TTS_VOICE = "802e3bc2b27e49c2995d23ef70e6ac89";
 
 /** What AudioSocket expects: slin, 8 kHz, mono, 16-bit. */
@@ -100,14 +102,34 @@ function pcmFromWav(wav: Uint8Array): { pcm: Uint8Array; rate: number } {
 /**
  * One line of text as 16-bit mono PCM at `sampleRate`.
  *
- * Fish's streaming speech fails on the AI Gateway ("Connection error on AI Gateway speech stream"), and
- * it ignores a requested PCM rate, so this asks for a whole WAV (44.1 kHz, about a second per
- * sentence) and resamples it. Callers speak sentence by sentence to keep the wait short.
+ * The model and voice come from lib/voice.ts when the owner has set one, and from the Fish
+ * constants above otherwise. Fish's streaming speech fails on the AI Gateway ("Connection error
+ * on AI Gateway speech stream"), and it ignores a requested PCM rate, so this asks for a whole
+ * WAV (44.1 kHz, about a second per sentence) and resamples it. Callers speak sentence by
+ * sentence to keep the wait short.
+ *
+ * A voice passed in is used as given and its errors throw, so a trial candidate fails loudly
+ * instead of silently sounding like Fish. A configured voice that throws falls back to Fish
+ * once, after clearing the voice cache so the next sentence does not retry the broken voice.
  */
-export async function speak(text: string, sampleRate = SAMPLE_RATE, signal?: AbortSignal): Promise<Uint8Array> {
+export async function speak(text: string, sampleRate = SAMPLE_RATE, signal?: AbortSignal, voice?: Voice): Promise<Uint8Array> {
   const trimmed = text.trim();
   if (!trimmed) return new Uint8Array();
-  const { audio } = await generateSpeech({ model: TTS_MODEL, text: trimmed, voice: TTS_VOICE, outputFormat: "wav", abortSignal: signal });
+  if (voice) return synthesise(trimmed, voice, sampleRate, signal);
+  const configured = await currentVoice();
+  if (!configured) return synthesise(trimmed, { model: TTS_MODEL, voiceId: TTS_VOICE }, sampleRate, signal);
+  try {
+    return await synthesise(trimmed, configured, sampleRate, signal);
+  } catch (error) {
+    console.error("voice TTS failed with the configured voice, falling back to Fish", { model: configured.model, voiceId: configured.voiceId }, error);
+    await clearVoiceCache();
+    return synthesise(trimmed, { model: TTS_MODEL, voiceId: TTS_VOICE }, sampleRate, signal);
+  }
+}
+
+/** generateSpeech plus WAV decode plus resample, for one concrete model and voice. */
+async function synthesise(text: string, { model, voiceId }: Voice, sampleRate: number, signal?: AbortSignal): Promise<Uint8Array> {
+  const { audio } = await generateSpeech({ model, text, voice: voiceId, outputFormat: "wav", abortSignal: signal });
   const { pcm, rate } = pcmFromWav(audio.uint8Array);
   const samples = new Float32Array(pcm.length >> 1);
   const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
