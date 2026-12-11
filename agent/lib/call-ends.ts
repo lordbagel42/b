@@ -126,3 +126,20 @@ export async function claimUnsentPromises() {
   );
   return r.rows as { session_id: string; auth: unknown; said: string }[];
 }
+
+// What b means to say when an outbound b-voice call it placed connects ("the deploy is live"). The
+// PBX bridge doesn't say which call a socket belongs to, so the next phone line to open within two
+// minutes takes it. There is one owner and one call at a time, so that is the call.
+const openings = () =>
+  open("call-openings", `create table if not exists b_call_opening (id bigserial primary key, text text not null, created_at timestamptz not null default now());`);
+
+export async function leaveOpening(text: string) {
+  await (await openings()).query(`insert into b_call_opening (text) values ($1)`, [text.slice(0, 1000)]);
+}
+
+export async function takeOpening(): Promise<string | null> {
+  const r = await (await openings()).query(
+    `delete from b_call_opening where id = (select id from b_call_opening where created_at > now() - interval '2 minutes' order by id desc limit 1 for update skip locked) returning text`,
+  );
+  return (r.rows[0] as { text: string } | undefined)?.text ?? null;
+}

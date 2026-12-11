@@ -86,6 +86,8 @@ type Call = {
   startedAt: number;
   sessionId?: string;
   ended?: boolean;
+  /** An outbound call b placed: what it said on pickup, so the first turn knows why it called. */
+  opening?: string;
 };
 
 // What b knows about the call it's on, read before what was said on each turn.
@@ -97,7 +99,8 @@ function callHeader(call: Call, speaker?: string) {
     return `[Slack huddle in <#${call.channel}>: you joined at ${since} UTC, ${minutes} min ago, and hear everyone in it. Your reply is spoken aloud there. ${who} just said:]`;
   }
   const what = call.device === "speaker" ? "speaker in their room" : `phone call ${call.key.slice(-8)}`;
-  return `[${what}: connected at ${since} UTC, ${minutes} min ago; they're on the line and just said:]`;
+  const why = call.opening && call.turns <= 1 ? ` You called them to say: "${call.opening}", and said it when they picked up.` : "";
+  return `[${what}: connected at ${since} UTC, ${minutes} min ago;${why} they're on the line and just said:]`;
 }
 
 export default defineChannel({
@@ -270,7 +273,16 @@ export default defineChannel({
       return {
         open(peer: WebSocketPeer) {
           // Greet, so the caller knows the line is live before they speak. The speaker chimes instead.
-          if (call.device === "phone") call.queue = call.queue.then(() => say(peer, "Hey.")).catch(() => undefined);
+          // A call b placed with something to say opens with it (start_call's message).
+          if (call.device === "phone") {
+            call.queue = call.queue
+              .then(async () => {
+                const { takeOpening } = await import("../lib/call-ends.js");
+                call.opening = (await takeOpening().catch(() => null)) ?? undefined;
+                await say(peer, call.opening ?? "Hey.");
+              })
+              .catch(() => undefined);
+          }
         },
 
         message(peer: WebSocketPeer, message: WebSocketMessage) {

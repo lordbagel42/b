@@ -16,6 +16,9 @@ const start_call = defineTool({
     to: z.string().min(1).describe('Who to call: "desk phone" (their Cisco IP phone, extension 6738), "me" or "my cell" for their own mobile, a PBX extension such as 6738, a phone number such as 208 555 0123 or +442071234567, or a SEP device name.'),
     flow: z.enum(FLOWS).describe('What answers the call. Use "ring" when they only want a phone to ring.'),
     timeout_s: z.number().int().min(5).max(120).default(30).describe("Seconds to ring before giving up, 30 unless asked."),
+    message: z
+      .string()
+      .describe('With flow "b-voice": what you say the moment they pick up, such as "Hey, the deploy is live." You also remember it as why you called. "" to just say hey.'),
   }),
   availableInSubagents: false,
   approval: {
@@ -36,7 +39,7 @@ const start_call = defineTool({
     },
   },
   label: { start: ({ to }) => `Calling ${to}` },
-  async execute({ to, flow, timeout_s }, ctx) {
+  async execute({ to, flow, timeout_s, message }, ctx) {
     const target = parseTarget(to);
     if ("error" in target) return target;
     // Who asked comes from the channel's trusted auth, never from the model.
@@ -68,6 +71,10 @@ const start_call = defineTool({
       }
     }
     if ("error" in call) return { started: false, error: call.error };
+    if (flow === "b-voice" && message.trim()) {
+      const { leaveOpening } = await import("../lib/call-ends.js");
+      await leaveOpening(message.trim());
+    }
     return { started: true, call_id: call.call_id, state: call.state, to: describeTarget(call.target), flow: call.flow };
   },
 });

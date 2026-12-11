@@ -33,6 +33,7 @@ export default defineDynamicSchedules({
     "After creating one, tell them the cron you chose in plain words so they can catch a misreading.",
     "When the job already has a saved ability (a do_ tool), set ability and args: it then costs no model call. If you just did it by hand, grow the ability first.",
     "Otherwise leave ability empty and write task as a full instruction; each run is a fresh conversation with no memory of this one.",
+    'A task can phone your owner: "call my cell with start_call, flow b-voice, message: <what to say>". Calling their own phones needs no approval, so it works unattended.',
     "Results post where the routine was made. A routine that fails 3 runs in a row pauses itself and tells your owner. routine_history shows each routine's words, task, and recent runs.",
   ].join(" "),
   inputSchema: input,
