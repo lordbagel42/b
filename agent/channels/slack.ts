@@ -11,6 +11,7 @@ import { ownerSlackId as ownerId, repliesAllowed, slackAuth } from "../lib/owner
 import { handleBugReaction } from "../lib/bug-reaction";
 import { nameSatelliteField } from "../lib/approval-card";
 import { NOTHING_OPEN } from "../lib/call-ends";
+import { CONTEXT_LINES, decideReply, replyGateEnabled, type ThreadLine } from "../lib/reply-gate";
 
 // Sent when someone outside the allowlist pings b: no session, no model tokens.
 const GATED_REPLY = "hey! b only replies to the owner these days. nothing personal, they're just expensive to poke :wave:";
@@ -21,13 +22,17 @@ const RESET = /^\s*\/?reset\s*$/i;
 const LEAVE = /^\s*\/?(?:leave(?:\s+(?:this|the)\s+thread)?|stop listening(?:\s+to\s+this\s+thread)?)\s*[.!?]?\s*$/i;
 
 // Sender name and pronouns, cached per user for 6 hours. Failures fall back to the bare ID.
-const profileCache = new Map<string, { tag: string; fetchedAt: number }>();
+const profileCache = new Map<string, { tag: string; name: string; fetchedAt: number }>();
 const PROFILE_TTL_MS = 6 * 60 * 60 * 1000;
 
 async function senderTag(ctx: SlackInboundMessageContext, userId: string): Promise<string> {
+  return (await profile(ctx, userId)).tag;
+}
+
+async function profile(ctx: SlackInboundMessageContext, userId: string): Promise<{ tag: string; name: string }> {
   const role = userId === ownerId ? "owner" : "guest";
   const cached = profileCache.get(userId);
-  if (cached && Date.now() - cached.fetchedAt < PROFILE_TTL_MS) return cached.tag;
+  if (cached && Date.now() - cached.fetchedAt < PROFILE_TTL_MS) return cached;
   try {
     const data = (await ctx.slack.request("users.info", { user: userId })) as {
       ok?: boolean;
@@ -36,10 +41,11 @@ async function senderTag(ctx: SlackInboundMessageContext, userId: string): Promi
     const profile = data.user?.profile ?? {};
     const name = profile.display_name || profile.real_name || data.user?.name || userId;
     const tag = `[sender: ${userId} · ${name} · ${role}${profile.pronouns ? ` · pronouns: ${profile.pronouns}` : ""}]`;
-    profileCache.set(userId, { tag, fetchedAt: Date.now() });
-    return tag;
+    const entry = { tag, name, fetchedAt: Date.now() };
+    profileCache.set(userId, entry);
+    return entry;
   } catch {
-    return `[sender: ${userId} · ${role}]`;
+    return { tag: `[sender: ${userId} · ${role}]`, name: userId };
   }
 }
 
@@ -49,6 +55,57 @@ function startedByB(message: SlackMessage) {
   const raw = message.raw as { parent_user_id?: string; thread_ts?: string; ts?: string };
   const bot = process.env.B_SLACK_BOT_USER_ID;
   return !!bot && raw.parent_user_id === bot && !!raw.thread_ts && raw.thread_ts !== raw.ts;
+}
+
+// Reply gate (lib/reply-gate.ts, behind B_REPLY_GATE). Skipped messages never reach the session, so
+// they wait here, per thread and per instance, and ride along as context on the next turn b takes.
+const skippedByThread = new Map<string, string[]>();
+let botUserId: string | undefined;
+
+async function threadLines(ctx: SlackInboundMessageContext, message: SlackMessage): Promise<ThreadLine[]> {
+  botUserId ??= ((await ctx.slack.request("auth.test", {}).catch(() => ({}))) as { user_id?: string }).user_id;
+  const data = (await ctx.slack
+    // replies pages oldest-first, so bound the window to the last 30 minutes to land on recent ones.
+    .request("conversations.replies", {
+      channel: message.channelId,
+      ts: message.threadTs,
+      oldest: String(Number(message.ts) - 1_800),
+      latest: message.ts,
+      inclusive: false,
+      limit: 200,
+    })
+    .catch(() => ({}))) as { messages?: { user?: string; bot_id?: string; text?: string }[] };
+  const recent = (data.messages ?? []).filter((m) => m.text).slice(-CONTEXT_LINES);
+  const lines: ThreadLine[] = [];
+  for (const m of recent) {
+    const who =
+      botUserId !== undefined && m.user === botUserId
+        ? "b"
+        : m.bot_id || !m.user
+          ? "a bot"
+          : `${(await profile(ctx, m.user)).name}${m.user === ownerId ? " (b's owner)" : ""}`;
+    lines.push({ who, text: withB(m.text ?? "") });
+  }
+  return lines;
+}
+
+const withB = (text: string) => (botUserId ? text.replaceAll(`<@${botUserId}>`, "@b") : text);
+
+async function gate(ctx: SlackInboundMessageContext, message: SlackMessage, userId: string): Promise<string[] | null> {
+  const key = `${message.channelId}:${message.threadTs}`;
+  const { name } = await profile(ctx, userId);
+  const sender = `${name}${userId === ownerId ? " (b's owner)" : ""}`;
+  const decision = await decideReply({ sender, text: withB(message.text), context: await threadLines(ctx, message) });
+  console.log(`[reply-gate] ${decision.action} ${key} ${message.ts}: ${decision.reason}`);
+  if (decision.action === "skip") {
+    const held = skippedByThread.get(key) ?? [];
+    held.push(`[not addressed to you, you stayed quiet] ${sender}: ${message.text}`);
+    skippedByThread.set(key, held.slice(-20));
+    return null;
+  }
+  const held = skippedByThread.get(key) ?? [];
+  skippedByThread.delete(key);
+  return held;
 }
 
 // One policy for mentions, DMs, and replies in threads b already serves: commands first, then the
@@ -70,6 +127,11 @@ async function accept(ctx: SlackInboundMessageContext, message: SlackMessage, ad
   if (!repliesAllowed(userId)) {
     if (addressed && !ctx.edit) await ctx.thread.post(GATED_REPLY);
     return null;
+  }
+  if (!addressed && !ctx.edit && replyGateEnabled()) {
+    const held = await gate(ctx, message, userId);
+    if (!held) return null;
+    if (held.length) return { auth: slackAuth(userId), guidance: await senderTag(ctx, userId), context: held };
   }
   return { auth: slackAuth(userId), guidance: await senderTag(ctx, userId) };
 }
