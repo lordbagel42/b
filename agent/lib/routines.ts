@@ -78,8 +78,14 @@ export async function overview(display = "") {
      ) r where n <= 5 order by display, started_at desc`,
     [display],
   );
+  const iso = (d: Date | null) => (d ? new Date(d).toISOString() : null);
+  // Tool results must be plain JSON: pg hands back Date objects.
   return routines.rows.map((row) => ({
-    ...row,
-    runs: runs.rows.filter((run) => run.display === row.display),
+    display: row.display as string,
+    ...(row.payload as RoutinePayload),
+    updatedAt: iso(row.updated_at),
+    runs: runs.rows
+      .filter((run) => run.display === row.display)
+      .map((run) => ({ startedAt: iso(run.started_at), finishedAt: iso(run.finished_at), ok: run.ok as boolean | null, error: (run.note as string | null) ?? undefined })),
   }));
 }
