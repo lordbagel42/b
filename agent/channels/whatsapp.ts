@@ -249,6 +249,29 @@ async function nameAttachments(message: Message) {
   );
 }
 
+// A voice note reaches b as bytes, and b can't listen. Read the words before the turn starts: Photon's
+// own transcript when the sender's platform made one, and b's transcription (Fish Audio, free) when it
+// didn't. A note b can't read still arrives, described, rather than as an opaque file.
+async function audioContext(message: Message): Promise<string> {
+  const { audioNote, describeAudio, transcribeAudio } = await import("../lib/photon-voice.js");
+  const files = (message.attachments ?? []).map((attachment) => ({
+    attachmentId: (attachment.fetchMetadata as { attachmentId?: string } | undefined)?.attachmentId,
+    kind: "audio" as const,
+    mimeType: attachment.mimeType,
+    name: attachment.name,
+    ...(attachment.fetchData && {
+      load: async () => {
+        const data = await attachment.fetchData?.().catch(() => null);
+        return data ? new Uint8Array(data) : null;
+      },
+    }),
+  }));
+  const note = audioNote((message.raw as PhotonMessage).content, files);
+  if (!note) return "";
+  const transcript = note.transcript ?? (note.load ? await note.load().then((bytes) => transcribeAudio(bytes)).catch(() => undefined) : undefined);
+  return describeAudio(note, transcript);
+}
+
 async function handle(platform: PhotonPlatform, thread: Thread, message: Message) {
   const raw = message.raw as PhotonMessage;
   // What a real message looks like from Photon, so a reply b was never told about is visible here.
@@ -261,8 +284,12 @@ async function handle(platform: PhotonPlatform, thread: Thread, message: Message
   // event leaves it out, and this is one call that rides only on a message b has been handed.
   const parentId = await parent;
   const quoted = parentId ? await replyContext(parentId, raw.receivedBy?.id ?? "") : "";
+  // What a voice note said, if this is one. Read after the attachments are named, so a note whose
+  // type had to be sniffed is recognised as audio.
+  const heard = await audioContext(message).catch(() => "");
+  const header = [quoted, heard].filter(Boolean).join("\n");
   const content = messageContentOf(message);
-  await send(quoted ? (typeof content === "string" ? `${quoted}\n${content}` : [{ type: "text" as const, text: quoted }, ...content]) : content, {
+  await send(header ? (typeof content === "string" ? `${header}\n${content}` : [{ type: "text" as const, text: header }, ...content]) : content, {
     thread,
     auth: photonAuth(platform, message.author.userName),
     idempotencyKey: message.id,
@@ -332,6 +359,35 @@ bot.onSubscribedMessage(async (thread, message) => {
   if (email) return handleEmail(thread, message, email);
   const platform = platformOf(message);
   if (platform && fromOwner(platform, message)) await handle(platform, thread, message);
+});
+
+// A reaction isn't a message, so eve never sees one: the adapter routes them to the Chat SDK, and this
+// is the only place a tapback can mean anything. The owner's 🐛 files the message as a bug report, the
+// same thing their Slack :bug: reaction does (lib/bug-reaction.ts).
+bot.onReaction(async (event) => {
+  const raw = event.raw as PhotonMessage | undefined;
+  let thread: PhotonThreadId;
+  try {
+    thread = adapter.decodeThreadId(event.threadId);
+  } catch {
+    return;
+  }
+  const { handlePhotonBugReaction } = await import("../lib/photon-reactions.js");
+  const result = await handlePhotonBugReaction({
+    event: {
+      added: event.added,
+      emoji: event.rawEmoji,
+      messageId: event.messageId,
+      handle: event.user.userName,
+      platform: raw?.platform,
+      spaceId: raw?.space?.id ?? thread.spaceId,
+      agentUserId: thread.agentUserId,
+    },
+  }).catch((error) => {
+    console.error("photon reaction failed", { messageId: event.messageId, error });
+    return undefined;
+  });
+  if (result) console.log(`photon_reaction ${JSON.stringify({ status: result.status, messageId: event.messageId })}`);
 });
 
 // An email with several recipients lands in a group Space, which isn't a mention, so it comes here.
