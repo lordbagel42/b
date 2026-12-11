@@ -1,6 +1,6 @@
 // One person, one handle. Photon names a WhatsApp sender by their number and an iMessage sender by
 // their Apple ID or number, and the same person arrives spelled several ways depending on who typed
-// it ("+44 7869 310002", "+447869310002", "447869310002"), so every handle is compared in one
+// it ("+1 555 010 0001", "+15550100001", "15550100001"), so every handle is compared in one
 // canonical form instead of string-equal.
 
 /**

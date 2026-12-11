@@ -17,7 +17,7 @@ const db = () =>
   );
 
 // One row per person, because the handle is stored in its canonical form: Photon spells the same
-// number "+44 7869 310002" or "447869310002" on different days, and both land on one row. Someone
+// number "+1 555 010 0001" or "15550100001" on different days, and both land on one row. Someone
 // reachable both by number and by Apple ID is two rows, which is right: they are two chats.
 export async function rememberChat(platform: string, handle: string, threadId: string) {
   const canonical = normalizeHandle(handle);
