@@ -15,8 +15,13 @@ import { clearVoiceCache, currentVoice, type Voice } from "./voice.js";
 /** $0 on the AI Gateway. Batch, not streaming, which is why a turn waits for end of speech. */
 export const STT_MODEL = "fish-audio/transcribe-2-pro";
 
-/** $0 on the AI Gateway. The built-in fallback when no voice is configured in the DB (lib/voice.ts). */
-export const TTS_MODEL = "fish-audio/s3-pro-free";
+/**
+ * $0 per character on the AI Gateway, verified in the gateway model catalog: the same price as the
+ * free endpoint (s3-pro-free). This is the built-in fallback when no voice is configured in the DB
+ * (lib/voice.ts), and s3-pro is the same model without the free endpoint's slowness and missing
+ * latency and uptime guarantees, which realtime phone audio cannot live with.
+ */
+export const TTS_MODEL = "fish-audio/s3-pro";
 
 /** A male, General American voice from Fish's library. Without one, Fish picks a new voice every call. Also the built-in fallback. */
 export const TTS_VOICE = "802e3bc2b27e49c2995d23ef70e6ac89";
@@ -108,9 +113,10 @@ function pcmFromWav(wav: Uint8Array): { pcm: Uint8Array; rate: number } {
  * WAV (44.1 kHz, about a second per sentence) and resamples it. Callers speak sentence by
  * sentence to keep the wait short.
  *
- * A voice passed in is used as given and its errors throw, so a trial candidate fails loudly
- * instead of silently sounding like Fish. A configured voice that throws falls back to Fish
- * once, after clearing the voice cache so the next sentence does not retry the broken voice.
+ * A voice passed in is used as given and its errors throw, so a pinned voice (such as a tour
+ * line) fails loudly instead of silently sounding like Fish. A configured voice that throws
+ * falls back to Fish once, after clearing the voice cache so the next sentence does not retry
+ * the broken voice.
  */
 export async function speak(text: string, sampleRate = SAMPLE_RATE, signal?: AbortSignal, voice?: Voice): Promise<Uint8Array> {
   const trimmed = text.trim();

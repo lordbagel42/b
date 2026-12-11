@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { WS, defineChannel, type WebSocketMessage, type WebSocketPeer } from "eve/channels";
 
 import { SAMPLE_RATE, level, speak, transcribePcm } from "../lib/voice-audio.js";
+import type { Voice } from "../lib/voice.js";
 import { callEnded } from "../lib/call-ends";
 import { bearerMatches, delegateAuth, ownerSlackId, slackAuth } from "../lib/owner";
 
@@ -162,10 +163,10 @@ export default defineChannel({
         if (call.device === "speaker" && !call.closed) peer.send(JSON.stringify(event));
       };
 
-      const say = async (peer: WebSocketPeer, text: string, hushed = () => false) => {
+      const say = async (peer: WebSocketPeer, text: string, hushed = () => false, voice?: Voice) => {
         if (!text.trim() || call.closed) return;
         try {
-          const audio = await speak(text, call.rate);
+          const audio = await speak(text, call.rate, undefined, voice);
           // Cut off while this sentence was being voiced.
           if (call.closed || hushed()) return;
           peer.send(audio);
@@ -299,6 +300,13 @@ export default defineChannel({
           if (call.device === "phone") {
             call.queue = call.queue
               .then(async () => {
+                // A queued voice tour is the whole greeting: its lines take the place of the opening.
+                const { takeTour, tourText } = await import("../lib/voice-tour.js");
+                const tour = await takeTour();
+                if (tour) {
+                  for (const line of tour) await say(peer, tourText(line), undefined, { model: line.model, voiceId: line.voiceId });
+                  return;
+                }
                 const { takeOpening } = await import("../lib/call-ends.js");
                 const opening = await takeOpening().catch(() => null);
                 call.opening = opening?.text;

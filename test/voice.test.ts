@@ -1,10 +1,9 @@
-// Offline check of the runtime voice store, the set_voice owner gate, and the voice trial window.
+// Offline check of the runtime voice store and the set_voice owner gate.
 // Fake query and clock only: no Postgres and no gateway speech call, so speak's fallback to the
 // built-in constants is read off current() returning null here instead of calling the gateway.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { VOICE_CANDIDATES, TRIAL_AT, TRIAL_WINDOW_MS, trialDue } from "../agent/lib/voice-trial.ts";
 import { createVoiceStore, VOICE_TTL_MS } from "../agent/lib/voice.ts";
 import setVoiceTool from "../agent/tools/set_voice.ts";
 
@@ -119,28 +118,4 @@ test("set_voice is owner-only: null for a guest, a tool for the owner", async ()
   assert.equal(typeof resolveTool, "function");
   assert.equal(await resolveTool(ctxFor("guest")), null);
   assert.ok(await resolveTool(ctxFor("owner")));
-});
-
-test("trialDue is true only inside the window and only when it has not already run", () => {
-  const start = Date.parse(TRIAL_AT);
-  assert.equal(trialDue(new Date(start - 1), false), false);
-  assert.equal(trialDue(new Date(start), false), true);
-  assert.equal(trialDue(new Date(start + 1000), false), true);
-  assert.equal(trialDue(new Date(start + 1000), true), false);
-  assert.equal(trialDue(new Date(start + TRIAL_WINDOW_MS), false), false);
-  assert.equal(trialDue(new Date(start + TRIAL_WINDOW_MS + 1), false), false);
-});
-
-test("VOICE_CANDIDATES has three entries with non-empty model, voiceId, why and price", () => {
-  assert.equal(VOICE_CANDIDATES.length, 3);
-  assert.deepEqual(
-    VOICE_CANDIDATES.map((c) => c.label),
-    ["grok", "gemini", "voxtral"],
-  );
-  for (const candidate of VOICE_CANDIDATES) {
-    assert.ok(candidate.model.trim());
-    assert.ok(candidate.voiceId.trim());
-    assert.ok(candidate.why.trim());
-    assert.ok(candidate.price.trim());
-  }
 });
