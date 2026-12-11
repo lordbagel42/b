@@ -37,7 +37,12 @@ const credentials = defineTool({
     // An event or a coding agent could be steered into swapping a credential's hosts or value.
     // A call works like any chat with them: pages and approvals go to their phone by text.
     const via = ctx.session.auth.current?.attributes.via;
-    if (via && via !== "voice") return { error: "Credentials can't be changed from an event or a coding agent; ask your owner on Slack or WhatsApp." };
+    // A request for a new one is safe from anywhere: the owner reads the page, hosts included, and types
+    // the value themselves. Replacing, importing, or deleting still needs them in the conversation.
+    const newRequest = action === "request" && !(await store.listCredentials()).some((c) => c.name === name);
+    if (via && via !== "voice" && !newRequest) {
+      return { error: "From an event or a coding agent you can only request a new credential; replacing, importing, or deleting one needs your owner on Slack or WhatsApp." };
+    }
     if (!store.validName(name)) return { error: "Use an upper-case name of letters, digits, and underscores, such as GITHUB_TOKEN, other than PATH, HOME, or USER." };
     if (action === "delete") return (await store.deleteCredential(name)) ? { deleted: name } : { error: `No credential named ${name}.` };
 
