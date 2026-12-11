@@ -2,6 +2,7 @@
 // send_message and post_file.
 import { isScheduleAuth } from "eve/schedules";
 
+import { normalizeHandle } from "./handles.js";
 import { isOwner as isOwnerPrincipal, ownerSmsNumber } from "./owner";
 
 export type App = "slack" | "whatsapp" | "imessage" | "sms";
@@ -22,9 +23,64 @@ type Caller =
 type File = { data: Buffer; filename: string };
 export type Destination = { app: App; threadId: string; to: string };
 
+// Who besides the owner b may message, from B_OUTBOUND_ALLOWLIST: comma- or space-separated handles
+// the owner approved, each a bare handle ("+447869310002") for any Photon app or one app's handle
+// ("whatsapp:+447869310002"). Unset means nobody, which is how b behaved before the list existed.
+//
+// Photon only, on purpose. WhatsApp and iMessage are b's own personal lines and a message from them
+// is b talking to one person, so naming someone there is naming one chat. SMS costs money per text
+// and reaches any number on earth: a single wrong digit in an allowlist would be a bill and a
+// stranger, so it stays owner-only (see the sms branch in resolve). Slack is left out because
+// Slack's own rules already decide who b may DM there, and widening them here would quietly widen them.
+const ALLOWLISTED_APPS: App[] = ["whatsapp", "imessage"];
+
+/** One allowlist entry: a handle, and the Photon app it is limited to when the entry names one. */
+export type Allowed = { app?: App; handle: string };
+
+/** Parses B_OUTBOUND_ALLOWLIST. Entries naming an app the list doesn't cover (sms, slack) are
+ * dropped rather than read as a bare handle, so a typo can never widen who b talks to. */
+export function outboundAllowlist(raw: string = process.env.B_OUTBOUND_ALLOWLIST ?? ""): Allowed[] {
+  const entries: Allowed[] = [];
+  for (const token of raw.split(/[\s,]+/).filter(Boolean)) {
+    const colon = token.indexOf(":");
+    const named = colon > 0 ? token.slice(0, colon).toLowerCase() : "";
+    if (colon > 0 && !ALLOWLISTED_APPS.includes(named as App)) {
+      console.warn("B_OUTBOUND_ALLOWLIST entry names an app b may not message", { app: named });
+      continue;
+    }
+    const app = colon > 0 ? (named as App) : undefined;
+    const handle = normalizeHandle(colon > 0 ? token.slice(colon + 1) : token);
+    if (handle) entries.push({ app, handle });
+  }
+  return entries;
+}
+
+/** Whether `target` is on the allowlist for this app. SMS and Slack are never on it. */
+export function allowlisted(app: App, target: string, entries: Allowed[] = outboundAllowlist()): boolean {
+  if (!ALLOWLISTED_APPS.includes(app)) return false;
+  const handle = normalizeHandle(target);
+  return !!handle && entries.some((entry) => entry.handle === handle && (!entry.app || entry.app === app));
+}
+
+/** When the caller is not the owner: themselves, or someone the owner put on the allowlist. */
+export function mayMessage(caller: Caller, app: App, target: string): { ok: true } | { ok: false; error: string } {
+  // The person b is already talking to, however their handle is spelled on this call.
+  const self = normalizeHandle(caller?.principalId ?? "");
+  if (target === caller?.principalId || (!!self && normalizeHandle(target) === self)) return { ok: true };
+  if (allowlisted(app, target)) return { ok: true };
+  const reason = ALLOWLISTED_APPS.includes(app)
+    ? `This is a permission issue, not a missing chat: ${target} is not on b's outbound allowlist, so only your owner can have b message them there. ` +
+      `Your owner adds people with the B_OUTBOUND_ALLOWLIST env var on b's Vercel project (comma- or space-separated handles, such as whatsapp:+447869310002, or just +447869310002 for both WhatsApp and iMessage). Nothing was sent.`
+    : app === "sms"
+      ? `This is a permission issue: b's outbound allowlist never covers SMS, because texts cost money and reach any number. Only your owner can have b text ${target}. Nothing was sent.`
+      : `This is a permission issue: b's outbound allowlist covers only WhatsApp and iMessage, and Slack follows its own rules. Only your owner can have b message people on Slack. Nothing was sent.`;
+  return { ok: false, error: reason };
+}
+
 /**
  * Resolves `app` ("current" for the conversation's own) and `to` ("" for the caller, or the owner
- * on another app) to a chat. Only the owner may reach anyone but themselves.
+ * on another app) to a chat. The owner may reach anyone; anyone else may reach themselves or a
+ * handle on B_OUTBOUND_ALLOWLIST, and a scheduled run may reach only the owner.
  */
 export async function resolve(caller: Caller, app: App | "current", to: string): Promise<Destination | { error: string }> {
   const callerApp = APPS.find((a) => a === caller?.authenticator);
@@ -37,11 +93,14 @@ export async function resolve(caller: Caller, app: App | "current", to: string):
   const scheduled = isScheduleAuth(caller as Parameters<typeof isScheduleAuth>[0]);
   const target = to.trim() || (chosen === callerApp ? caller?.principalId : owner || scheduled ? OWNER_HANDLE[chosen] : undefined);
   if (!target) return { error: `No recipient on ${chosen}: pass \`to\`.` };
+  // A scheduled run stays owner-only even with an allowlist: it is b writing to itself about what it
+  // did, with nobody in the conversation to say who it meant, so a list entry can't widen it.
   if (scheduled && target !== OWNER_HANDLE[chosen]) {
     return { error: "A scheduled run can only message your owner. Nothing was sent." };
   }
-  if (!owner && !scheduled && target !== caller?.principalId) {
-    return { error: "Only your owner can have you message other people. You can message the person you're talking to." };
+  if (!owner && !scheduled) {
+    const decision = mayMessage(caller, chosen, target);
+    if (!decision.ok) return { error: decision.error };
   }
   if (chosen === "slack") {
     const { slackBot } = await import("./slack-bot.js");
@@ -60,7 +119,13 @@ export async function resolve(caller: Caller, app: App | "current", to: string):
   }
   const { chatFor } = await import("./photon-chats.js");
   const threadId = await chatFor(chosen, target);
-  if (!threadId) return { error: `I have no ${chosen} chat with ${target} yet. They need to message me on ${chosen} once first. Nothing was sent.` };
+  if (!threadId) {
+    return {
+      error:
+        `This one is a missing chat, not a permission issue: b has no ${chosen} chat with ${target} yet, and it can only reply in a chat that already exists. ` +
+        `(B_OUTBOUND_ALLOWLIST decides who b may message, not whether a chat exists.) They need to message b on ${chosen} once first. Nothing was sent.`,
+    };
+  }
   return { app: chosen, threadId, to: target };
 }
 
