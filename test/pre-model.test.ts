@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import provider from "../agent/instrumentation/pre-model.ts";
+import { markRecallEnd, markRecallStart } from "../agent/lib/turn-clock.ts";
 
 const ctx = { state: { get: () => undefined, set: () => {} } };
 
@@ -60,6 +61,44 @@ test("turn.started then model.call.started logs one pre_model line with ids only
   assert.equal(parsed.session, "session-a");
   assert.equal(parsed.turn, "turn-a");
   assert.deepEqual(Object.keys(parsed).sort(), ["ms", "session", "turn"]);
+});
+
+test("a turn with a recall window logs at/end/after splitting ms, and a turn without one logs none of them", () => {
+  const { started, modelStarted: model } = handlers();
+  const lines = captureLogs(() => {
+    started(turnStarted("session-recall", "turn-recall"), ctx);
+    markRecallStart("session-recall", "turn-recall");
+    markRecallEnd("session-recall", "turn-recall");
+    model(modelStarted("session-recall", "turn-recall"), ctx);
+
+    started(turnStarted("session-no-recall", "turn-no-recall"), ctx);
+    model(modelStarted("session-no-recall", "turn-no-recall"), ctx);
+  });
+  assert.equal(lines.length, 2);
+
+  const withRecall = JSON.parse(lines[0]!.slice("pre_model ".length)) as Record<string, unknown>;
+  assert.equal(withRecall.session, "session-recall");
+  assert.equal(withRecall.turn, "turn-recall");
+  assert.equal(typeof withRecall.ms, "number");
+  assert.equal(typeof withRecall.at, "number");
+  assert.equal(typeof withRecall.end, "number");
+  assert.equal(typeof withRecall.after, "number");
+  const ms = withRecall.ms as number;
+  const at = withRecall.at as number;
+  const end = withRecall.end as number;
+  const after = withRecall.after as number;
+  assert.ok(at >= 0);
+  assert.ok(at <= end, `at (${at}) <= end (${end})`);
+  assert.equal(end + after, ms);
+
+  const withoutRecall = JSON.parse(lines[1]!.slice("pre_model ".length)) as Record<string, unknown>;
+  assert.equal(withoutRecall.session, "session-no-recall");
+  assert.equal(withoutRecall.turn, "turn-no-recall");
+  assert.equal(typeof withoutRecall.ms, "number");
+  assert.ok(!("at" in withoutRecall), "no at without a recall window");
+  assert.ok(!("end" in withoutRecall), "no end without a recall window");
+  assert.ok(!("after" in withoutRecall), "no after without a recall window");
+  assert.deepEqual(Object.keys(withoutRecall).sort(), ["ms", "session", "turn"]);
 });
 
 test("a model call with no recorded turn start logs nothing", () => {
