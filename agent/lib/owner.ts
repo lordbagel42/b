@@ -92,7 +92,8 @@ function normalizeE164(value: string | undefined): string | null {
   return null;
 }
 
-const ownerNumbers = [process.env.B_OWNER_SMS, process.env.B_OWNER_WHATSAPP, process.env.B_OWNER_IMESSAGE]
+// Exported so that "call me" can resolve to the number itself and not just be recognised (lib/pbx.ts).
+export const ownerNumbers = [process.env.B_OWNER_SMS, process.env.B_OWNER_WHATSAPP, process.env.B_OWNER_IMESSAGE]
   .map(normalizeE164)
   .filter((n): n is string => n !== null);
 
