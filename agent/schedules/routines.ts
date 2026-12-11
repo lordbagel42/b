@@ -82,8 +82,16 @@ export default defineDynamicSchedules({
       );
       return;
     }
+    // Catch-up: a fire that arrives over an hour late (an outage, a stuck queue) is skipped, not
+    // replayed, so a morning text doesn't land at night. Within the hour it runs once, late.
+    const lateMs = Date.now() - Date.parse(occurrence.scheduledAt);
+    if (lateMs > 60 * 60 * 1000) {
+      console.log(`routine_run ${JSON.stringify({ routine: display, execution: occurrence.executionId, state: "skipped", lateMin: Math.round(lateMs / 60000) })}`);
+      return;
+    }
     // Recorded once; a provider retry sends again, and eve dedupes that by the idempotency key.
     await started(occurrence.executionId, occurrence.name, display);
+    console.log(`routine_run ${JSON.stringify({ routine: display, execution: occurrence.executionId, state: "started", kind: payload.ability ? "ability" : "turn" })}`);
     const header = `[routine · ${display} · ${payload.when} · scheduled for ${occurrence.scheduledAt}]`;
     const message = payload.ability
       ? `${header}\n${ROUTINE_ABILITY} ${payload.ability} ${JSON.stringify(payload.args)}`

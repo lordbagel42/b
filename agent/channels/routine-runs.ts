@@ -36,6 +36,14 @@ export default defineChannel({
       const text = data.value.trim();
       if (!text || NOTHING_OPEN.test(text)) return;
       const state = ctx.channel.state;
+      // The full output goes to Blob; the run record keeps a pointer, not the text.
+      const { put } = await import("@vercel/blob");
+      await put(`routines/${state.display}/${state.executionId}.md`, data.value, {
+        access: "private",
+        contentType: "text/markdown",
+        addRandomSuffix: false,
+        allowOverwrite: true,
+      }).catch((error) => console.error("routine output save failed", error));
       await post(state.destination, `*${state.display}*\n${text}`).catch((error) => console.error("routine post failed", error));
     },
     async "turn.settled"(event, ctx) {
@@ -44,6 +52,8 @@ export default defineChannel({
       const note = ok ? undefined : (event.data.error?.message ?? event.data.outcome);
       const { finished } = await import("../lib/routines.js");
       await finished(state.executionId, ok, note).catch((error) => console.error("routine run record failed", error));
+      // One line per run, so a failed routine shows up in the runtime logs (query "routine_run").
+      console.log(`routine_run ${JSON.stringify({ routine: state.display, execution: state.executionId, state: ok ? "ok" : "failed", error: note })}`);
       // A run that breaks always says so, quiet or not.
       if (!ok) await post(state.destination, `Routine *${state.display}* failed: ${note}`).catch(() => undefined);
     },
