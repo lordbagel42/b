@@ -235,7 +235,31 @@ async function peopleCards(said: string, files: { path: string; sha: string }[],
 
 // `said` is empty for guests: notes in folders hold the owner's private details, so they never
 // ride along with a guest's message.
-async function recall(parent: AbortSignal, said: string, sessionId: string, guest?: { heard: string; sender?: string }, turnId?: string) {
+// The owner's latest conversation on another app, so every app is one continuous conversation with
+// them. Only on the owner's turns in a one-on-one chat (oneOnOne), and only from another one-on-one
+// chat (see transcripts.ownerElsewhere), so a DM is never quoted into a group thread.
+async function elsewhere(sessionId: string, signal: AbortSignal) {
+  const lines = await transcripts.ownerElsewhere({ excludeSession: sessionId, hours: 12, lines: 20 }, signal);
+  if (!lines?.length) return "No other recent conversation with your owner.";
+  const app = lines.find((l) => l.app)?.app ?? "another app";
+  const body = lines
+    .map((l) => `[${l.at.slice(11, 16)} UTC] ${l.role === "user" ? "owner" : "you"}: ${l.text.replace(/\s+/g, " ").slice(0, 400)}`)
+    .join("\n");
+  return (
+    `Your owner's latest conversation with you on ${app} (another app), last active ${lines.at(-1)!.at.slice(0, 16).replace("T", " ")} UTC. ` +
+    "It's the same ongoing conversation with them, so pick up from it naturally when it's relevant (\"this\", \"that thing\", \"like I said\"); don't announce that you're reading it or that context didn't carry over.\n" +
+    `<conversation app="${app}">\n${body.replaceAll("</conversation>", "<\\/conversation>")}\n</conversation>`
+  );
+}
+
+async function recall(
+  parent: AbortSignal,
+  said: string,
+  sessionId: string,
+  guest?: { heard: string; sender?: string },
+  turnId?: string,
+  oneOnOne = false,
+) {
   const startedAt = Date.now();
   const phases: RecallPhases = {};
   const signal = AbortSignal.any([parent, AbortSignal.timeout(RECALL_TIMEOUT_MS)]);
@@ -255,7 +279,7 @@ async function recall(parent: AbortSignal, said: string, sessionId: string, gues
     const root = files.filter((file) => !file.path.includes("/") && /\.md$/i.test(file.path));
     // README.md first: it's b's own map of how the repo is organized.
     root.sort((a, b) => (a.path === "README.md" ? -1 : b.path === "README.md" ? 1 : a.path.localeCompare(b.path)));
-    const [loaded, relevant, people] = await Promise.all([
+    const [loaded, relevant, people, carried] = await Promise.all([
       timedPhase(phases, "rootRead", () => repo.readListed(root, signal)),
       said
         ? relevantNotes(said, files, sessionId, signal, { queryEmbedding, phraseLookup, phases }).catch(
@@ -265,6 +289,9 @@ async function recall(parent: AbortSignal, said: string, sessionId: string, gues
       said || guest
         ? timedPhase(phases, "peopleRead", () => peopleCards(guest ? guest.heard : said, files, signal, guest && { sender: guest.sender })).catch(() => null)
         : null,
+      said && oneOnOne
+        ? timedPhase(phases, "elsewhere", () => elsewhere(sessionId, signal)).catch(() => "No other recent conversation with your owner.")
+        : "No other recent conversation with your owner carried into this one.",
     ]);
 
     let budget = ROOT_BUDGET;
@@ -289,6 +316,8 @@ async function recall(parent: AbortSignal, said: string, sessionId: string, gues
       { id: "memory-relevant", content: relevant },
       // Keyed too, so a guest's turn clears the owner's cards.
       { id: "memory-people", content: people ?? "No person cards for this message." },
+      // Keyed, so a guest's turn or a group thread clears it.
+      { id: "memory-elsewhere", content: carried },
     ];
   } finally {
     markRecallEnd(sessionId, turnId);
@@ -313,7 +342,10 @@ const provider = defineMemoryProvider({
         const guest = said || !caller || isScheduleAuth(caller)
           ? undefined
           : { heard: saidIn(ctx.turn.input), sender: caller.authenticator === "slack" ? caller.principalId : undefined };
-        return { messages: await recall(ctx.abortSignal, said, ctx.session.id, guest, ctx.turn?.id) };
+        // One-on-one: anything but a Slack channel or group DM, and not a background worker or schedule.
+        const space = ctx.conversation?.space?.id ?? "";
+        const oneOnOne = !!said && !isScheduleAuth(caller) && caller?.attributes.via !== "worker" && !/^slack:[^:]+:[CG]/.test(space);
+        return { messages: await recall(ctx.abortSignal, said, ctx.session.id, guest, ctx.turn?.id, oneOnOne) };
       } catch (error) {
         // A broken memory shouldn't take b down; say so and carry on.
         console.error("memory recall failed", error);
