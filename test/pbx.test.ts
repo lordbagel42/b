@@ -76,6 +76,12 @@ test("targets: aliases, US numbers, devices", () => {
   assert.deepEqual(parseTarget("+44 20 7123 4567"), { type: "pstn", number: "+442071234567" });
   assert.deepEqual(parseTarget("sep0c2724317f2e"), { type: "sccp", device: "SEP0C2724317F2E" });
   assert.ok("error" in parseTarget("555-0123"));
+  // "Call me on my cell" is their own number, not a parsing error: the model shouldn't have to know the
+  // digits, and on the speaker it fumbled for 80 seconds asking who to ring (2026-12-11).
+  for (const spoken of ["me", "my cell", "my cell phone", "my phone", "my mobile", "my number", "the phone"])
+    assert.deepEqual(parseTarget(spoken), { type: "pstn", number: "+12085550123" }, spoken);
+  // The desk phone keeps its own meaning.
+  assert.deepEqual(parseTarget("my desk phone"), { type: "sccp", device: "SEP0C2724317F2E" });
 });
 
 test("tools disappear without env vars or for guests", async () => {
@@ -108,6 +114,13 @@ test("start_call asks the owner to approve, and refuses guests and callers who c
   assert.equal(approval(speaker, { to: "208-914-3391" }), "not-applicable");
   assert.equal(approval(guest, { to: "208-914-3391" }).type, "denied");
   assert.equal(tool.approval.prompt({ input: { to: "desk phone", flow: "ring", timeout_s: 30 } }), "Call desk phone (ext 6738, SEP0C2724317F2E) (ring, rings up to 30s)?");
+});
+
+test("\"call me\" needs no approval on the speaker either", async () => {
+  const tool = await resolve(startCall, owner);
+  const speaker: Auth = { authenticator: "slack", principalId: "U1", attributes: { role: "owner", via: "voice", device: "speaker" } };
+  for (const to of ["me", "my cell", "cell phone"])
+    assert.equal(tool.approval.request({ session: { auth: { current: speaker } }, toolInput: { to } }), "not-applicable", to);
 });
 
 test("isOwnerNumber: normalizes owner numbers and rejects everything else", () => {

@@ -8,6 +8,7 @@
 
 import type { Phrase } from "./abilities.js";
 import type { Chunk } from "./relevant.js";
+import { isArchived } from "./retire.js";
 
 const EMBEDDING_MODEL = "openai/text-embedding-3-small";
 const DIMENSIONS = 1536;
@@ -20,6 +21,27 @@ const VECTOR_WEIGHT = 0.7;
 const MIN_SCORE = 0.24;
 // Keyword scores saturate: one shared common word adds little, several rare ones add up to ~0.3.
 const keywordWeight = (score: number) => score / (score + 3);
+
+/**
+ * Whether a memory file can be recalled into a turn. Only folder notes are candidates (top-level files
+ * load whole, separately), and two folders are out:
+ *
+ * - `dream/` is the dream's own cursor and working list, not a note about anyone.
+ * - `archive/` is retired material. A claim gets there because it was wrong, so picking it by meaning is
+ *   exactly the poisoning the retirement exists to stop; it stays readable on purpose, never automatic.
+ * - `audit/` is the memory-integrity ledger: bookkeeping about notes, not notes.
+ *
+ * memory.ts applies this to the folders it reads for recall, so this file is the single place the rule lives.
+ */
+export function recallable(path: string) {
+  return (
+    path.includes("/") &&
+    /\.md$/i.test(path) &&
+    !/^dream\//.test(path) &&
+    !/^audit\//.test(path) &&
+    !isArchived(path)
+  );
+}
 
 const SCHEMA = `create extension if not exists vector;
 create table if not exists memory_chunk (

@@ -1,5 +1,6 @@
 // Client for raygen's PBX outbound-call API. Placing a call rings a real phone and costs money,
 // so the tools that use this are owner-only and start_call needs their approval.
+import { ownerNumbers } from "./owner.js";
 
 export const FLOWS = ["ring", "b-voice", "codex-voice", "ha-voice"] as const;
 export type Flow = (typeof FLOWS)[number];
@@ -28,6 +29,11 @@ const ALIASES: Record<string, Target> = {
 // They also call the desk phone their Cisco phone.
 for (const name of ["cisco phone", "cisco ip phone", "ip phone"]) ALIASES[name] = ALIASES["desk phone"];
 
+// What the owner calls their own mobile out loud. "Call me on my cell" is their number, not a parsing
+// error, and the model shouldn't have to know the digits to ring it. Checked after ALIASES, so "desk
+// phone" still means the Cisco set.
+const OWN_ALIASES = ["me", "cell", "cell phone", "mobile", "phone", "number"];
+
 // PBX extensions with a phone on them (sccp.conf on the PBX). The owner reaches b by dialing 222
 // from any of them; that's the PBX's dialplan, not a call b places.
 const EXTENSIONS: Record<string, Target> = { "6738": ALIASES["desk phone"] };
@@ -41,8 +47,11 @@ export function pbxConfigured(): boolean {
 // without a country code become +1 numbers; anything else must already start with "+".
 export function parseTarget(to: string): Target | { error: string } {
   const text = to.trim();
-  const alias = ALIASES[text.toLowerCase().replace(/^(my|the)\s+/, "")];
+  const spoken = text.toLowerCase().replace(/^(my|the)\s+/, "");
+  const alias = ALIASES[spoken];
   if (alias) return alias;
+  const own = OWN_ALIASES.includes(spoken) ? ownerNumbers[0] : undefined;
+  if (own) return { type: "pstn", number: own };
   if (/^SEP[0-9A-F]{12}$/i.test(text)) return { type: "sccp", device: text.toUpperCase() };
   const ext = text.toLowerCase().replace(/^(ext(ension)?\.?|x)\s*/, "");
   if (/^\d{3,4}$/.test(ext)) {
