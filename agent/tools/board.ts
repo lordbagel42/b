@@ -1,15 +1,7 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import {
-  BoardAccessError,
-  STATUSES,
-  addTask,
-  findTask,
-  listTasks,
-  updateTask,
-  type BoardStatus,
-} from "../lib/board.js";
+import { STATUSES, addTask, boardReason, findTask, listTasks, updateTask, type BoardStatus } from "../lib/board.js";
 import { isOwner } from "../lib/owner.js";
 
 // The board the NEXT UP panel on inspiron's screen shows. Anything b promises — to its owner, to
@@ -35,7 +27,8 @@ const board = defineTool({
     try {
       return await run(input);
     } catch (error) {
-      if (error instanceof BoardAccessError) return { error: error.message };
+      const why = boardReason(error);
+      if (why) return { error: why };
       throw error;
     }
   },
