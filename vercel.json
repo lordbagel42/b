@@ -1,5 +1,5 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "installCommand": "npx -y pnpm@12.0.0 install --frozen-lockfile",
-  "buildCommand": "pnpm run typecheck && pnpm run test && pnpm run build"
+  "buildCommand": "pnpm run typecheck && POSTGRES_URL=postgres://ci:ci@127.0.0.1:5432/ci PHOTON_PROJECT_ID=ci-placeholder PHOTON_API_KEY=ci-placeholder pnpm run test && pnpm run build"
 }
