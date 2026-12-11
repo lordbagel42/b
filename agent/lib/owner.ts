@@ -124,12 +124,12 @@ export function isOwner(principal: Principal): boolean {
 
 // Approval for the owner's infrastructure connections: tools the server marks read-only or
 // non-destructive run freely, everything else asks, and only the owner can answer.
-export function ownerApproval(runsFreely: (ctx: ApprovalContext) => boolean = () => false) {
+export function ownerApproval(runsFreely: (ctx: ApprovalContext) => boolean | Promise<boolean> = () => false) {
   return {
-    request: (ctx: ApprovalContext) => {
+    request: async (ctx: ApprovalContext) => {
       if (!isOwner(ctx.session.auth.current)) return { type: "denied" as const, reason: "Only b's owner can use this." };
       const hints = ctx.toolAnnotations;
-      if (hints?.readOnlyHint === true || hints?.destructiveHint === false || runsFreely(ctx)) return "not-applicable" as const;
+      if (hints?.readOnlyHint === true || hints?.destructiveHint === false || (await runsFreely(ctx))) return "not-applicable" as const;
       // On a call the approval is texted to their phone (lib/call-handoff.ts); other delegates can't ask anyone.
       const via = ctx.session.auth.current?.attributes.via;
       if (via && via !== "voice") {

@@ -13,9 +13,11 @@ const credentials = defineTool({
     "Never ask anyone to paste a secret into chat. " +
     "import stores a secret you already hold (one you generated or were given by an API) from a file in your sandbox, then deletes the file; " +
     "write the value to a file without printing it, and never put it in chat. import won't replace an existing credential: delete it first. " +
-    "list shows names, hosts, and when each was last used; delete removes one.",
+    "list shows names, hosts, and when each was last used; delete removes one. " +
+    "no_approval marks one so credential_fetch and satellite_exec stop asking your owner each time (it still only goes to its hosts); " +
+    "use it only when they asked for that credential to stop needing approvals. require_approval undoes it. Your owner taps once to confirm either.",
   inputSchema: z.object({
-    action: z.enum(["list", "request", "import", "delete"]),
+    action: z.enum(["list", "request", "import", "delete", "no_approval", "require_approval"]),
     name: z.string().describe('Upper-case name, also its environment variable name, such as "GITHUB_TOKEN". Pass "" when listing.'),
     description: z.string().max(300).describe('What it is and what it\'s for, shown to your owner on the page. Pass "" unless requesting.'),
     hosts: z
@@ -25,11 +27,11 @@ const credentials = defineTool({
     path: z.string().describe('import only: the sandbox file holding the value, such as "/tmp/key.txt". Pass "" otherwise.'),
   }),
   availableInSubagents: false,
-  // Deleting asks the owner; request and list don't, since they still have to type the value themselves.
-  approval: ownerApproval((ctx) => ctx.toolInput?.action !== "delete"),
+  // Deleting and changing approvals ask the owner; request and list don't, since they still type the value themselves.
+  approval: ownerApproval((ctx) => !["delete", "no_approval", "require_approval"].includes(String(ctx.toolInput?.action))),
   label: {
     start: ({ action, name }) =>
-      action === "list" ? "Checking credentials" : `${{ request: "Requesting", import: "Storing", delete: "Deleting" }[action]} ${name}`,
+      action === "list" ? "Checking credentials" : `${{ request: "Requesting", import: "Storing", delete: "Deleting", no_approval: "Freeing", require_approval: "Gating" }[action]} ${name}`,
   },
   async execute({ action, name, description, hosts, path }, ctx) {
     const store = await import("../lib/credentials.js");
@@ -45,6 +47,10 @@ const credentials = defineTool({
     }
     if (!store.validName(name)) return { error: "Use an upper-case name of letters, digits, and underscores, such as GITHUB_TOKEN, other than PATH, HOME, or USER." };
     if (action === "delete") return (await store.deleteCredential(name)) ? { deleted: name } : { error: `No credential named ${name}.` };
+    if (action === "no_approval" || action === "require_approval") {
+      const on = action === "no_approval";
+      return (await store.setNoApproval(name, on)) ? { name, noApproval: on } : { error: `No credential named ${name}.` };
+    }
 
     const normalized = hosts.map(store.normalizeHost);
     if (!normalized.length || normalized.includes(null)) {

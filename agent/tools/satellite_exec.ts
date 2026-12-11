@@ -17,7 +17,12 @@ const satellite_exec = defineTool({
   availableInSubagents: false,
   // A shell can send a credential anywhere, so unlike credential_fetch there's no host check: the owner approves each run.
   approval: {
-    ...ownerApproval((ctx) => !(ctx.toolInput?.credentials as string[] | undefined)?.length),
+    ...ownerApproval(async (ctx) => {
+      const names = (ctx.toolInput?.credentials as string[] | undefined) ?? [];
+      if (!names.length) return true;
+      const { allApprovalFree } = await import("../lib/credentials.js");
+      return allApprovalFree(names).catch(() => false);
+    }),
     prompt: ({ input }) => {
       const credentials = Array.isArray(input.credentials) ? input.credentials : [];
       const withCredentials = credentials.length ? ` with ${credentials.join(", ")}` : "";

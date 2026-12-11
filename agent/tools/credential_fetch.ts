@@ -22,7 +22,14 @@ const credential_fetch = defineTool({
   }),
   availableInSubagents: false,
   approval: {
-    ...ownerApproval((ctx) => ["GET", "HEAD"].includes(String(ctx.toolInput?.method))),
+    // Reads, and credentials the owner marked approval-free (their own Home Assistant), run freely.
+    ...ownerApproval(async (ctx) => {
+      if (["GET", "HEAD"].includes(String(ctx.toolInput?.method))) return true;
+      const input = JSON.stringify(ctx.toolInput ?? {});
+      const names = [...input.matchAll(/\{\{credential:([A-Z0-9_]+)/g)].map((m) => m[1]!);
+      const { allApprovalFree } = await import("../lib/credentials.js");
+      return allApprovalFree(names).catch(() => false);
+    }),
     // The label names the host; the card's fields are the model's raw input, so the title is the only
     // place the machine making the request fits. The machine leads, because a narrow card clips the end.
     prompt: ({ input }) => `Approve from ${machineName(input.satellite)}: ${hostOf(input.url)}?`,
