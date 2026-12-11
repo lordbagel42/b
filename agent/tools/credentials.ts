@@ -65,7 +65,12 @@ const credentials = defineTool({
       await Promise.resolve(sandbox.run({ command: `rm -f -- '${path.trim().replaceAll("'", "'\\''")}'` })).catch(() => undefined);
       return { stored: name, hosts: normalized, length: value.length, fileDeleted: path.trim() };
     }
-    const { createPage } = await import("../lib/pages.js");
+    const { createPage, closePage, openCredentialPages, setNotice } = await import("../lib/pages.js");
+    const { postNotice, resolveNotice } = await import("../lib/credential-notice.js");
+    // A newer request replaces any open page for the same name, and its posted line says so.
+    for (const old of await openCredentialPages(name)) {
+      if (await closePage(old.id)) await resolveNotice(old.id, "replaced", old.notice);
+    }
     const id = await createPage({
       sessionId: ctx.session.id,
       auth: ctx.session.auth.current,
@@ -82,7 +87,17 @@ const credentials = defineTool({
       hours: 24,
     });
     const base = process.env.B_PUBLIC_URL ?? "https://b.raygen.dev";
-    return { url: `${base}/eve/v1/p/${id}`, expiresInHours: 24 };
+    const url = `${base}/eve/v1/p/${id}`;
+    // Posted here by the tool, with a pending line that's edited when the page is saved, replaced, or
+    // expires, so your owner sees its state in the message itself.
+    const { currentChat } = await import("../lib/outbound.js");
+    const here = await currentChat(ctx.session.auth.current, ctx.channel?.metadata).catch(() => null);
+    const notice = here ? await postNotice(here.app, here.threadId, name, url).catch(() => null) : null;
+    if (notice) {
+      await setNotice(id, notice);
+      return { posted: true, expiresInHours: 24, note: "The link is already posted in this chat with a pending line that updates itself when they save. Don't post the link again; you get a turn when it's saved." };
+    }
+    return { url, expiresInHours: 24, note: "Not posted anywhere yet: send this link to your owner (send_message). Its state won't update in that message." };
   },
 });
 
