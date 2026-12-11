@@ -18,7 +18,6 @@ const start_call = defineTool({
     timeout_s: z.number().int().min(5).max(120).default(30).describe("Seconds to ring before giving up, 30 unless asked."),
     message: z
       .string()
-      .default("")
       .describe('With flow "b-voice": what you say the moment they pick up, such as "Hey, the deploy is live." You also remember it as why you called. "" to just say hey.'),
   }),
   availableInSubagents: false,
@@ -72,10 +71,9 @@ const start_call = defineTool({
       }
     }
     if ("error" in call) return { started: false, error: call.error };
-    const opening = message?.trim();
-    if (flow === "b-voice" && opening) {
+    if (flow === "b-voice" && message.trim()) {
       const { leaveOpening } = await import("../lib/call-ends.js");
-      await leaveOpening(opening, ctx.session.id);
+      await leaveOpening(message.trim(), ctx.session.id);
     }
     return { started: true, call_id: call.call_id, state: call.state, to: describeTarget(call.target), flow: call.flow };
   },
