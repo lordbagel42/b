@@ -251,6 +251,8 @@ async function nameAttachments(message: Message) {
 async function handle(platform: PhotonPlatform, thread: Thread, message: Message) {
   await nameAttachments(message);
   const raw = message.raw as PhotonMessage;
+  // What a real message looks like from Photon, so a reply b was never told about is visible here.
+  console.log(`photon_inbound ${JSON.stringify({ id: raw.id, parent: raw.parentMessageId ?? null, type: raw.content?.type })}`);
   // WhatsApp's swipe-reply (and iMessage's) arrives as a parent id on this message and nothing more.
   // Resolving it is one call that rides only on replies, so b is told what it is being answered with.
   const quoted = raw.parentMessageId ? await replyContext(raw.parentMessageId, raw.receivedBy?.id ?? "") : "";
