@@ -2,6 +2,7 @@ import { defineChannel, POST } from "eve/channels";
 import { z } from "zod";
 
 import { bearerMatches } from "../lib/owner";
+import { conversationUpdate, ownerUpdate } from "../lib/report-update.js";
 import { setStatus, STATUSES } from "../lib/reports.js";
 
 // Where the engineer fixing b's reports marks them fixed, shipped, and so on. Each change goes back
@@ -18,24 +19,19 @@ export default defineChannel({
       const report = await setStatus(params.id!, parsed.data.status, parsed.data.note ?? null);
       if (!report) return Response.json({ error: "no such report" }, { status: 404 });
 
-      const text = [
-        `[your ${report.kind === "bug" ? "bug report" : "feature request"} ${report.id} "${report.title}" is now ${report.status}]`,
-        report.note ? `What changed: ${report.note}` : "",
-        "If you told someone you'd let them know, tell them now. If it was a fix, retry what failed before saying it works.",
-      ]
-        .filter(Boolean)
-        .join("\n");
+      // Two renderings of the same change: the conversation that filed it hears what to do next, the
+      // owner hears a short status they can read in one look. See lib/report-update.ts.
       try {
         // A report filed from a Slack reaction has no conversation to answer in; the owner hears instead.
         if (!report.sessionId) throw new Error("no filing conversation");
-        await attachSession(report.sessionId).send(text, { auth: report.auth as never });
+        await attachSession(report.sessionId).send(conversationUpdate(report), { auth: report.auth as never });
         return Response.json({ ok: true, delivered: "conversation" });
       } catch {
         // The filing conversation has ended; the owner still hears about it.
         const { post, resolve } = await import("../lib/outbound.js");
         const destination = await resolve({ authenticator: "slack", principalId: process.env.B_OWNER_SLACK_ID, attributes: { role: "owner" } }, "slack", "");
         if ("error" in destination) return Response.json({ ok: true, delivered: "none" });
-        await post("slack", destination.threadId, `Update on a report I filed: ${text.split("\n").slice(0, 2).join("\n")}`);
+        await post("slack", destination.threadId, ownerUpdate(report));
         return Response.json({ ok: true, delivered: "owner-dm" });
       }
     }),
