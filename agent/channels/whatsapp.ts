@@ -174,6 +174,17 @@ function fromOwner(platform: PhotonPlatform, message: Message) {
   return isPhotonOwner(platform, message.author.userName);
 }
 
+// A direct chat exists, whoever wrote in it. Recording it is not permission to send: outbound.resolve
+// still decides who b may message (B_OUTBOUND_ALLOWLIST). But a chat scraped only from the owner's
+// messages left b unable to answer anyone else it had already heard from, and told the owner "I have
+// no whatsapp chat with them yet" about a chat that was right there.
+async function noteChat(platform: PhotonPlatform, thread: Thread, message: Message) {
+  // Only direct chats: send_message DMs people, it doesn't post into groups.
+  if (!thread.id.endsWith(":direct")) return;
+  const { rememberChat } = await import("../lib/photon-chats.js");
+  await rememberChat(platform, message.author.userName, thread.id).catch(() => undefined);
+}
+
 // Photon's attachment lookup can come back without a content type or name, and then the file reaches
 // b as application/octet-stream that no model or tool will open. Read the type from the bytes. A
 // WhatsApp file Photon hasn't finished fetching downloads as WhatsApp's still-encrypted blob (no
@@ -210,11 +221,6 @@ async function nameAttachments(message: Message) {
 }
 
 async function handle(platform: PhotonPlatform, thread: Thread, message: Message) {
-  // Only direct chats: send_message DMs people, it doesn't post into groups.
-  if (thread.id.endsWith(":direct")) {
-    const { rememberChat } = await import("../lib/photon-chats.js");
-    await rememberChat(platform, message.author.userName, thread.id).catch(() => undefined);
-  }
   await nameAttachments(message);
   await send(messageContentOf(message), {
     thread,
@@ -268,6 +274,7 @@ bot.onNewMention(async (thread: Thread<{ gated?: boolean }>, message) => {
   if (email) return handleEmail(thread, message, email);
   const platform = platformOf(message);
   if (!platform) return;
+  await noteChat(platform, thread, message);
   if (!fromOwner(platform, message)) {
     // Once per chat, so b can't ping-pong with another auto-responder.
     if ((await thread.state)?.gated) return;
