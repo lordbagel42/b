@@ -116,7 +116,7 @@ Never touch, and leave a PR open instead:
 - `agent/instructions.md` safety sections, this schedule file, and these ledger rules.
 
 For any of those: open the PR, keep it open, and DM the owner one line saying what it is and why it
-needs him. Same if you need a decision you cannot make — nobody can answer you in this run, so ask,
+needs them. Same if you need a decision you cannot make — nobody can answer you in this run, so ask,
 put it in the queue, and move on.
 
 Vercel is read-only for you. Deploying, changing env vars, domains, rollouts, or any other write will
@@ -126,8 +126,8 @@ merge, not through an API call.
 ## 6. Report
 
 Stay silent when nothing shipped and nothing needs a decision. Otherwise send one short Slack DM to
-your owner: `send_message` with `channel: "slack"` and `to: "U08R4KDL6UF"` — that is his user id, and
-`send_message` opens the DM from it. (His DM channel is `D0CQMLNKJN9` if you ever need it, but the
+your owner: `send_message` with `channel: "slack"` and `to: "U08R4KDL6UF"` — that is their user id, and
+`send_message` opens the DM from it. (Their DM channel is `D0CQMLNKJN9` if you ever need it, but the
 tool wants the user id.) One or two lines: what shipped and the measured delta, or the decision you
 need. No walls of text, no recap of your measurements, no "no changes this run" note.
 

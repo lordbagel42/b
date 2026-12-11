@@ -8,8 +8,8 @@ const credentials = defineTool({
   description:
     "Manage the credentials (API tokens, passwords, keys) you use for your owner. You never see a value: use one by name with credential_fetch, " +
     "or as an environment variable in satellite_exec. " +
-    "request makes a one-time page where your owner types the value and confirms which hosts it may go to; send him its link in a private chat " +
-    "with him, never a shared thread, and you get a message once he saves it. Requesting an existing name replaces it. " +
+    "request makes a one-time page where your owner types the value and confirms which hosts it may go to; send them its link in a private chat " +
+    "with them, never a shared thread, and you get a message once they save it. Requesting an existing name replaces it. " +
     "Never ask anyone to paste a secret into chat. " +
     "import stores a secret you already hold (one you generated or were given by an API) from a file in your sandbox, then deletes the file; " +
     "write the value to a file without printing it, and never put it in chat. import won't replace an existing credential: delete it first. " +
@@ -25,7 +25,7 @@ const credentials = defineTool({
     path: z.string().describe('import only: the sandbox file holding the value, such as "/tmp/key.txt". Pass "" otherwise.'),
   }),
   availableInSubagents: false,
-  // Deleting asks the owner; request and list don't, since he still has to type the value himself.
+  // Deleting asks the owner; request and list don't, since they still have to type the value themselves.
   approval: ownerApproval((ctx) => ctx.toolInput?.action !== "delete"),
   label: {
     start: ({ action, name }) =>
@@ -35,7 +35,7 @@ const credentials = defineTool({
     const store = await import("../lib/credentials.js");
     if (action === "list") return { credentials: await store.listCredentials() };
     // An event or a coding agent could be steered into swapping a credential's hosts or value.
-    // A call works like any chat with him: pages and approvals go to his phone by text.
+    // A call works like any chat with them: pages and approvals go to their phone by text.
     const via = ctx.session.auth.current?.attributes.via;
     if (via && via !== "voice") return { error: "Credentials can't be changed from an event or a coding agent; ask your owner on Slack or WhatsApp." };
     if (!store.validName(name)) return { error: "Use an upper-case name of letters, digits, and underscores, such as GITHUB_TOKEN, other than PATH, HOME, or USER." };
@@ -49,7 +49,7 @@ const credentials = defineTool({
     const existing = (await store.listCredentials()).find((c) => c.name === name);
 
     if (action === "import") {
-      // Replacing one could swap a credential the owner saved for one b chose; deleting asks him first.
+      // Replacing one could swap a credential the owner saved for one b chose; deleting asks them first.
       if (existing) return { error: `${name} already exists. Delete it first (your owner approves that), then import.` };
       if (!path.trim().startsWith("/")) return { error: "Pass the absolute sandbox path of the file holding the value." };
       const sandbox = await ctx.getSandbox();
@@ -81,5 +81,5 @@ const credentials = defineTool({
   },
 });
 
-// Credentials are the owner's, so only his turns get the tool.
+// Credentials are the owner's, so only their turns get the tool.
 export default defineDynamic((ctx) => (ctx.session.auth.current?.attributes.role === "owner" ? credentials : null));

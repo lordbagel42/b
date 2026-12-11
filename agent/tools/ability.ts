@@ -185,7 +185,7 @@ async function replay(a: Ability, args: Record<string, unknown>, ctx: ToolContex
   const lib = await import("../lib/abilities.js");
   const calls = lib.fill(a.run, args);
   const reply = lib.fill(a.reply, args) || undefined;
-  // Evals check that b picks the ability, without touching his house.
+  // Evals check that b picks the ability, without touching their house.
   if (ctx.session.auth.current?.attributes.via === "eval") return { ok: true, dryRun: true, slug: a.slug, args, calls, reply };
   const results: { call: string; ok: boolean; result: string }[] = [];
   for (const call of calls) {
@@ -238,7 +238,7 @@ function inputOf(params: AbilityParam[]) {
   );
 }
 
-// Abilities run on the owner's accounts, so only his turns get them or can grow new ones.
+// Abilities run on the owner's accounts, so only their turns get them or can grow new ones.
 export default defineDynamic(async (ctx) => {
   if (!isOwner(ctx.session.auth.current)) return null;
   const runnable = await ctx

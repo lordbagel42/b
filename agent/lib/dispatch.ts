@@ -14,7 +14,7 @@ import { isOwner } from "./owner.js";
 type Part = { type?: string; toolCallId?: string; toolName?: string; output?: { type?: string; value?: unknown } };
 type Message = { role: string; content: unknown };
 
-// Workers and webhooks don't speak for him; evals do, to check this very path.
+// Workers and webhooks don't speak for them; evals do, to check this very path.
 const NOT_HIM = new Set(["worker", "worker-report", "events"]);
 
 export async function dispatchModel(ctx: DynamicModelContext) {

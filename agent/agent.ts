@@ -115,7 +115,7 @@ export default defineAgent({
         // The turn matters more than the timing line.
       }
     };
-    // A command he's said before, word for word, runs its ability with no model call (lib/dispatch.ts).
+    // A command they've said before, word for word, runs its ability with no model call (lib/dispatch.ts).
     const { dispatchModel } = await import("./lib/dispatch.js");
     mark("import");
     const dispatched = await dispatchModel(ctx);

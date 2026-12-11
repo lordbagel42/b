@@ -32,8 +32,8 @@ export async function resolve(caller: Caller, app: App | "current", to: string):
   if (!chosen) return { error: "This conversation isn't on Slack, WhatsApp, iMessage, or SMS; name the app." };
   const owner = isOwnerPrincipal(caller) || caller?.attributes?.role === "owner";
   // A scheduled run is b acting for itself, with nobody in the conversation. It may report to the
-  // owner and to nobody else: the handle comes from his own env, never from the call. That is what
-  // lets the optimizer DM him a line about what it shipped without opening a door to anyone.
+  // owner and to nobody else: the handle comes from their own env, never from the call. That is what
+  // lets the optimizer DM them a line about what it shipped without opening a door to anyone.
   const scheduled = isScheduleAuth(caller as Parameters<typeof isScheduleAuth>[0]);
   const target = to.trim() || (chosen === callerApp ? caller?.principalId : owner || scheduled ? OWNER_HANDLE[chosen] : undefined);
   if (!target) return { error: `No recipient on ${chosen}: pass \`to\`.` };
@@ -54,7 +54,7 @@ export async function resolve(caller: Caller, app: App | "current", to: string):
     if (!/^\+[1-9]\d{6,14}$/.test(target)) return { error: `${target} isn't a phone number in E.164 form, like +12085550123.` };
     // Texts cost money and reach anyone, so a forged email, event, or SMS can't pick the number.
     if (caller?.attributes?.via && target !== ownerSmsNumber) {
-      return { error: "From here you can only text your owner. Ask him on Slack to text anyone else. Nothing was sent." };
+      return { error: "From here you can only text your owner. Ask them on Slack to text anyone else. Nothing was sent." };
     }
     return { app: chosen, threadId: target, to: target };
   }

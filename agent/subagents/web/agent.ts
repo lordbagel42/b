@@ -3,7 +3,7 @@ import { defineAgent, defineDynamic } from "eve";
 import { isOwner } from "../../lib/owner.js";
 
 // Fast web research on Fireworks Nexus "auto" (the AI Gateway virtual model "fireworks", which falls
-// back to DeepSeek V4.1 Flash). Owner-only, like the ultrafast switch, since every turn bills his
+// back to DeepSeek V4.1 Flash). Owner-only, like the ultrafast switch, since every turn bills their
 // Nexus account. The virtual model isn't in the gateway catalog, so eve needs its window; every
 // model Nexus routes to has at least 1M tokens.
 const web = defineAgent({

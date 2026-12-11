@@ -14,5 +14,5 @@ const my_reports = defineTool({
   },
 });
 
-// Owner-only: report titles can mention his private things.
+// Owner-only: report titles can mention their private things.
 export default defineDynamic((ctx) => (ctx.session.auth.current?.attributes.role === "owner" ? my_reports : null));

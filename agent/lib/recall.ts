@@ -222,7 +222,7 @@ export async function relevantFor(
     sections.push(
       "",
       "Earlier conversations that match (the raw record; a newer line beats an older one):",
-      ...past.map((line) => `- ${line.at.slice(0, 10)} ${line.app ?? ""} ${line.role === "assistant" ? "you said" : "he said"}: ${line.text.replace(/\s+/g, " ").slice(0, 240)}`),
+      ...past.map((line) => `- ${line.at.slice(0, 10)} ${line.app ?? ""} ${line.role === "assistant" ? "you said" : "they said"}: ${line.text.replace(/\s+/g, " ").slice(0, 240)}`),
     );
   }
   return sections.join("\n").replaceAll("</file>", "<\\/file>");

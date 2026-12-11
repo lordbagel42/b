@@ -89,9 +89,9 @@ export async function sessionHistory(sessionId: string, limit = 40): Promise<His
 /** The turn b gets after a call ends; `how` says how it ended, else that it went quiet. */
 export function callEnded(how?: string) {
   return [
-    `[The voice conversation above (a phone call, or the speaker in his room) has ended. ${how ?? "Nothing has been said on it for a few minutes"}. Nobody hears what you write in this turn.]`,
-    "If you told your owner during it that you'd text him, send details, or do something afterwards, do it now:",
-    'text him with send_message (channel "imessage", to ""), and start any work you promised.',
+    `[The voice conversation above (a phone call, or the speaker in their room) has ended. ${how ?? "Nothing has been said on it for a few minutes"}. Nobody hears what you write in this turn.]`,
+    "If you told your owner during it that you'd text them, send details, or do something afterwards, do it now:",
+    'text them with send_message (channel "imessage", to ""), and start any work you promised.',
     "If nothing was left open, do nothing and reply with just: nothing open.",
   ].join("\n");
 }

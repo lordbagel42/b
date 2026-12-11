@@ -108,7 +108,7 @@ Actions:
   },
 });
 
-// The owner's own conversations, his calls and coding agent, and worker reports can start and
+// The owner's own conversations, their calls and coding agent, and worker reports can start and
 // steer workers. Workers can't start more, and neither can event-inbox turns, whose contents may be forged.
 const ALLOWED_VIA = new Set([undefined, "voice", "mcp", "worker-report"]);
 

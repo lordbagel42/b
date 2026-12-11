@@ -16,7 +16,7 @@ async function github(path: string, method = "GET") {
 const github_invitations = defineTool({
   description:
     "List your GitHub account's (b-the-agent's) pending repository invitations, or accept one so you can reach a private repo someone invited you to. " +
-    "Accept only when your owner asked you to or the invite is from him (lordbagel42); otherwise ask him first.",
+    "Accept only when your owner asked you to or the invite is from them (lordbagel42); otherwise ask them first.",
   // Both required: DeepSeek drops optional arguments.
   inputSchema: z.object({
     action: z.enum(["list", "accept"]),
