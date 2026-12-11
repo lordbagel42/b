@@ -11,7 +11,8 @@ export default defineTool({
     "Pass channel \"current\" to use the app this conversation is on. On Slack, `to` is a user ID like U08R4KDL6UF for a DM, or a channel ID like C0123ABC. " +
     "\"Text me\" from your owner means iMessage to their phone (RCS), which `to` \"\" on imessage reaches even when they're writing from their Mac; you never message the Mac's Apple ID chat on your own. On WhatsApp `to` is a phone number like +12085550123; on iMessage a phone number or Apple ID email. WhatsApp and iMessage only reach people who have messaged you there before. On SMS `to` is any phone number like +12085550123. " +
     "Pass to \"\" to message the person you're talking to, or your owner on another app. Outside that, only your owner decides who b may message: WhatsApp and iMessage reach your owner, or a handle your owner put on the B_OUTBOUND_ALLOWLIST env var, and only in a chat that person has already messaged you in. SMS and Slack stay owner-only. A refusal says whether it was permission or a missing chat. " +
-    "On Slack, pass thread_ts (a thread's root ts, from slack_read or a message link) with a channel ID in `to` to reply inside that thread instead of posting top-level.",
+    "On Slack, pass thread_ts (a thread's root ts, from slack_read or a message link) with a channel ID in `to` to reply inside that thread instead of posting top-level. " +
+    "When what you send names a channel or a message on Slack, make it a real link: `<#C…>` for a channel and its permalink for a message. `slack_link` builds both from a channel name or ID and a ts. Never paste a bare channel ID like C0123ABC or a bare ts like 1796973139.817189 into the text.",
   // Both required: DeepSeek drops optional arguments.
   inputSchema: z.object({
     channel: z.enum(["current", ...APPS]).describe("Which app to send through. \"current\" is the one this conversation is on."),
