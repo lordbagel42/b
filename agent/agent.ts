@@ -68,6 +68,9 @@ const modelSelectLoggedTurns = new Set<string>();
 // derived value would already be the World's default; pinning it here means a later policy change,
 // or an eve upgrade that changes the derivation, cannot quietly start deleting transcripts.
 export default defineAgent({
+  // The board inspector (channels/inspect.ts) reads its page script from @vercel/board's own files
+  // at run time, so the package has to ship whole instead of being bundled.
+  build: { externalDependencies: ["@vercel/board"] },
   compaction,
   experimental: { compaction: contextBudget, workflow: { retention: "default" } },
   model: defineDynamic(async (ctx) => {
