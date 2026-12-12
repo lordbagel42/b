@@ -20,13 +20,54 @@ export const MAX_OUTPUT_TOKENS = 20_000;
 // Per-session cooldown between real flushes. Measured in production on 2026-12-12 (session
 // wrun_41M9MA2N8G0GW4EJD3QZ7EF1B4): five compactions fired in 13 minutes, logging 173 s of
 // awaited flush model time, with duplicate fires 1 to 4 minutes apart largely re-saving what
-// the previous fire had already written into the journal.
+// the previous fire had already written into the journal. Stored per session in Postgres,
+// because a process-local map cannot span the turns of one session (each turn can land on a
+// different Vercel instance).
 export const FLUSH_COOLDOWN_MS = 5 * 60_000;
-const lastFlushAt = new Map<string, number>();
+
+const SCHEMA = `create table if not exists journal_flush (session_id text primary key, at timestamptz not null);`;
+
+async function flushPool() {
+  const { db } = await import("./db.js");
+  return db("journal-flush", SCHEMA);
+}
+
+/** When this session last armed the cooldown, in ms, or undefined. Degrades open: any failure reads as no cooldown. */
+async function lastFlushMs(sessionId: string): Promise<number | undefined> {
+  try {
+    const pool = await flushPool();
+    const { rows } = await pool.query(`select at from journal_flush where session_id = $1`, [sessionId]);
+    const at: unknown = rows[0]?.at;
+    if (at === undefined || at === null) return undefined;
+    const ms = at instanceof Date ? at.getTime() : typeof at === "number" ? at : new Date(at as string).getTime();
+    return Number.isFinite(ms) ? ms : undefined;
+  } catch {
+    // Postgres down or misconfigured: carry on and flush, never block the turn on the cooldown.
+    return undefined;
+  }
+}
+
+/** Arms the cooldown for this session. Failures are ignored so the flush result is unchanged. */
+async function armFlushCooldown(sessionId: string) {
+  try {
+    const pool = await flushPool();
+    await pool.query(
+      `insert into journal_flush (session_id, at) values ($1, $2) on conflict (session_id) do update set at = excluded.at`,
+      [sessionId, new Date(Date.now())],
+    );
+  } catch {
+    // Best effort only: a lost arm just means the next compaction may flush again.
+  }
+}
 
 /** Clears flush cooldowns. For tests only. */
-export function __resetFlushCooldowns() {
-  lastFlushAt.clear();
+export async function __resetFlushCooldowns() {
+  try {
+    const pool = await flushPool();
+    await pool.query(`delete from journal_flush`);
+  } catch {
+    // No durable store to clear (e.g. Postgres unavailable in a test stub).
+  }
 }
 
 const clip = (value: unknown, max: number) => {
@@ -84,7 +125,7 @@ export async function flush(session: { id: string; who: string }, messages: read
     }
   };
   try {
-    const lastFlush = lastFlushAt.get(session.id);
+    const lastFlush = await lastFlushMs(session.id);
     if (lastFlush !== undefined && startedAt - lastFlush < FLUSH_COOLDOWN_MS) {
       log("cooldown");
       return null;
@@ -110,8 +151,9 @@ One self-contained bullet per fact, with enough context to make sense alone. No 
       prompt: text,
     });
     modelMs = Date.now() - modelStartedAt;
-    lastFlushAt.set(session.id, Date.now());
-    if (lastFlushAt.size > 500) lastFlushAt.clear();
+    // Arm the cooldown now that the model call returned, before the outcome is known, so
+    // saved, unsaved and nothing all count as a real flush (short, error and cooldown do not).
+    await armFlushCooldown(session.id);
     inputTokens = typeof usage?.inputTokens === "number" ? usage.inputTokens : undefined;
     outputTokens = typeof usage?.outputTokens === "number" ? usage.outputTokens : undefined;
     totalTokens = typeof usage?.totalTokens === "number" ? usage.totalTokens : undefined;
