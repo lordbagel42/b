@@ -1,7 +1,7 @@
 // Tests the public homepage b serves at https://b.raygen.dev/ (agent/channels/home.ts + lib/home-page.ts).
-// Three things have to hold: the page says what it is meant to say and asks for the email, it previews
-// properly when shared, and it claims only `/` and `/robots.txt` so the agent's /eve/v1 routes are
-// never shadowed.
+// Four things have to hold: the page is one sentence plus one mailto link and nothing else, it previews
+// properly when shared, it claims only `/` and `/robots.txt` so the agent's /eve/v1 routes are never
+// shadowed, and it loads nothing from anywhere else.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -15,17 +15,34 @@ import {
   ROBOTS_TXT,
 } from "../agent/lib/home-page.ts";
 
-test("the homepage states the message and the one call to action", () => {
-  const html = HOME_HTML;
-  assert.match(html, /This is the future of/);
-  assert.match(html, /engineer personal agents\./);
-  assert.match(html, /href="mailto:me@raygen\.dev/);
-  assert.match(html, /Email me@raygen\.dev/);
+test("the page says the one sentence and asks for the email", () => {
+  assert.match(HOME_HTML, /<h1>This is the future of engineer personal agents\.<\/h1>/);
+  assert.match(HOME_HTML, /email <a href="mailto:me@raygen\.dev">me@raygen\.dev<\/a> to learn more\./);
 });
 
-test("the homepage previews properly: title, description, og and twitter tags", () => {
+test("the page is minimal: no sections, cards, icons or decoration", () => {
+  for (const gone of [
+    "it acts",
+    "it remembers",
+    "it's honest",
+    "ships the change",
+    "personal agent, for engineers",
+    "runs on Vercel",
+    "no cookies",
+    "no tracking",
+    "Email me@raygen.dev",
+  ]) {
+    assert.ok(!HOME_HTML.includes(gone), `the page still says ${gone}`);
+  }
+  for (const markup of ["<svg", "<img", "gradient", "border-radius", "box-shadow", "class=\"button\"", "<section"]) {
+    assert.ok(!HOME_HTML.includes(markup), `the page still carries ${markup}`);
+  }
+});
+
+test("the page previews properly: title, one-line description, og and twitter tags", () => {
   assert.match(HOME_HTML, /<title>[^<]+<\/title>/);
-  assert.match(HOME_HTML, new RegExp(`<meta name="description" content="${HOME_DESCRIPTION.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}">`));
+  assert.ok(HOME_DESCRIPTION.length <= 90, `description is ${HOME_DESCRIPTION.length} chars`);
+  assert.ok(HOME_HTML.includes(`<meta name="description" content="${HOME_DESCRIPTION}">`));
   for (const tag of [
     'property="og:type"',
     'property="og:url"',
@@ -39,13 +56,18 @@ test("the homepage previews properly: title, description, og and twitter tags", 
   }
 });
 
-test("the homepage is indexable", () => {
+test("the page is indexable", () => {
   assert.match(HOME_HTML, /<meta name="robots" content="index,follow">/);
   assert.doesNotMatch(HOME_HTML, /noindex/);
   assert.match(HOME_HTML, /<link rel="canonical" href="https:\/\/b\.raygen\.dev\/">/);
 });
 
-test("the homepage claims only / and /robots.txt, never an /eve route", () => {
+test("the page loads nothing from anywhere else", () => {
+  const urls = [...HOME_HTML.matchAll(/https?:\/\/[^"'\s)]+/g)].map((m) => m[0]);
+  assert.deepEqual([...new Set(urls)], ["https://b.raygen.dev/"]);
+});
+
+test("the page claims only / and /robots.txt, never an /eve route", () => {
   assert.deepEqual([...HOME_PATHS], ["/", "/robots.txt"]);
   for (const path of HOME_PATHS) {
     assert.ok(path === "/" || path === "/robots.txt", `${path} is not one of the two page paths`);
