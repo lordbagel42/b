@@ -15,7 +15,7 @@ let selects = 0;
 (pg.Pool.prototype as any).query = async function (text: string, values?: unknown[]) {
   if (text.includes("insert into b_report")) {
     inserts.push(values ?? []);
-    return { rows: [], rowCount: 1 };
+    return { rows: [{ id: values?.[0], delivery: values?.[7] }], rowCount: 1 };
   }
   if (text.includes("select * from b_report")) {
     selects += 1;
@@ -41,6 +41,7 @@ beforeEach(() => {
   inserts = [];
   selects = 0;
   posted = [];
+  delete process.env.B_REPAIR_INTAKE;
   delete process.env.B_REPORTS_LOCAL_UNTIL;
   delete process.env.B_ISSUE_WEBHOOK_URL;
 });
@@ -111,7 +112,10 @@ test("unset keeps today's behaviour too, with the same id in the row and the POS
   process.env.B_ISSUE_WEBHOOK_URL = WEBHOOK;
   const filed = await submitReport(report());
   assert.equal(filed.delivered, "amp");
-  assert.deepEqual(posted.map((p) => p.url), [WEBHOOK]);
+  assert.deepEqual(
+    posted.map((p) => p.url),
+    [WEBHOOK],
+  );
   assert.equal(inserts.length, 1);
   assert.equal(inserts[0]![0], filed.id);
 });

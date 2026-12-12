@@ -33,9 +33,20 @@ export default defineTool({
     });
     // Local mode (B_REPORTS_LOCAL_UNTIL): nobody engineer-side is taking reports, so waiting for a
     // status update would be waiting for nothing. Say who has it and what to do next.
-    const local = filed.delivered === "b" ? { next: LOCAL_NEXT } : {};
+    const local =
+      filed.delivered === "b"
+        ? { next: LOCAL_NEXT }
+        : filed.delivered === "factory"
+          ? {
+              next: "The repair factory owns this report. Check my_reports for progress or missing reproduction details. Do not start another repair.",
+            }
+          : filed.delivered === "triage"
+            ? { next: "Filed for triage only. No automatic repair." }
+            : {};
     if (caller?.attributes.role !== "owner") return { reported: true, id: filed.id, ...local };
-    const stillOpen = (await reports.listReports(30)).filter((r) => r.status === "open" && r.id !== filed.id).map((r) => ({ id: r.id, kind: r.kind, title: r.title }));
+    const stillOpen = (await reports.listReports(30))
+      .filter((r) => r.status === "open" && r.id !== filed.id)
+      .map((r) => ({ id: r.id, kind: r.kind, title: r.title }));
     return { reported: true, id: filed.id, ...local, stillOpen };
   },
 });

@@ -93,9 +93,7 @@ export function reportDetails(m: ReactedMessageContent): string {
     `Message from ${who} in ${m.channelId}:`,
     m.text.trim() || NO_TEXT,
     "",
-    ...(m.threadRootText
-      ? [`Thread root: ${m.threadRootText.trim().split("\n")[0]?.slice(0, 300) ?? ""}`, ""]
-      : []),
+    ...(m.threadRootText ? [`Thread root: ${m.threadRootText.trim().split("\n")[0]?.slice(0, 300) ?? ""}`, ""] : []),
     ...(m.permalink ? [`Permalink: ${m.permalink}`] : ["Permalink: unavailable (chat.getPermalink failed)"]),
     `Channel: ${m.channelId}`,
     `Message ts: ${m.ts}`,
@@ -153,7 +151,9 @@ export async function readReactedMessage(slack: SlackApi, channelId: string, ts:
   let threadRootText: string | undefined;
   if (threadTs && threadTs !== ts) {
     try {
-      const root = (await call(slack, "conversations.replies", { channel: channelId, ts: threadTs, limit: 1 })) as { messages?: SlackMessagePayload[] };
+      const root = (await call(slack, "conversations.replies", { channel: channelId, ts: threadTs, limit: 1 })) as {
+        messages?: SlackMessagePayload[];
+      };
       threadRootText = root.messages?.find((m) => m.ts === threadTs)?.text ?? root.messages?.[0]?.text;
     } catch {
       // Context is nice to have, not worth failing the report over.
@@ -216,8 +216,12 @@ const db = () =>
 /** Claims the message for this reaction. False means it was already filed (or is filing now). */
 export async function claimReaction(channelId: string, ts: string): Promise<boolean> {
   const key = `${channelId}:${ts}`;
-  const result = await (await db()).query(
-    `insert into b_bug_reaction (key, channel_id, message_ts) values ($1, $2, $3) on conflict (key) do nothing returning key`,
+  const result = await (
+    await db()
+  ).query(
+    `insert into b_bug_reaction (key, channel_id, message_ts) values ($1, $2, $3)
+      on conflict (key) do update set created_at=now()
+      where b_bug_reaction.report_id is null and b_bug_reaction.created_at < now()-interval '10 minutes' returning key`,
     [key, channelId, ts],
   );
   return result.rowCount === 1;
@@ -231,9 +235,7 @@ export async function finishReaction(channelId: string, ts: string, reportId: st
 }
 
 export type BugReactionResult =
-  | { status: "ignored"; reason: string }
-  | { status: "duplicate"; reportId?: string }
-  | { status: "filed"; reportId: string };
+  { status: "ignored"; reason: string } | { status: "duplicate"; reportId?: string } | { status: "filed"; reportId: string };
 
 /**
  * Files the report and DMs the owner the notice. `claim`/`file` are injectable so the filter and
@@ -316,7 +318,12 @@ export async function handleBugReaction(input: {
         unfurl_media: false,
       })) as { ts?: string };
       if (posted.ts) {
-        await rememberPost({ threadId: `slack:${target.channelId}:${target.ts}`, ts: posted.ts, text: fallback, source: "the bug report notice" });
+        await rememberPost({
+          threadId: `slack:${target.channelId}:${target.ts}`,
+          ts: posted.ts,
+          text: fallback,
+          source: "the bug report notice",
+        });
       }
     } catch {
       // Both notices refused; the report is filed, which is what matters.

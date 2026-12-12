@@ -1,7 +1,7 @@
 import { defineChannel, POST } from "eve/channels";
 import { z } from "zod";
 
-import { bearerMatches } from "../lib/owner";
+import { bearerMatches, isOwner } from "../lib/owner";
 import { conversationUpdate, ownerUpdate } from "../lib/report-update.js";
 import { backfillReportTitles } from "../lib/report-title-backfill.js";
 import { setStatus, STATUSES } from "../lib/reports.js";
@@ -40,6 +40,20 @@ export default defineChannel({
       const report = await setStatus(params.id!, parsed.data.status, parsed.data.note ?? null);
       if (!report) return Response.json({ error: "no such report" }, { status: 404 });
 
+      const notifyOwner = async () => {
+        const { shouldNotify } = await import("../lib/notifications.js");
+        return shouldNotify({
+          source: "report",
+          id: report.id,
+          eventId: `${report.id}:${report.updatedAt.toISOString()}`,
+          title: report.title,
+          status: report.status,
+          failed: ["needs-info", "wontfix"].includes(report.status),
+        });
+      };
+      const ownerConversation = report.sessionId && isOwner(report.auth as { principalId?: string; authenticator?: string });
+      if (ownerConversation && !(await notifyOwner())) return Response.json({ ok: true, delivered: "suppressed" });
+
       // Two renderings of the same change: the conversation that filed it hears what to do next, the
       // owner hears a short status they can read in one look. See lib/report-update.ts.
       try {
@@ -49,6 +63,7 @@ export default defineChannel({
         return Response.json({ ok: true, delivered: "conversation" });
       } catch {
         // The filing conversation has ended; the owner still hears about it.
+        if (!ownerConversation && !(await notifyOwner())) return Response.json({ ok: true, delivered: "suppressed" });
         const { post, resolve } = await import("../lib/outbound.js");
         const destination = await resolve(
           { authenticator: "slack", principalId: process.env.B_OWNER_SLACK_ID, attributes: { role: "owner" } },
