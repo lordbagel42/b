@@ -19,6 +19,9 @@ type StubConfig = {
   // 1-based embedMany call that throws, to fail a later slice.
   failOnEmbedCall?: number;
   onEmbedCall?: (call: number) => void;
+  // 1-based embedMany call that waits for this gate before resolving, to keep it slow.
+  waitOnEmbedCall?: number;
+  embedGate?: Promise<void>;
 };
 
 type StubState = {
@@ -45,6 +48,8 @@ export async function embedMany(opts) {
   if (opts.abortSignal?.aborted) throw opts.abortSignal.reason ?? new Error("aborted");
   if (s.cfg.failOnEmbedCall === s.embedCalls.length) throw new Error("chunk slice unavailable");
   s.cfg.onEmbedCall?.(s.embedCalls.length);
+  if (s.cfg.waitOnEmbedCall === s.embedCalls.length) await s.cfg.embedGate;
+  if (opts.abortSignal?.aborted) throw opts.abortSignal.reason ?? new Error("aborted");
   const embedding = s.cfg.embedding ?? [1, 0];
   return { embeddings: opts.values.map(() => [...embedding]) };
 }
@@ -139,10 +144,32 @@ async function captureErrors<T>(run: () => Promise<T>) {
   return { result, errors };
 }
 
+async function captureLogs<T>(run: () => Promise<T>) {
+  const logs: unknown[][] = [];
+  const errors: unknown[][] = [];
+  const originalLog = console.log;
+  const originalError = console.error;
+  console.log = (...args: unknown[]) => logs.push(args);
+  console.error = (...args: unknown[]) => errors.push(args);
+  let result: T;
+  try {
+    result = await run();
+  } finally {
+    console.log = originalLog;
+    console.error = originalError;
+  }
+  return { result, errors, logs };
+}
+
+// The stub embedder and pool settle in microtasks, so one macrotask lets a started
+// background slice finish without any real waiting.
+async function flushFill() {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 const noteChunk = (i: number) => ({ path: `notes/note-${i}.md`, heading: "Lanterns", text: `lanterns note ${i}` });
 const asEmbedText = (chunk: { path: string; heading: string; text: string }) =>
   `${chunk.path}${chunk.heading ? ` › ${chunk.heading}` : ""}: ${chunk.text}`;
-
 test("a failed pre-started embedding falls back to keyword-only recall", async () => {
   const phases: Record<string, number> = {};
   const errors: unknown[][] = [];
@@ -181,53 +208,123 @@ test("a known phrase skips vectors and past conversations, with identical conten
   assert.equal("past" in phases, false);
 });
 
-test("more missing chunks than one slice are inserted slice by slice and the turn stays hybrid", async () => {
+test("more missing chunks than one slice: one background slice fills and the turn scores from the cache alone", async () => {
   resetStub();
   const all = Array.from({ length: 40 }, (_, i) => noteChunk(i));
   const phases: Record<string, number> = {};
-  const { result, errors } = await captureErrors(() =>
-    matchNotes("lanterns", all, {
+  const { result, errors, logs } = await captureLogs(async () => {
+    const scored = await matchNotes("lanterns", all, {
       vectors: true,
       signal: new AbortController().signal,
       queryEmbedding: Promise.resolve([1, 0]),
       phases,
-    }),
-  );
+    });
+    await flushFill();
+    return scored;
+  });
   assert.equal(errors.length, 0);
   assert.equal(result.hybrid, true);
-  assert.ok(result.picked.length > 0);
-  // 32 values a slice: two embed calls, each inserted before the next starts.
-  assert.deepEqual(state.embedCalls.map((values) => values.length), [32, 8]);
-  assert.deepEqual(state.inserts.map((ids) => ids.length), [32, 8]);
-  assert.equal(new Set(state.inserts.flat()).size, 40);
+  // Nothing was cached when the turn scored, so every vector score was 0 this turn even
+  // though the background slice has since inserted 32 chunks.
+  assert.equal(result.picked.length, 0);
+  // At most one slice per turn in the background; the rest is left for later turns.
+  assert.deepEqual(state.embedCalls.map((values) => values.length), [32]);
+  assert.deepEqual(state.inserts.map((ids) => ids.length), [32]);
+  assert.equal(new Set(state.inserts.flat()).size, 32);
+  assert.equal(logs.length, 1);
+  const fillLog = JSON.parse(String(logs[0]?.[0]).replace("memory_fill ", "")) as { missing: number; inserted: number; ms: number };
+  assert.equal(fillLog.missing, 40);
+  assert.equal(fillLog.inserted, 32);
+  assert.equal(typeof fillLog.ms, "number");
   assert.deepEqual(Object.keys(phases).sort(), ["db", "vector"]);
 });
 
-test("a failed slice leaves earlier slices inserted, logs fill progress, and the turn stays hybrid over the cached chunks", async () => {
-  resetStub({ failOnEmbedCall: 2 });
+test("with a query vector in hand, scores return before a slow background embed resolves", async () => {
+  let releaseEmbed!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseEmbed = resolve;
+  });
+  resetStub({ waitOnEmbedCall: 1, embedGate: gate });
   const all = Array.from({ length: 40 }, (_, i) => noteChunk(i));
-  const { result, errors } = await captureErrors(() =>
-    matchNotes("lanterns", all, {
+  const { result, errors } = await captureLogs(async () => {
+    const pending = matchNotes("lanterns", all, {
       vectors: true,
       signal: new AbortController().signal,
       queryEmbedding: Promise.resolve([1, 0]),
       phases: {},
-    }),
-  );
-  // Not keyword-only and not a throw: the query vector was already in hand, so the
-  // turn still recalls from the first slice, which is already in the cache. The
-  // chunks from the failed slice are uncached and score 0, so none are picked.
+    });
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    await flushFill();
+    // The turn settled while the only embed call was still gated, with nothing inserted.
+    assert.equal(settled, true);
+    assert.deepEqual(state.embedCalls.map((values) => values.length), [32]);
+    assert.deepEqual(state.inserts, []);
+    releaseEmbed();
+    const scored = await pending;
+    await flushFill();
+    return scored;
+  });
+  assert.equal(errors.length, 0);
+  assert.equal(result.hybrid, true);
+  assert.equal(result.picked.length, 0);
+  assert.deepEqual(state.inserts.map((ids) => ids.length), [32]);
+});
+
+test("a failed background slice logs fill progress and the turn stays hybrid over the cached chunks", async () => {
+  resetStub({ failOnEmbedCall: 1 });
+  const all = Array.from({ length: 40 }, (_, i) => noteChunk(i));
+  const { result, errors, logs } = await captureLogs(async () => {
+    const scored = await matchNotes("lanterns", all, {
+      vectors: true,
+      signal: new AbortController().signal,
+      queryEmbedding: Promise.resolve([1, 0]),
+      phases: {},
+    });
+    await flushFill();
+    return scored;
+  });
+  // Not keyword-only and not a throw: the query vector was already in hand, so the turn
+  // scored from the cache alone. Nothing was cached and the failed slice inserted
+  // nothing, so its chunks scored 0 and none are picked.
+  assert.equal(result.hybrid, true);
+  assert.equal(result.picked.length, 0);
+  assert.equal(state.embedCalls.length, 1);
+  assert.deepEqual(state.inserts, []);
+  assert.equal(logs.length, 0);
+  assert.equal(errors.length, 1);
+  assert.match(String(errors[0]?.[0]), /memory_fill failed missing=40 inserted=0 chars=0 ms=\d+/);
+  assert.ok(errors[0]?.[1] instanceof Error);
+  assert.deepEqual(errors[0]?.[2], { missing: 40, embedded: 0, inserted: 0, chars: 0 });
+});
+
+test("without a pre-started embedding, a failed background slice leaves the awaited first slice inserted and the turn hybrid over it", async () => {
+  resetStub({ failOnEmbedCall: 2 });
+  const all = Array.from({ length: 40 }, (_, i) => noteChunk(i));
+  const { result, errors } = await captureLogs(async () => {
+    const scored = await matchNotes("lanterns", all, {
+      vectors: true,
+      signal: new AbortController().signal,
+      phases: {},
+    });
+    await flushFill();
+    return scored;
+  });
+  // The awaited first slice (query plus 31 chunks) landed before scoring, so the turn
+  // recalls from those chunks; the failed background slice only loses its own chunks.
   assert.equal(result.hybrid, true);
   assert.ok(result.picked.length > 0);
-  assert.ok(result.picked.every((chunk) => all.slice(0, 32).includes(chunk)));
+  assert.ok(result.picked.every((chunk) => all.slice(0, 31).includes(chunk)));
+  assert.deepEqual(state.embedCalls.map((values) => values.length), [32, 9]);
+  assert.deepEqual(state.inserts.map((ids) => ids.length), [31]);
   assert.equal(errors.length, 1);
-  assert.equal(state.embedCalls.length, 2);
-  assert.deepEqual(state.inserts.map((ids) => ids.length), [32]);
-  const chars = all.slice(0, 32).reduce((sum, chunk) => sum + asEmbedText(chunk).length, 0);
-  assert.match(String(errors[0]?.[0]), /note embeddings failed/);
-  assert.match(String(errors[0]?.[0]), new RegExp(`missing=40 embedded=32 inserted=32 chars=${chars}`));
+  const chars = all.slice(0, 31).reduce((sum, chunk) => sum + asEmbedText(chunk).length, 0);
+  assert.match(String(errors[0]?.[0]), /memory_fill failed/);
+  assert.match(String(errors[0]?.[0]), new RegExp(`missing=40 inserted=31 chars=${chars} ms=\\d+`));
   assert.ok(errors[0]?.[1] instanceof Error);
-  assert.deepEqual(errors[0]?.[2], { missing: 40, embedded: 32, inserted: 32, chars });
+  assert.deepEqual(errors[0]?.[2], { missing: 40, embedded: 31, inserted: 31, chars });
 });
 
 test("with nothing missing, the same single hybrid result and phase keys as before", async () => {
@@ -262,23 +359,31 @@ test("without a pre-started query embedding, the query rides in the first slice 
   resetStub();
   const all = Array.from({ length: 40 }, (_, i) => noteChunk(i));
   const phases: Record<string, number> = {};
-  const { result, errors } = await captureErrors(() =>
-    matchNotes("lanterns", all, {
+  const { result, errors, logs } = await captureLogs(async () => {
+    const scored = await matchNotes("lanterns", all, {
       vectors: true,
       signal: new AbortController().signal,
       phases,
-    }),
-  );
+    });
+    await flushFill();
+    return scored;
+  });
   assert.equal(errors.length, 0);
   assert.equal(result.hybrid, true);
-  // The query takes one of the first slice's 32 values, so 31 chunks land with it.
+  // The query takes one of the first slice's 32 values, so 31 chunks land with it in the
+  // awaited slice; the remaining 9 land in the one background slice.
   assert.equal(state.embedCalls[0]?.[0], "lanterns");
   assert.deepEqual(state.embedCalls.map((values) => values.length), [32, 9]);
   assert.deepEqual(state.inserts.map((ids) => ids.length), [31, 9]);
+  assert.equal(logs.length, 1);
+  const fillLog = JSON.parse(String(logs[0]?.[0]).replace("memory_fill ", "")) as { missing: number; inserted: number; ms: number };
+  assert.equal(fillLog.missing, 40);
+  // Cumulative for the turn: 31 from the awaited slice plus 9 from the background slice.
+  assert.equal(fillLog.inserted, 40);
   assert.deepEqual(Object.keys(phases).sort(), ["db", "embed", "vector"]);
 });
 
-test("once the signal fires after a slice lands, no further slices are started that turn", async () => {
+test("the turn signal firing during the background slice neither stops it nor starts another slice", async () => {
   const controller = new AbortController();
   resetStub({
     onEmbedCall: (call) => {
@@ -286,24 +391,30 @@ test("once the signal fires after a slice lands, no further slices are started t
     },
   });
   const all = Array.from({ length: 40 }, (_, i) => noteChunk(i));
-  const { result, errors } = await captureErrors(() =>
-    matchNotes("lanterns", all, {
+  const { result, errors } = await captureLogs(async () => {
+    const scored = await matchNotes("lanterns", all, {
       vectors: true,
       signal: controller.signal,
       queryEmbedding: Promise.resolve([1, 0]),
       phases: {},
-    }),
-  );
+    });
+    await flushFill();
+    return scored;
+  });
+  // The background slice runs on its own timeout, not the turn signal: aborting the turn
+  // mid slice does not stop its insert, and no second slice starts this turn regardless.
   assert.equal(errors.length, 0);
   assert.equal(result.hybrid, true);
   assert.equal(state.embedCalls.length, 1);
   assert.deepEqual(state.inserts.map((ids) => ids.length), [32]);
 });
 
-test("a slice is not started when less than 1200ms of the vector deadline remains", async () => {
-  // Freeze the clock matchNotes/similarity read, then jump it forward once the first
-  // slice lands: 1400ms gone leaves 1100ms, under the 1200ms reserve, so the second
-  // slice must not start this turn (and skipping it is not a failure: no log line).
+test("on the no query vector path, a slice is not started when less than 1200ms of the vector deadline remains", async () => {
+  // Freeze the clock matchNotes/similarity read, then jump it forward during the awaited
+  // first slice: 1400ms gone leaves 1100ms, under the 1200ms reserve, so the background
+  // slice must not start this turn (and skipping it is not a failure: no log line). The
+  // first slice itself is exempt from the reserve, as before, because it produces the
+  // query vector.
   const realNow = Date.now;
   let now = realNow();
   resetStub({
@@ -313,24 +424,28 @@ test("a slice is not started when less than 1200ms of the vector deadline remain
   });
   const all = Array.from({ length: 40 }, (_, i) => noteChunk(i));
   Date.now = () => now;
-  let result: { hybrid: boolean } | undefined;
+  let result: { hybrid: boolean; picked: unknown[] } | undefined;
   let errors: unknown[][] = [];
+  let logs: unknown[][] = [];
   try {
-    const captured = await captureErrors(() =>
+    const captured = await captureLogs(() =>
       matchNotes("lanterns", all, {
         vectors: true,
         signal: new AbortController().signal,
-        queryEmbedding: Promise.resolve([1, 0]),
         phases: {},
       }),
     );
     result = captured.result;
     errors = captured.errors;
+    logs = captured.logs;
   } finally {
     Date.now = realNow;
   }
   assert.equal(errors.length, 0);
+  assert.equal(logs.length, 0);
   assert.equal(result?.hybrid, true);
+  assert.ok((result?.picked ?? []).length > 0);
+  assert.ok((result?.picked ?? []).every((chunk) => all.slice(0, 31).includes(chunk as (typeof all)[number])));
   assert.equal(state.embedCalls.length, 1);
-  assert.deepEqual(state.inserts.map((ids) => ids.length), [32]);
+  assert.deepEqual(state.inserts.map((ids) => ids.length), [31]);
 });
