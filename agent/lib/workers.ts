@@ -24,6 +24,7 @@ const db = () =>
        created_at timestamptz not null default now(),
        updated_at timestamptz not null default now()
      );
+     alter table b_worker add column if not exists command_until timestamptz, add column if not exists command_id text;
      create index if not exists b_worker_session on b_worker (session_id);
      create table if not exists b_worker_report (
        worker_id text not null references b_worker (id),
@@ -99,8 +100,25 @@ export async function listWorkers(originSession: string | null, limit: number): 
   return r.rows.map(row);
 }
 
-export async function setStatus(id: string, status: string) {
-  await (await db()).query(`update b_worker set status = $2, updated_at = now() where id = $1`, [id, status]);
+// turn.settled can queue a stopped report before the cancel receipt resolves. Hold delivery,
+// not recording, until we know the outcome. A crashed caller can't hold reports forever.
+export async function beginCommand(id: string, cancel: boolean) {
+  const token = crypto.randomUUID();
+  const result = await (await db()).query(
+    `update b_worker set command_until = now() + interval '2 minutes', command_id = $2
+     where id = $1 and status <> 'cancelled' and (not $3::boolean or status in ('working', 'waiting'))
+       and (command_until is null or command_until < now())`,
+    [id, token, cancel],
+  );
+  return result.rowCount === 1 ? token : null;
+}
+
+export async function endCommand(id: string, token: string, applied: boolean) {
+  await (await db()).query(
+    `update b_worker set command_until = null, command_id = null, status = case when $2 then 'cancelled' else status end,
+       updated_at = case when $2 then now() else updated_at end where id = $1 and command_id = $3`,
+    [id, applied, token],
+  );
 }
 
 /** A turn started: it's working again, and its reply so far is empty. */
@@ -143,6 +161,7 @@ export async function claimReports(limit = 10): Promise<Report[]> {
      where w.id = r.worker_id and (r.worker_id, r.turn_id) in (
        select q.worker_id, q.turn_id from b_worker_report q join b_worker qw on qw.id = q.worker_id
        where qw.env = $1 and q.delivered_at is null and (q.lease_until is null or q.lease_until < now())
+         and (q.status <> 'stopped' or (qw.status <> 'cancelled' and (qw.command_until is null or qw.command_until < now())))
        order by q.created_at limit $2
        for update of q skip locked
      )

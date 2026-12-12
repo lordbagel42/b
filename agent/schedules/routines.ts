@@ -67,20 +67,26 @@ export default defineDynamicSchedules({
   // Runs as the owner, marked as a routine so nothing waits on a tap nobody will give.
   auth: ({ principal }) => (isOwner(principal) ? { attributes: { role: "owner", user_id: principal.principalId, via: "routine" } } : null),
   async run({ payload, occurrence, schedule, to }) {
-    const { failingStreak, started, FAILURES_TO_PAUSE, ROUTINE_ABILITY } = await import("../lib/routines.js");
+    const { failingStreak, paused, pauseNotified, started, FAILURES_TO_PAUSE, ROUTINE_ABILITY } = await import("../lib/routines.js");
     const display = occurrence.displayName ?? occurrence.name;
-    const failing = await failingStreak(occurrence.name);
+    const { retry, error: failing } = await failingStreak(occurrence.name, occurrence.executionId);
+    if (retry && !failing) return;
     if (failing) {
-      await schedule.disable();
+      if (!retry) {
+        await schedule.disable();
+        await paused(occurrence.name, occurrence.executionId, failing);
+      }
       const { post } = await import("../lib/outbound.js");
-      const { ownerSlackId } = await import("../lib/owner.js");
-      const { slackBot } = await import("../lib/slack-bot.js");
-      const where = payload.destination ?? { app: "slack" as const, threadId: (await (await slackBot()).openDM(ownerSlackId!)).id };
-      await post(
-        where.app,
-        where.threadId,
-        `I paused the routine *${display}*: its last ${FAILURES_TO_PAUSE} runs failed. Latest error: ${failing}`,
-      );
+      const text = `I paused the routine *${display}*: its last ${FAILURES_TO_PAUSE} runs failed. Latest error: ${failing}`;
+      const dmOwner = async () => {
+        const { ownerSlackId } = await import("../lib/owner.js");
+        const { slackBot } = await import("../lib/slack-bot.js");
+        const dm = await (await slackBot()).openDM(ownerSlackId!);
+        await post("slack", dm.id, text);
+      };
+      if (payload.destination) await post(payload.destination.app, payload.destination.threadId, text).catch(dmOwner);
+      else await dmOwner();
+      await pauseNotified(occurrence.name, occurrence.executionId);
       return;
     }
     // Catch-up: a fire that arrives over an hour late (an outage, a stuck queue) is skipped, not
@@ -110,6 +116,7 @@ export default defineDynamicSchedules({
       display: display,
       executionId: occurrence.executionId,
       destination: payload.destination,
+      quietAbility: payload.quiet ? payload.ability : "",
     }).send(message, { idempotencyKey: `routine:${occurrence.executionId}`, title: display });
   },
 });
