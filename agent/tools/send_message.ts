@@ -2,6 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { APPS } from "../lib/outbound";
+import { slackThreadTarget } from "../lib/slack-thread";
 
 export default defineTool({
   description:
@@ -34,11 +35,9 @@ export default defineTool({
     }
     const thread = thread_ts.trim();
     if (thread) {
-      if (destination.app !== "slack" || !/^[CGD][A-Z0-9]+$/.test(destination.to)) {
-        return { sent: false, error: "thread_ts works only on Slack with a channel ID (C…, G…, or D…) in `to`. Nothing was sent." };
-      }
-      if (!/^\d+\.\d+$/.test(thread)) return { sent: false, error: `${thread} isn't a Slack ts like 1796933117.245189. Nothing was sent.` };
-      destination.threadId = `slack:${destination.to}:${thread}`;
+      const target = slackThreadTarget(destination.to, thread);
+      if ("error" in target) return { sent: false, error: target.error };
+      destination.threadId = target.threadId;
     }
     // b's reply already posts to this chat, so a send here arrives twice: once from the tool, once as the
     // reply. A quoted send is a different message on purpose, and says which message it is about.
