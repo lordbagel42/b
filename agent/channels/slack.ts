@@ -14,6 +14,7 @@ import { botUserIdFor, followsThread } from "../lib/bot-thread";
 import { NOTHING_OPEN } from "../lib/call-ends";
 import { CONTEXT_LINES, decideReply, replyGateEnabled, type ThreadLine } from "../lib/reply-gate";
 import { hasRealContent } from "../lib/reply-text";
+import { threadRootText } from "../lib/thread-root";
 
 // Sent when someone outside the allowlist pings b: no session, no model tokens.
 const GATED_REPLY = "hey! b only replies to the owner these days. nothing personal, they're just expensive to poke :wave:";
@@ -111,6 +112,20 @@ async function gate(ctx: SlackInboundMessageContext, message: SlackMessage, user
   return held;
 }
 
+/** Sender tag plus, in a thread, the text this message is a reply to, so its subject travels with it. */
+async function guidanceFor(ctx: SlackInboundMessageContext, message: SlackMessage, userId: string): Promise<string> {
+  const tag = await senderTag(ctx, userId);
+  const root = await threadRootText({
+    channelId: message.channelId,
+    ts: message.ts,
+    threadTs: message.threadTs,
+    request: (op, body) => ctx.slack.request(op, body),
+  });
+  if (!root) return tag;
+  const subject = withB(root);
+  return `${tag}\n[this message is a reply in a thread whose root is: "${subject}". Answer this message on its own terms: a bare order like "ship it" means that thread's subject, not the last order said in another thread.]`;
+}
+
 // One policy for mentions, DMs, and replies in threads b already serves: commands first, then the
 // reply gate, then a turn as the sender with their name and role attached.
 async function accept(ctx: SlackInboundMessageContext, message: SlackMessage, addressed: boolean) {
@@ -134,9 +149,9 @@ async function accept(ctx: SlackInboundMessageContext, message: SlackMessage, ad
   if (!addressed && !ctx.edit && replyGateEnabled()) {
     const held = await gate(ctx, message, userId);
     if (!held) return null;
-    if (held.length) return { auth: slackAuth(userId), guidance: await senderTag(ctx, userId), context: held };
+    if (held.length) return { auth: slackAuth(userId), guidance: await guidanceFor(ctx, message, userId), context: held };
   }
-  return { auth: slackAuth(userId), guidance: await senderTag(ctx, userId) };
+  return { auth: slackAuth(userId), guidance: await guidanceFor(ctx, message, userId) };
 }
 
 // Replies stream into Slack. In a thread that uses Slack's native streaming API
