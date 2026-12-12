@@ -471,16 +471,20 @@ class MissionControl(App):
             self.log_line("SYS", "cannot authenticate: no /etc/b-satellite/config.json")
             return
         self.log_line("INIT", "linking to b …")
+
+        def fetch(url):
+            req = urllib.request.Request(url, headers={
+                "x-satellite-id": sid,
+                "x-satellite-secret": secret,
+                "accept": "application/json",
+            })
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return json.loads(r.read().decode())
+
         while True:
             url = MC_URL + (f"?since={self.mc_since}" if self.mc_since else "")
             try:
-                req = urllib.request.Request(url, headers={
-                    "x-satellite-id": sid,
-                    "x-satellite-secret": secret,
-                    "accept": "application/json",
-                })
-                with urllib.request.urlopen(req, timeout=10) as r:
-                    snap = json.loads(r.read().decode())
+                snap = await asyncio.to_thread(fetch, url)
                 self._apply_snapshot(snap)
             except Exception as e:
                 if self.connected:

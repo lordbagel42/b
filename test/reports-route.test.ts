@@ -36,7 +36,10 @@ let statements: string[] = [];
   if (text.includes("update b_report set status")) {
     const [id, status] = values as [string, string];
     const row = rows.find((r) => r.id === id);
-    return { rows: row ? [{ ...row, status, session_id: null, auth: null, note: null, created_at: new Date(0), updated_at: new Date(0), kind: "bug" }] : [], rowCount: row ? 1 : 0 };
+    return {
+      rows: row ? [{ ...row, status, session_id: null, auth: null, note: null, created_at: new Date(0), updated_at: new Date(0), kind: "bug" }] : [],
+      rowCount: row ? 1 : 0,
+    };
   }
   return { rows: [], rowCount: 0 };
 };
@@ -86,6 +89,16 @@ test("a real report id still goes down the status route", async () => {
   assert.match((await res.json()).error, /status must be one of/);
   // Nothing was rewritten: the backfill only ran for the literal path.
   assert.equal(updates.length, 0);
+});
+
+test("an oversized report note identifies the field and its limit", async () => {
+  const res = await call("/eve/v1/reports/r_9ce7ba7636", {
+    auth: "reports-token",
+    body: JSON.stringify({ status: "shipped", note: "x".repeat(2001) }),
+  });
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /note.*2000/);
+  assert.equal(statements.length, 0);
 });
 
 test("an unknown id with a valid body is a 404, not a backfill", async () => {

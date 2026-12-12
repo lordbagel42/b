@@ -102,6 +102,44 @@ async function collectInto(stream: ReadableStream<unknown>, into: unknown[]): Pr
 
 const collect = async (stream: ReadableStream<unknown>) => collectInto(stream, []);
 
+test("provider metadata doesn't win the first-token race", async () => {
+  const primary = fakeModel(PRIMARY_MODEL_ID, {});
+  primary.doStream = async () => ({
+    stream: new ReadableStream({
+      start(controller) {
+        controller.enqueue({ type: "stream-start" });
+        controller.enqueue({ type: "text-start", id: "1" });
+      },
+    }),
+  });
+  const fallback = fakeModel(FALLBACK_MODEL_ID, {});
+  const model = withModelFallback(primary, fallback, { ttftBudgetMs: 30 });
+  assert.deepEqual(await collect((await model.doStream({})).stream), [part("hi")]);
+  assert.equal(fallback.calls.stream.length, 1);
+});
+
+test("an empty stream or an error part before output falls back without leaking the prefix", async () => {
+  for (const streamParts of [
+    [],
+    [{ type: "response-metadata" }, { type: "error", error: new Error("offline") }],
+    [{ type: "text-start" }, { type: "text-delta", delta: "" }, { type: "text-end" }, { type: "finish", finishReason: "stop" }],
+    [{ type: "finish", finishReason: { unified: "error" } }],
+  ]) {
+    const primary = fakeModel(PRIMARY_MODEL_ID, { streamParts });
+    const fallback = fakeModel(FALLBACK_MODEL_ID, {});
+    const model = withModelFallback(primary, fallback);
+    assert.deepEqual(await collect((await model.doStream({})).stream), [part("hi")]);
+  }
+});
+
+test("a tool-only stream keeps its headers and never retries the tool", async () => {
+  const streamParts = [{ type: "stream-start" }, { type: "response-metadata" }, { type: "tool-call", toolName: "lights" }];
+  const fallback = fakeModel(FALLBACK_MODEL_ID, {});
+  const model = withModelFallback(fakeModel(PRIMARY_MODEL_ID, { streamParts }), fallback);
+  assert.deepEqual(await collect((await model.doStream({})).stream), streamParts);
+  assert.equal(fallback.calls.stream.length, 0);
+});
+
 test("primary streams normally: every part passes through in order and fallback is never called", async () => {
   const infos: FallbackInfo[] = [];
   const primary = fakeModel(PRIMARY_MODEL_ID, { streamParts: [part("a"), part("b"), part("c")] });
@@ -318,18 +356,23 @@ test("ttftBudgetMs null doStream: a first part that arrives late still uses the 
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const primary = gatedModel(PRIMARY_MODEL_ID, gate, () => {
-    let sent = false;
-    return new ReadableStream<unknown>({
-      async pull(controller) {
-        await gate;
-        if (sent) return;
-        sent = true;
-        controller.enqueue(part("late"));
-        controller.close();
-      },
-    });
-  }, null);
+  const primary = gatedModel(
+    PRIMARY_MODEL_ID,
+    gate,
+    () => {
+      let sent = false;
+      return new ReadableStream<unknown>({
+        async pull(controller) {
+          await gate;
+          if (sent) return;
+          sent = true;
+          controller.enqueue(part("late"));
+          controller.close();
+        },
+      });
+    },
+    null,
+  );
   const model = withModelFallback(primary as never, fallback as never, {
     ttftBudgetMs: null,
     onFallback: (info) => infos.push(info),

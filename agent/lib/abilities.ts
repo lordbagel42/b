@@ -72,6 +72,8 @@ const TABLE = `create table if not exists ability_run (
   ok boolean not null,
   note text
 );
+alter table ability_run add column if not exists correction_id text;
+create unique index if not exists ability_run_correction on ability_run (correction_id) where correction_id is not null;
 create index if not exists ability_run_slug on ability_run (slug, at desc);`;
 
 const db = () => open("abilities", TABLE);
@@ -269,9 +271,12 @@ export async function all(signal?: AbortSignal) {
  * Records one replay attempt, so an ability that stopped working shows up instead of being trusted.
  * Two failures in a row retire it: its do_ tool and phrases stop, and growing it again brings it back.
  */
-export async function recordRun(slug: string, ok: boolean, note?: string) {
+export async function recordRun(slug: string, ok: boolean, note?: string, correctionId?: string) {
   const pool = await db();
-  await pool.query(`insert into ability_run (slug, ok, note) values ($1, $2, $3)`, [slug, ok, note?.slice(0, 2000) ?? null]);
+  // A retry after a failed retirement or queue checkpoint is still just one strike.
+  await pool.query(`insert into ability_run (slug, ok, note, correction_id) values ($1, $2, $3, $4) on conflict do nothing`, [
+    slug, ok, note?.slice(0, 2000) ?? null, correctionId ?? null,
+  ]);
   if (ok) return { retired: false };
   const { rows } = await pool.query(`select ok from ability_run where slug = $1 order by at desc, id desc limit 2`, [slug]);
   if (rows.length < 2 || rows.some((r) => r.ok)) return { retired: false };
@@ -285,6 +290,7 @@ async function retire(slug: string, why: string) {
   const file = await repo.readFile(path(slug));
   if (!file) return;
   const ability = parse(slug, file.content);
+  if (ability.retired) return;
   ability.retired = `${new Date().toISOString()} ${why}`;
   ability.confirmed = 0;
   await repo.writeFile(path(slug), render(ability), `Retire ability ${slug}: ${why}`.slice(0, 200), file.sha);

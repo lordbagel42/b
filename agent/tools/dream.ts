@@ -42,11 +42,7 @@ const dream = defineWorkflowTool({
   inputSchema: z.object({
     since: z.string().describe('ISO time to read from, such as "2026-12-09T05:00:00Z". "" means the beginning of the record.'),
     until: z.string().describe('ISO time to stop at. "" means now.'),
-    maxChars: z
-      .number()
-      .int()
-      .min(0)
-      .describe("How much transcript to hand the reader. 0 uses the default (~1.4M tokens); the ceiling is ~3.5M."),
+    maxChars: z.number().int().min(0).describe("How much transcript to hand the reader. 0 uses the default (~1.4M tokens); the ceiling is ~3.5M."),
   }),
   availableInSubagents: false,
   label: { start: ({ since }) => `Dream: reading since ${since || "the beginning"}` },
@@ -61,14 +57,15 @@ const dream = defineWorkflowTool({
     }
 
     const reader = ctx.agent("dreamer");
-    const response = await reader.send(briefFor(pack, { deep: pack.truncated || pack.tokens > 700_000 }), {
+    const deep = first.input.maxChars >= 14_000_000 || pack.truncated || pack.tokens > 700_000;
+    const response = await reader.send(briefFor(pack, { deep }), {
       signal: first.abortSignal,
     });
     const { status, reply, error } = await response.result();
     ctx.reply({
       lines: pack.lines,
       tokens: pack.tokens,
-      through: pack.through,
+      through: status === "completed" && !error ? pack.through : since,
       truncated: pack.truncated,
       status,
       ...(error ? { error: error.message } : {}),

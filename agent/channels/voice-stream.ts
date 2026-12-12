@@ -292,7 +292,7 @@ export default defineChannel({
 
       const flush = (peer: WebSocketPeer) => {
         // Every utterance gets exactly one "turn end", in order, so the speaker can count what's open.
-        if (call.bytes < MIN_UTTERANCE_MS * bytesPerMs) {
+        if (call.bytes < MIN_UTTERANCE_MS * bytesPerMs || (call.device === "speaker" && call.bytes > MAX_UTTERANCE_MS * bytesPerMs)) {
           call.buffer = [];
           call.bytes = 0;
           call.queue = call.queue.then(() => tell(peer, { type: "turn", state: "end" }));
@@ -346,10 +346,9 @@ export default defineChannel({
 
           const frame = message.uint8Array();
           if (call.device === "speaker") {
-            // The speaker sends only what it heard and says where it ends.
-            call.buffer.push(frame);
+            // Wait for one end marker even on overflow. Never act on a partial command.
             call.bytes += frame.length;
-            if (call.bytes >= MAX_UTTERANCE_MS * bytesPerMs) flush(peer);
+            if (call.bytes <= MAX_UTTERANCE_MS * bytesPerMs) call.buffer.push(frame);
             return;
           }
           const loudness = level(frame);

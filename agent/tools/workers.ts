@@ -88,23 +88,38 @@ Actions:
     // Always as the worker's own auth, so a message never changes who the worker acts as.
     const auth = worker.workerAuth;
     if (input.action === "cancel") {
-      await lib.setStatus(worker.id, "cancelled");
-      await ctx
-        .to(workersChannel, { id: worker.id, cancel: true })
-        .send("cancel", { auth })
-        .catch(() => undefined); // Already ended: nothing to stop.
-      return { id: worker.id, cancelled: true };
+      if (worker.status === "cancelled") return { id: worker.id, cancelled: true };
+      const token = await lib.beginCommand(worker.id, true);
+      if (!token) return { error: `${worker.id} isn't active or another command is in progress.` };
+      let applied = false;
+      try {
+        const delivery = await ctx.to(workersChannel, { id: worker.id, cancel: true }).send("cancel", { auth });
+        const result = await delivery.result({ signal: ctx.abortSignal });
+        applied = result.outcome === "applied";
+        if (!applied) return { error: `Cancel for ${worker.id} was ${result.outcome}.` };
+        return { id: worker.id, cancelled: true };
+      } catch (error) {
+        return { error: `Couldn't confirm cancellation of ${worker.id}: ${error instanceof Error ? error.message : String(error)}` };
+      } finally {
+        await lib.endCommand(worker.id, token, applied);
+      }
     }
 
     if (!input.text?.trim()) return { error: "message needs text." };
     if (worker.status === "cancelled") return { error: `${worker.id} was cancelled; start a new worker.` };
-    const delivery = await ctx.to(workersChannel, { id: worker.id }).send(`Message from b: ${input.text}`, {
-      auth,
-      idempotencyKey: `${ctx.session.id}:${ctx.callId}:message`,
-    });
-    // A worker idle past the session timeout comes back as a new session at the same address.
-    if (delivery.sessionId !== worker.sessionId) await lib.setSession(worker.id, delivery.sessionId);
-    return { id: worker.id, sent: true };
+    const token = await lib.beginCommand(worker.id, false);
+    if (!token) return { error: `${worker.id} was cancelled or another command is in progress.` };
+    try {
+      const delivery = await ctx.to(workersChannel, { id: worker.id }).send(`Message from b: ${input.text}`, {
+        auth,
+        idempotencyKey: `${ctx.session.id}:${ctx.callId}:message`,
+      });
+      // A worker idle past the session timeout comes back as a new session at the same address.
+      if (delivery.sessionId !== worker.sessionId) await lib.setSession(worker.id, delivery.sessionId);
+      return { id: worker.id, sent: true };
+    } finally {
+      await lib.endCommand(worker.id, token, false);
+    }
   },
 });
 

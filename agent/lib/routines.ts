@@ -27,7 +27,8 @@ const tables = () =>
     `create table if not exists b_routine (display text primary key, payload jsonb not null, updated_at timestamptz not null default now());
      create table if not exists b_routine_run (execution_id text primary key, routine text not null, display text not null,
        started_at timestamptz not null default now(), finished_at timestamptz, ok boolean, note text);
-     create index if not exists b_routine_run_routine on b_routine_run (routine, started_at desc);`,
+     create index if not exists b_routine_run_routine on b_routine_run (routine, started_at desc);
+     create table if not exists b_routine_pause (routine text primary key, execution_id text not null, paused_at timestamptz not null, pending_error text);`,
   );
 
 /** Remembers a routine's words and task by its label, so list can read like English. */
@@ -55,14 +56,34 @@ export async function finished(executionId: string, ok: boolean, note?: string) 
   ]);
 }
 
-/** True when the last FAILURES_TO_PAUSE finished runs all failed; returns the latest error. */
-export async function failingStreak(routine: string): Promise<string | null> {
+// Enabling a schedule doesn't call preparePayload. Keep history, but count only runs since
+// the last successful disable, and never run the disabling occurrence on a provider retry.
+export async function paused(routine: string, executionId: string, error: string) {
+  await (await tables()).query(
+    `insert into b_routine_pause (routine, execution_id, paused_at, pending_error) values ($1, $2, now(), $3)
+     on conflict (routine) do update set execution_id = $2, paused_at = now(), pending_error = $3`,
+    [routine, executionId, error],
+  );
+}
+
+export async function pauseNotified(routine: string, executionId: string) {
+  await (await tables()).query(`update b_routine_pause set pending_error = null where routine = $1 and execution_id = $2`, [routine, executionId]);
+}
+
+export async function failingStreak(routine: string, executionId: string) {
   const r = await (await tables()).query(
-    `select ok, note from b_routine_run where routine = $1 and finished_at is not null order by started_at desc limit $2`,
+    `select p.execution_id as paused_by, p.pending_error, recent.ok, recent.note from (select $1::text as routine) s
+     left join b_routine_pause p using (routine)
+     left join lateral (
+       select ok, note from b_routine_run where routine = s.routine and finished_at is not null
+         and (p.paused_at is null or started_at > p.paused_at) order by started_at desc limit $2
+     ) recent on true`,
     [routine, FAILURES_TO_PAUSE],
   );
-  const rows = r.rows as { ok: boolean; note: string | null }[];
-  return rows.length === FAILURES_TO_PAUSE && rows.every((row) => !row.ok) ? (rows[0]!.note ?? "unknown error") : null;
+  const rows = r.rows;
+  if (rows[0]?.paused_by === executionId) return { retry: true, error: rows[0].pending_error };
+  const failed = rows.length === FAILURES_TO_PAUSE && rows.every((row) => row.ok === false);
+  return { error: failed ? (rows[0].note || "unknown error") : null };
 }
 
 /** Every routine b knows about, with its last few runs. */
@@ -73,7 +94,7 @@ export async function overview(display = "") {
     [display],
   );
   const runs = await pool.query(
-    `select display, routine, started_at, finished_at, ok, note from (
+    `select display, execution_id, started_at, finished_at, ok, note from (
        select *, row_number() over (partition by display order by started_at desc) as n from b_routine_run where ($1 = '' or display = $1)
      ) r where n <= 5 order by display, started_at desc`,
     [display],
@@ -86,6 +107,12 @@ export async function overview(display = "") {
     updatedAt: iso(row.updated_at),
     runs: runs.rows
       .filter((run) => run.display === row.display)
-      .map((run) => ({ startedAt: iso(run.started_at), finishedAt: iso(run.finished_at), ok: run.ok as boolean | null, error: (run.note as string | null) ?? undefined })),
+      .map((run) => ({
+        executionId: run.execution_id as string,
+        startedAt: iso(run.started_at),
+        finishedAt: iso(run.finished_at),
+        ok: run.ok as boolean | null,
+        error: (run.note as string | null) ?? undefined,
+      })),
   }));
 }

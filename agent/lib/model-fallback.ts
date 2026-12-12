@@ -1,7 +1,7 @@
 import { gateway } from "ai";
 
 // A watchdog wrapper around a primary language model with a fallback: try the primary
-// (Fireworks Nexus, "vmc/fireworks") first, but if it errors, or no first stream part
+// (Fireworks Nexus, "vmc/fireworks") first, but if it errors, or no model output
 // arrives within the budget, run the same request on the fallback
 // (DeepSeek, "deepseek/deepseek-v4.1-flash") and stream its parts instead. If the primary
 // has already delivered a part and then fails, the error propagates instead: a second
@@ -47,7 +47,7 @@ export interface LanguageModelLike {
 export type LanguageModelFactory = (modelId: string) => LanguageModelLike;
 
 export interface WithModelFallbackOptions {
-  /** Budget in ms for the primary's first stream part (stream) or for it to resolve (generate). */
+  /** Budget in ms for the primary's first output (stream) or for it to resolve (generate). */
   budgetMs?: number;
   /**
    * TTFT watchdog budget in ms. A number overrides budgetMs. Null disables the TTFT race
@@ -63,15 +63,14 @@ export interface WithModelFallbackOptions {
 
 export class TtftTimeoutError extends Error {
   constructor(modelId: string, budgetMs: number) {
-    super(`${modelId} produced no first stream part within ${budgetMs} ms`);
+    super(`${modelId} produced no output within ${budgetMs} ms`);
     this.name = "TtftTimeoutError";
   }
 }
 
 const describeError = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-const abortReason = (signal: AbortSignal): unknown =>
-  (signal as { reason?: unknown }).reason ?? new Error("Aborted");
+const abortReason = (signal: AbortSignal): unknown => (signal as { reason?: unknown }).reason ?? new Error("Aborted");
 
 const isCallerAborted = (signal: AbortSignal | undefined): boolean => signal?.aborted === true;
 
@@ -113,6 +112,7 @@ async function withBudget<T>(
   onTimeout: () => void,
 ): Promise<T> {
   if (remainingMs <= 0) {
+    void Promise.resolve(promise).catch(() => {});
     onTimeout();
     throw new TtftTimeoutError(primaryModelId, fullBudgetMs);
   }
@@ -157,12 +157,7 @@ async function withCallerAbort<T>(promise: PromiseLike<T>, callerSignal: AbortSi
   }
 }
 
-function bothFailedError(
-  primary: LanguageModelLike,
-  primaryError: unknown,
-  fallback: LanguageModelLike,
-  fallbackError: unknown,
-): Error {
+function bothFailedError(primary: LanguageModelLike, primaryError: unknown, fallback: LanguageModelLike, fallbackError: unknown): Error {
   const error = new Error(
     `primary model ${primary.modelId} failed (${describeError(primaryError)}); ` +
       `fallback model ${fallback.modelId} also failed (${describeError(fallbackError)})`,
@@ -180,17 +175,29 @@ function notifyFallback(onFallback: WithModelFallbackOptions["onFallback"], info
   }
 }
 
-// Re-emit a reader (whose first chunk was already consumed to make the fallback decision)
-// as a stream: pull-based, so backpressure still applies after that first chunk. onDone
+// Keep protocol headers private until the model produces output. A tool call commits the
+// stream just like text does: retrying after that could repeat an action.
+async function readPrefix(reader: ReadableStreamDefaultReader<any>) {
+  const parts = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) throw new Error("Model stream closed before producing output");
+    if (value.type === "error") throw value.error ?? new Error("Model stream failed");
+    if (value.type === "finish" && (value.finishReason?.unified ?? value.finishReason) !== "content-filter") {
+      throw new Error("Model finished before producing output");
+    }
+    parts.push(value);
+    if (["stream-start", "response-metadata", "text-start", "text-end", "reasoning-start", "reasoning-end", "raw"].includes(value.type)) continue;
+    if ((value.type === "text-delta" || value.type === "reasoning-delta") && value.delta === "") continue;
+    return parts;
+  }
+}
+
+// Replay the buffered prefix before pulling more from the provider. onDone
 // unlinks a caller abort that was forwarded into the primary attempt; it runs when the
 // stream finishes, errors, or is cancelled. An error after parts were delivered propagates
 // to the reader as-is — no retry, by design.
-function streamFromReader(
-  reader: ReadableStreamDefaultReader<any>,
-  first: ReadableStreamReadResult<any>,
-  onDone: () => void,
-): ReadableStream<any> {
-  let pendingFirst: ReadableStreamReadResult<any> | undefined = first;
+function streamFromReader(reader: ReadableStreamDefaultReader<any>, prefix: unknown[], onDone: () => void): ReadableStream<any> {
   let finished = false;
   const release = () => {
     if (finished) return;
@@ -203,19 +210,11 @@ function streamFromReader(
     }
   };
   return new ReadableStream<any>({
+    start(controller) {
+      for (const part of prefix) controller.enqueue(part);
+    },
     async pull(controller) {
       try {
-        if (pendingFirst) {
-          const chunk = pendingFirst;
-          pendingFirst = undefined;
-          if (chunk.done) {
-            release();
-            controller.close();
-            return;
-          }
-          controller.enqueue(chunk.value);
-          return;
-        }
         const next = await reader.read();
         if (next.done) {
           release();
@@ -245,8 +244,7 @@ export function withModelFallback(
   fallback: LanguageModelLike,
   options: WithModelFallbackOptions = {},
 ): LanguageModelLike {
-  const budgetMs: number | null =
-    options.ttftBudgetMs === null ? null : (options.ttftBudgetMs ?? options.budgetMs ?? TTFT_BUDGET_MS);
+  const budgetMs: number | null = options.ttftBudgetMs === null ? null : (options.ttftBudgetMs ?? options.budgetMs ?? TTFT_BUDGET_MS);
   const now = options.now ?? Date.now;
 
   const wrapped: LanguageModelLike = {
@@ -281,20 +279,11 @@ export function withModelFallback(
 
       let primaryError: unknown;
       try {
-        const attempt = Promise.resolve(
-          primary.doGenerate({ ...(callOptions ?? {}), abortSignal: primaryController.signal }),
-        );
+        const attempt = Promise.resolve(primary.doGenerate({ ...callOptions, abortSignal: primaryController.signal }));
         const result =
           budgetMs === null
             ? await withCallerAbort(attempt, callerSignal)
-            : await withBudget(
-                attempt,
-                budgetMs - (now() - startedAt),
-                budgetMs,
-                primary.modelId,
-                callerSignal,
-                () => primaryController.abort(),
-              );
+            : await withBudget(attempt, budgetMs - (now() - startedAt), budgetMs, primary.modelId, callerSignal, () => primaryController.abort());
         unlink();
         return result;
       } catch (error) {
@@ -331,9 +320,7 @@ export function withModelFallback(
 
       let primaryReader: ReadableStreamDefaultReader<any> | undefined;
       try {
-        const primaryAttempt = Promise.resolve(
-          primary.doStream({ ...(callOptions ?? {}), abortSignal: primaryController.signal }),
-        );
+        const primaryAttempt = Promise.resolve(primary.doStream({ ...callOptions, abortSignal: primaryController.signal }));
         const primaryResult =
           budgetMs === null
             ? await withCallerAbort(primaryAttempt, callerSignal)
@@ -342,7 +329,7 @@ export function withModelFallback(
               });
         primaryReader = primaryResult.stream.getReader();
         const reader = primaryReader;
-        const firstRead = reader.read();
+        const firstRead = readPrefix(reader);
         const first =
           budgetMs === null
             ? await withCallerAbort(firstRead, callerSignal)
@@ -352,17 +339,14 @@ export function withModelFallback(
                 // the reader once the timeout has actually won.
                 primaryController.abort();
               });
-        // A first part arrived within budget: the primary owns this call now, including
+        // Output arrived within budget: the primary owns this call now, including
         // any error it raises later. unlink runs when its stream ends (see streamFromReader).
         return { ...primaryResult, stream: streamFromReader(reader, first, unlink) };
       } catch (error) {
         const primaryError = error;
         if (primaryReader) {
-          try {
-            await primaryReader.cancel(primaryError);
-          } catch {
-            // Already closed/errored.
-          }
+          // A stalled provider's cleanup must not block the fallback.
+          void primaryReader.cancel(primaryError).catch(() => {});
           try {
             primaryReader.releaseLock();
           } catch {
@@ -385,10 +369,11 @@ export function withModelFallback(
         // surfaces as one error mentioning both failures instead of a bare stream error.
         // Once a first part has been delivered, later fallback errors propagate as-is.
         const fallbackReader = fallbackResult.stream.getReader();
-        let first: ReadableStreamReadResult<any>;
+        let first: unknown[];
         try {
-          first = await fallbackReader.read();
+          first = await readPrefix(fallbackReader);
         } catch (fallbackError) {
+          void fallbackReader.cancel(fallbackError).catch(() => {});
           try {
             fallbackReader.releaseLock();
           } catch {
@@ -419,13 +404,7 @@ export interface CreateUltrafastFallbackModelOptions extends WithModelFallbackOp
   fallbackId?: string;
 }
 
-export function createUltrafastFallbackModel(
-  options: CreateUltrafastFallbackModelOptions = {},
-): LanguageModelLike {
+export function createUltrafastFallbackModel(options: CreateUltrafastFallbackModelOptions = {}): LanguageModelLike {
   const createModel = options.createModel ?? defaultLanguageModel;
-  return withModelFallback(
-    createModel(options.primaryId ?? PRIMARY_MODEL_ID),
-    createModel(options.fallbackId ?? FALLBACK_MODEL_ID),
-    options,
-  );
+  return withModelFallback(createModel(options.primaryId ?? PRIMARY_MODEL_ID), createModel(options.fallbackId ?? FALLBACK_MODEL_ID), options);
 }
