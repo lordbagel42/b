@@ -5,7 +5,7 @@ import { isScheduleAuth } from "eve/schedules";
 import { contextBudget } from "./lib/context-budget.js";
 import { fireworksCacheProviderOptions } from "./lib/fireworks-cache.js";
 import { createUltrafastFallbackModel } from "./lib/model-fallback.js";
-import { clearDemotion, demoteSession, getDemotionExpiry, rememberedUltrafastOn, rememberUltrafastSwitch, rootSessionId, selectModel, ultrafastOffUntilFromEnv, ultrafastSwitch } from "./lib/model-selection.js";
+import { clearDemotion, demoteSession, getDemotionExpiry, noteTtftTrip, rememberedUltrafastOn, rememberUltrafastSwitch, rootSessionId, selectModel, ultrafastOffUntilFromEnv, ultrafastSwitch } from "./lib/model-selection.js";
 import { offsetMs } from "./lib/turn-clock.js";
 
 // DeepSeek V4.1 Flash reads images too and reasons far less than GLM-5.3-Flash, so replies come back faster.
@@ -55,9 +55,12 @@ const modelSelectLoggedTurns = new Set<string>();
 //   re-clear the demotion on every later step, since the last switch stays on:true forever).
 // - After the watchdog has actually fallen back to DeepSeek in this conversation, the next
 //   steps/turns start directly on DeepSeek for 5 minutes instead of paying the watchdog
-//   budget again, then ultrafast is tried again. That demotion is best-effort in-process
-//   state (see lib/model-selection.ts): serverless instances are not shared, so it may not
-//   stick across instances.
+//   budget again, then ultrafast is tried again — but only for an `error` fallback (the
+//   primary is broken) or a SECOND `ttft` trip inside that window (sustained
+//   degradation). A single ttft trip (a one-off cold-prefill stall) does not demote:
+//   Fireworks is usually healthy again seconds later. That demotion is best-effort
+//   in-process state (see lib/model-selection.ts): serverless instances are not shared,
+//   so it may not stick across instances.
 // Run data is kept, not deleted when a run ends. Without this, eve derives retention from the
 // session's resolved trace policy and requests deletion (`experimental_retention: 0`) whenever the
 // policy excludes either content direction. agent/instrumentation/otel.ts now allows both, so the
@@ -179,7 +182,15 @@ export default defineAgent({
     const wrapped = createUltrafastFallbackModel({
       ttftBudgetMs: isScheduleAuth(ctx.session.auth.current) ? null : undefined,
       onFallback: ({ reason, stage, primary, fallback, budgetMs, elapsedMs }) => {
-        demoteSession(rootId);
+        // Demote on an `error` fallback immediately, and on a `ttft` fallback only
+        // when it is the second trip inside the demotion window (noteTtftTrip); a
+        // lone ttft stall leaves the session on ultrafast. The clock is Date.now()
+        // (epoch ms, the same source demoteSession/getDemotionExpiry use in
+        // model-selection.ts) — offsetMs above is a turn-relative offset for the
+        // timing line, not an epoch, so it cannot stamp a demotion expiry. One
+        // `now` for both calls keeps the pin's expiry identical either way.
+        const now = Date.now();
+        if (reason === "error" || noteTtftTrip(rootId, now)) demoteSession(rootId, now);
         console.log(
           `model_fallback ${JSON.stringify({ reason, stage, primary, fallback, session: rootId, budgetMs, elapsedMs })}`,
         );

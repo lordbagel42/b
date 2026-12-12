@@ -14,6 +14,7 @@ import {
   clearUltrafastSwitchMemory,
   demoteSession,
   getDemotionExpiry,
+  noteTtftTrip,
   parseUltrafastOffUntil,
   rememberedUltrafastOn,
   rememberUltrafastSwitch,
@@ -171,6 +172,81 @@ test("demotion map: demote, expire, and clear", () => {
   assert.equal(getDemotionExpiry("sel-root-2", 0), undefined);
   assert.equal(getDemotionExpiry(undefined, 0), undefined);
   assert.equal(getDemotionExpiry("sel-never-demoted", 0), undefined);
+});
+
+// --- TTFT demotion: a lone stall does not pin, a second trip in the window does ---
+// Mirrors the demotion decision in agent.ts's onFallback: an `error` fallback always
+// demotes; a `ttft` fallback demotes only when noteTtftTrip says this is the second
+// trip inside DEMOTION_MS. The clock is injected, so no waiting.
+
+function fallbackDemote(reason: "error" | "ttft", rootId: string, now: number): void {
+  if (reason === "error" || noteTtftTrip(rootId, now)) demoteSession(rootId, now);
+}
+
+test("first ttft trip does not demote the session", () => {
+  const rootId = "sel-ttft-first";
+  assert.equal(noteTtftTrip(rootId, 10_000), false);
+  assert.equal(getDemotionExpiry(rootId, 10_000), undefined);
+  // The mirrored agent.ts handler agrees: still no demotion after one trip.
+  fallbackDemote("ttft", "sel-ttft-first-handler", 10_000);
+  assert.equal(getDemotionExpiry("sel-ttft-first-handler", 10_000), undefined);
+});
+
+test("second ttft trip within the demotion window demotes", () => {
+  const rootId = "sel-ttft-second";
+  assert.equal(noteTtftTrip(rootId, 10_000), false);
+  const secondAt = 10_000 + DEMOTION_MS - 1;
+  assert.equal(noteTtftTrip(rootId, secondAt), true);
+  assert.equal(getDemotionExpiry(rootId, secondAt), secondAt + DEMOTION_MS);
+
+  // The same through the mirrored handler, on a fresh session.
+  fallbackDemote("ttft", "sel-ttft-second-handler", 20_000);
+  fallbackDemote("ttft", "sel-ttft-second-handler", 21_000);
+  assert.equal(getDemotionExpiry("sel-ttft-second-handler", 21_000), 21_000 + DEMOTION_MS);
+});
+
+test("second ttft trip after the demotion window expires does not demote", () => {
+  const rootId = "sel-ttft-expired";
+  assert.equal(noteTtftTrip(rootId, 10_000), false);
+  // Exactly at the boundary the first trip has expired, matching demotion expiry:
+  // a trip this far apart starts a fresh pair rather than completing one.
+  assert.equal(noteTtftTrip(rootId, 10_000 + DEMOTION_MS), false);
+  assert.equal(getDemotionExpiry(rootId, 10_000 + DEMOTION_MS), undefined);
+  // And that re-stamped trip pairs with the next one inside its own window.
+  assert.equal(noteTtftTrip(rootId, 10_000 + DEMOTION_MS + 1_000), true);
+});
+
+test("error fallback demotes on the first fallback, every time", () => {
+  fallbackDemote("error", "sel-error-first", 30_000);
+  assert.equal(getDemotionExpiry("sel-error-first", 30_000), 30_000 + DEMOTION_MS);
+});
+
+test("clearDemotion resets the ttft trip counter, so the next trip is a first trip again", () => {
+  const rootId = "sel-ttft-cleared";
+  assert.equal(noteTtftTrip(rootId, 40_000), false);
+  clearDemotion(rootId);
+  // Without the reset this would be the second trip inside the window and demote.
+  assert.equal(noteTtftTrip(rootId, 41_000), false);
+  assert.equal(getDemotionExpiry(rootId, 41_000), undefined);
+  // The pair still works after the clear: the next trip inside the window demotes.
+  assert.equal(noteTtftTrip(rootId, 42_000), true);
+  assert.equal(getDemotionExpiry(rootId, 42_000), 42_000 + DEMOTION_MS);
+});
+
+test("noteTtftTrip with no session id never demotes", () => {
+  assert.equal(noteTtftTrip(undefined, 50_000), false);
+  assert.equal(noteTtftTrip(undefined, 51_000), false);
+  assert.equal(getDemotionExpiry(undefined, 51_000), undefined);
+});
+
+test("ttft trip memory is bounded: past 200 entries it clears wholesale", () => {
+  assert.equal(noteTtftTrip("sel-ttft-bounded-0", 60_000), false);
+  for (let i = 1; i <= 250; i += 1) noteTtftTrip(`sel-ttft-bounded-${i}`, 60_000);
+  // The early session was forgotten in the wholesale clear, so its next trip is a
+  // first trip again...
+  assert.equal(noteTtftTrip("sel-ttft-bounded-0", 61_000), false);
+  // ...while the most recent session is still remembered and pairs normally.
+  assert.equal(noteTtftTrip("sel-ttft-bounded-250", 61_000), true);
 });
 
 test("rootSessionId: root keys on itself, delegated keys on its root", () => {
