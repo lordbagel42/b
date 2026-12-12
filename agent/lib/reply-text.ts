@@ -1,0 +1,9 @@
+// Whether a piece of reply text has anything to read in it: at least one letter, digit, or emoji.
+// b must never post an empty or placeholder-only body (one turn's delivered Slack reply was
+// literally "..."), so Slack opens a message, and a completed part posts at all, only when this
+// holds. Punctuation-only text such as "...", "…", "-", "!!!", or a "///" separator does not.
+const REAL_CONTENT = /[\p{L}\p{N}\p{Extended_Pictographic}]/u;
+
+export function hasRealContent(text: string): boolean {
+  return REAL_CONTENT.test(text);
+}

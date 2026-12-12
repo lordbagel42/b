@@ -10,8 +10,10 @@ import {
 import { ownerSlackId as ownerId, repliesAllowed, slackAuth } from "../lib/owner";
 import { handleBugReaction } from "../lib/bug-reaction";
 import { nameSatelliteField } from "../lib/approval-card";
+import { botUserIdFor, followsThread } from "../lib/bot-thread";
 import { NOTHING_OPEN } from "../lib/call-ends";
 import { CONTEXT_LINES, decideReply, replyGateEnabled, type ThreadLine } from "../lib/reply-gate";
+import { hasRealContent } from "../lib/reply-text";
 
 // Sent when someone outside the allowlist pings b: no session, no model tokens.
 const GATED_REPLY = "hey! b only replies to the owner these days. nothing personal, they're just expensive to poke :wave:";
@@ -50,11 +52,12 @@ async function profile(ctx: SlackInboundMessageContext, userId: string): Promise
 }
 
 // A reply in a thread whose root b posted itself (send_message, a routine, a report). No session
-// serves that thread yet, so without this only a mention would reach b.
-function startedByB(message: SlackMessage) {
-  const raw = message.raw as { parent_user_id?: string; thread_ts?: string; ts?: string };
-  const bot = process.env.B_SLACK_BOT_USER_ID;
-  return !!bot && raw.parent_user_id === bot && !!raw.thread_ts && raw.thread_ts !== raw.ts;
+// serves that thread yet, so without this only a mention would reach b. It resolves b's id itself
+// (lib/bot-thread.ts: the env var when set, otherwise a cached auth.test) instead of trusting
+// B_SLACK_BOT_USER_ID, which may be unset or wrong; a thread b replied into counts too.
+async function followedThread(ctx: SlackInboundMessageContext, message: SlackMessage) {
+  const request = (op: string, body: unknown) => ctx.slack.request(op, body);
+  return followsThread(request, message);
 }
 
 // Reply gate (lib/reply-gate.ts, behind B_REPLY_GATE). Skipped messages never reach the session, so
@@ -63,7 +66,7 @@ const skippedByThread = new Map<string, string[]>();
 let botUserId: string | undefined;
 
 async function threadLines(ctx: SlackInboundMessageContext, message: SlackMessage): Promise<ThreadLine[]> {
-  botUserId ??= ((await ctx.slack.request("auth.test", {}).catch(() => ({}))) as { user_id?: string }).user_id;
+  botUserId ??= await botUserIdFor((op, body) => ctx.slack.request(op, body));
   const data = (await ctx.slack
     // replies pages oldest-first, so bound the window to the last 30 minutes to land on recent ones.
     .request("conversations.replies", {
@@ -113,7 +116,7 @@ async function gate(ctx: SlackInboundMessageContext, message: SlackMessage, user
 async function accept(ctx: SlackInboundMessageContext, message: SlackMessage, addressed: boolean) {
   const userId = message.author?.userId;
   if (!userId || message.author?.isBot) return null;
-  if (!addressed && !startedByB(message) && !(await ctx.isSubscribed())) return null;
+  if (!addressed && !(await ctx.isSubscribed()) && !(await followedThread(ctx, message))) return null;
   if (!ctx.edit && userId === ownerId && RESET.test(message.text)) {
     await ctx.end({ reason: "owner reset" }).catch(() => undefined);
     await ctx.thread.post("ok, clean slate. i don't remember anything from before this.");
@@ -154,7 +157,7 @@ type StreamState = SlackChannelState & {
 const APPEND_INTERVAL_MS = 1000;
 
 function readyToStream(text: string) {
-  return text.length >= 200 || /[.!?…:]\s|\n/.test(text);
+  return hasRealContent(text) && (text.length >= 200 || /[.!?…:]\s|\n/.test(text));
 }
 
 async function slackCall(request: (op: string, body: unknown) => Promise<unknown>, op: string, body: unknown) {
@@ -244,6 +247,17 @@ export const nativeStreaming = defineSlackRenderer({
     async "content.completed"(event, ctx, next) {
       const state = ctx.channel.state as StreamState;
       const stream = state.bStream;
+      // A completed part with nothing to read in it ("...", "…") never reaches Slack: a message
+      // already opened for it is deleted, and eve's own posting is skipped by not calling next().
+      const completedText = typeof event.data.value === "string" ? event.data.value : (stream?.text ?? "");
+      if (event.data.kind === "text" && !hasRealContent(completedText)) {
+        if (stream?.ts) {
+          await ctx.channel.slack.request("chat.delete", { channel: ctx.channel.slack.channelId, ts: stream.ts }).catch(() => undefined);
+        }
+        state.bStream = null;
+        console.warn(`[slack] dropping completed text part ${event.data.partId} with no real content: ${JSON.stringify(completedText)}`);
+        return;
+      }
       // A wake-up that had nothing to do answers "nothing open"; nobody should see it.
       if (event.data.kind === "text" && typeof event.data.value === "string" && NOTHING_OPEN.test(event.data.value) && !stream?.ts) {
         state.bStream = null;
