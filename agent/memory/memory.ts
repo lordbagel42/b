@@ -244,8 +244,8 @@ async function peopleCards(said: string, files: { path: string; sha: string }[],
 // The owner's latest conversation on another app, so every app is one continuous conversation with
 // them. Only on the owner's turns in a one-on-one chat (oneOnOne), and only from another one-on-one
 // chat (see transcripts.ownerElsewhere), so a DM is never quoted into a group thread.
-async function elsewhere(sessionId: string, signal: AbortSignal) {
-  const lines = await transcripts.ownerElsewhere({ excludeSession: sessionId, hours: 12, lines: 20 }, signal);
+async function elsewhere(sessionId: string, currentApp: string, signal: AbortSignal) {
+  const lines = await transcripts.ownerElsewhere({ excludeSession: sessionId, currentApp, lines: 20 }, signal);
   if (!lines?.length) return "No other recent conversation with your owner.";
   const app = lines.find((l) => l.app)?.app ?? "another app";
   const body = lines
@@ -253,7 +253,7 @@ async function elsewhere(sessionId: string, signal: AbortSignal) {
     .join("\n");
   return (
     `Your owner's latest conversation with you on ${app} (another app), last active ${lines.at(-1)!.at.slice(0, 16).replace("T", " ")} UTC. ` +
-    "It's the same ongoing conversation with them, so pick up from it naturally when it's relevant (\"this\", \"that thing\", \"like I said\"); don't announce that you're reading it or that context didn't carry over.\n" +
+    "Use this background only when the current message points back to it.\n" +
     `<conversation app="${app}">\n${body.replaceAll("</conversation>", "<\\/conversation>")}\n</conversation>`
   );
 }
@@ -264,7 +264,7 @@ async function recall(
   sessionId: string,
   guest?: { heard: string; sender?: string },
   turnId?: string,
-  oneOnOne = false,
+  privateApp?: string,
 ) {
   const startedAt = Date.now();
   const phases: RecallPhases = {};
@@ -296,8 +296,8 @@ async function recall(
       said || guest
         ? timedPhase(phases, "peopleRead", () => peopleCards(guest ? guest.heard : said, files, signal, guest && { sender: guest.sender })).catch(() => null)
         : null,
-      said && oneOnOne
-        ? timedPhase(phases, "elsewhere", () => elsewhere(sessionId, signal)).catch(() => "No other recent conversation with your owner.")
+      said && privateApp
+        ? timedPhase(phases, "elsewhere", () => elsewhere(sessionId, privateApp, signal)).catch(() => "No other recent conversation with your owner.")
         : "No other recent conversation with your owner carried into this one.",
     ]);
 
@@ -351,10 +351,10 @@ const provider = defineMemoryProvider({
         const guest = said || !caller || isScheduleAuth(caller)
           ? undefined
           : { heard: saidIn(ctx.turn.input), sender: caller.authenticator === "slack" ? caller.principalId : undefined };
-        // One-on-one: anything but a Slack channel or group DM, and not a background worker or schedule.
+        const app = appOf(caller);
         const space = ctx.conversation?.space?.id ?? "";
-        const oneOnOne = !!said && !isScheduleAuth(caller) && caller?.attributes.via !== "worker" && !/^slack:[^:]+:[CG]/.test(space);
-        const messages = await recall(ctx.abortSignal, said, ctx.session.id, guest, ctx.turn?.id, oneOnOne);
+        const oneOnOne = app !== "slack" || /^slack:[^:]+:D/.test(space);
+        const messages = await recall(ctx.abortSignal, said, ctx.session.id, guest, ctx.turn?.id, oneOnOne ? app : undefined);
         // In a long session SOUL.md sits under hundreds of thousands of tokens of tool output and
         // reports, and replies drift into a flat assistant register. Its voice section rides along
         // with each owner message instead, right where the reply is written.

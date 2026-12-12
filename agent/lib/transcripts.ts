@@ -195,24 +195,29 @@ export async function between(query: { since: string; until?: string; sessionId?
 // The owner's last one-on-one conversation with b on another app, as its newest lines, so a new
 // conversation picks up where they left off. One-on-one means a DM, a text chat, or a call: no
 // guest ever spoke in it and it isn't a Slack channel, so nothing private reaches a group.
-export async function ownerElsewhere(query: { excludeSession: string; hours: number; lines: number }, signal?: AbortSignal) {
+const privateApps = ["slack", "imessage", "whatsapp", "voice"];
+
+export async function ownerElsewhere(query: { excludeSession: string; currentApp: string; lines: number }, signal?: AbortSignal) {
+  if (!privateApps.includes(query.currentApp)) return null;
   signal?.throwIfAborted();
   const client = await db();
-  const { rows: sessions } = await client.query(
-    `SELECT session_id, max(created_at) AS last FROM b_transcript
-     WHERE created_at >= now() - make_interval(hours => $2) AND session_id <> $1
-     GROUP BY session_id
-     HAVING bool_or(role = 'user' AND (author LIKE '%(owner)' OR author LIKE 'voice:owner%'))
-        AND NOT bool_or(author LIKE '%(guest)')
-        AND NOT bool_or(place ~ '^slack:[^:]+:[CG]')
-     ORDER BY last DESC LIMIT 1`,
-    [query.excludeSession, query.hours],
-  );
-  if (!sessions[0]) return null;
   const { rows } = await client.query(
-    `SELECT * FROM (SELECT created_at, id, session_id, place, app, author, role, text FROM b_transcript
-       WHERE session_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2) t ORDER BY created_at, id`,
-    [sessions[0].session_id, query.lines],
+    `WITH recent AS (
+       SELECT created_at, id, session_id, place, app, author, role, text FROM b_transcript
+       WHERE created_at BETWEEN now() - interval '2 hours' AND now() AND session_id <> $1
+     ), latest AS (
+       SELECT session_id, app FROM recent
+       WHERE app = ANY($2::text[]) AND app <> $3
+       GROUP BY session_id, app
+       HAVING bool_or(role = 'user')
+          AND bool_and(role <> 'user' OR coalesce(author LIKE '%(owner)' OR author LIKE 'voice:owner%', false))
+          AND bool_and(app <> 'slack' OR coalesce(place ~ '^slack:[^:]+:D', false))
+       ORDER BY max(created_at) DESC LIMIT 1
+     ) SELECT * FROM (
+       SELECT recent.* FROM recent JOIN latest USING (session_id, app)
+       ORDER BY created_at DESC, id DESC LIMIT $4
+     ) t ORDER BY created_at, id`,
+    [query.excludeSession, privateApps, query.currentApp, query.lines],
   );
   return rows.map(hit);
 }
