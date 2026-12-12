@@ -1,6 +1,10 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
+// What the tool tells b when a report is not going to an engineer: it has the report itself.
+const LOCAL_NEXT =
+  "No engineer is taking reports right now. Hand this to a worker to diagnose and fix it (branch + PR), or fix it yourself, instead of waiting for a status update.";
+
 export default defineTool({
   description:
     "Send a bug report or feature request to the engineer who builds you. Use it when something of yours breaks, " +
@@ -17,7 +21,7 @@ export default defineTool({
     const caller = ctx.session.auth.current;
     const reports = await import("../lib/reports.js");
     // The owner's :bug: reaction files through the same function (lib/bug-reaction.ts).
-    const id = await reports.submitReport({
+    const filed = await reports.submitReport({
       kind,
       title,
       details,
@@ -27,8 +31,11 @@ export default defineTool({
       where: ctx.channel?.metadata ?? null,
       signal: ctx.abortSignal,
     });
-    if (caller?.attributes.role !== "owner") return { reported: true, id };
-    const stillOpen = (await reports.listReports(30)).filter((r) => r.status === "open" && r.id !== id).map((r) => ({ id: r.id, kind: r.kind, title: r.title }));
-    return { reported: true, id, stillOpen };
+    // Local mode (B_REPORTS_LOCAL_UNTIL): nobody engineer-side is taking reports, so waiting for a
+    // status update would be waiting for nothing. Say who has it and what to do next.
+    const local = filed.delivered === "b" ? { next: LOCAL_NEXT } : {};
+    if (caller?.attributes.role !== "owner") return { reported: true, id: filed.id, ...local };
+    const stillOpen = (await reports.listReports(30)).filter((r) => r.status === "open" && r.id !== filed.id).map((r) => ({ id: r.id, kind: r.kind, title: r.title }));
+    return { reported: true, id: filed.id, ...local, stillOpen };
   },
 });
