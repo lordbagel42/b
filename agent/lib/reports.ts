@@ -67,8 +67,30 @@ export async function fileReport(r: { kind: string; title: string; details: stri
 }
 
 /**
- * Files a report and tells the engineer who fixes them: the one path report_issue and the owner's
- * Slack :bug: reaction share. Returns the report id.
+ * Where filed reports go while `B_REPORTS_LOCAL_UNTIL` is in the future: back to b itself instead of
+ * the engineer's webhook. The owner hit their Claude limits (2026-12-12), so reports stay in-house
+ * until the switch expires; set or unset the env var and it turns on or off with no deploy.
+ */
+export function reportsGoToB(now = Date.now()): boolean {
+  const raw = process.env.B_REPORTS_LOCAL_UNTIL;
+  if (!raw) return false;
+  const until = Date.parse(raw);
+  // A value nobody can parse is a mistake, and the safe reading of a mistake is "off".
+  if (!Number.isFinite(until)) return false;
+  return now < until;
+}
+
+/** Who took the report: b itself (`b`) or the engineer's webhook (`amp`). */
+export type ReportDelivery = "b" | "amp";
+
+export interface SubmittedReport {
+  id: string;
+  delivered: ReportDelivery;
+}
+
+/**
+ * Files a report and sends it where reports go right now: the engineer who fixes them, or back to b
+ * when `reportsGoToB()` says so. The one path report_issue and the owner's Slack :bug: reaction share.
  */
 export async function submitReport(r: {
   kind: string;
@@ -79,13 +101,22 @@ export async function submitReport(r: {
   idempotencyKey: string;
   where?: unknown;
   signal?: AbortSignal;
-}) {
+}): Promise<SubmittedReport> {
+  const local = reportsGoToB();
   const url = process.env.B_ISSUE_WEBHOOK_URL;
-  if (!url) throw new Error("Issue reporting isn't configured (B_ISSUE_WEBHOOK_URL is missing).");
+  // Nobody to send it to and nowhere to hand it over: don't file a row no one will ever see.
+  if (!local && !url) throw new Error("Issue reporting isn't configured (B_ISSUE_WEBHOOK_URL is missing).");
   const id = await fileReport({ kind: r.kind, title: r.title, details: r.details, sessionId: r.sessionId ?? null, auth: r.auth });
 
+  // Local mode: the webhook is not touched even when it is configured, and b hears the report here
+  // instead of waiting for a status update.
+  if (local) {
+    console.log(`report_local ${JSON.stringify({ id, kind: r.kind })}`);
+    return { id, delivered: "b" };
+  }
+
   const caller = r.auth as { authenticator?: string; principalId?: string; attributes?: { role?: string } } | null;
-  const response = await fetch(url, {
+  const response = await fetch(url!, {
     method: "POST",
     headers: { "content-type": "application/json", "idempotency-key": r.idempotencyKey },
     signal: r.signal,
@@ -100,7 +131,7 @@ export async function submitReport(r: {
     }),
   });
   if (!response.ok) throw new Error(`Report failed: HTTP ${response.status}`);
-  return id;
+  return { id, delivered: "amp" };
 }
 
 /** Open reports first, then the most recently updated. */
