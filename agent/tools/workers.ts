@@ -13,10 +13,11 @@ Actions:
 - start: title (a few words) and task (the full brief). Returns the worker's id.
 - message: id and text. Steers a working worker (it reads the message mid-work) or gives a finished one a follow-up job, with everything it already knows.
 - list: this conversation's workers and what they're doing; all: true for every conversation's.
-- read: id. The full brief and the worker's latest reply.
+- read: id. The brief, recent steps and latest reply. To continue from another device, list all first, then use the same id.
+- follow: id. Move future reports to this conversation when the owner asks. Calls and MCP use the owner's Slack DM. The original activity card stays put.
 - cancel: id. Stops it; you won't get a report.`,
   inputSchema: z.object({
-    action: z.enum(["start", "message", "list", "read", "cancel"]),
+    action: z.enum(["start", "message", "list", "read", "follow", "cancel"]),
     title: z.string().max(80).optional().describe("start: a few words naming the job."),
     task: z.string().optional().describe("start: the full brief."),
     id: z.string().optional().describe("message, read, cancel: the worker's id, like w-3k9x2p."),
@@ -61,6 +62,16 @@ Actions:
       // From the call, so a retried call reuses its worker instead of starting a second one.
       const { createHash } = await import("node:crypto");
       const id = `w-${createHash("sha256").update(`${ctx.session.id}:${ctx.callId}`).digest("hex").slice(0, 8)}`;
+      workerAuth = { ...workerAuth, attributes: { ...workerAuth.attributes, worker_id: id } };
+      const { slackThreadId } = await import("../lib/slack-bot.js");
+      let cardThread = await slackThreadId(ctx.channel?.metadata).catch(() => null);
+      if (cardThread) {
+        const { preferences, decision } = await import("../lib/notifications.js");
+        const policy = await preferences()
+          .then((rules) => rules.find((r) => r.source === "worker"))
+          .catch(() => null);
+        if (!policy || !decision(policy.mode, false).deliver) cardThread = null;
+      }
       await lib.createWorker({
         id,
         title: input.title.trim(),
@@ -68,6 +79,7 @@ Actions:
         originSession: ctx.session.id,
         originAuth: caller,
         workerAuth,
+        cardThread,
       });
       const delivery = await ctx.to(workersChannel, { id }).send(input.task, {
         auth: workerAuth,
@@ -82,7 +94,21 @@ Actions:
     if (!worker) return { error: `No worker ${input.id ?? ""}.` };
 
     if (input.action === "read") {
-      return { id: worker.id, title: worker.title, status: worker.status, task: worker.task, latest: worker.reply };
+      const { stepsFor } = await import("../lib/worker-card.js");
+      return {
+        id: worker.id,
+        title: worker.title,
+        status: worker.status,
+        task: worker.task,
+        latest: worker.reply,
+        recent: await stepsFor(worker),
+      };
+    }
+    if (input.action === "follow") {
+      if (caller.attributes.via === "worker-report") return { error: "Only the owner can move reports." };
+      return (await lib.followWorker(worker.id, ctx.session.id, caller))
+        ? { id: worker.id, following: true }
+        : { error: "This job is no longer active." };
     }
 
     // Always as the worker's own auth, so a message never changes who the worker acts as.
@@ -102,6 +128,7 @@ Actions:
         return { error: `Couldn't confirm cancellation of ${worker.id}: ${error instanceof Error ? error.message : String(error)}` };
       } finally {
         await lib.endCommand(worker.id, token, applied);
+        if (worker.cardThread) await (await import("../lib/worker-card.js")).refreshCard(worker.id);
       }
     }
 

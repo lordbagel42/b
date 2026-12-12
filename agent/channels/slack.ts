@@ -8,6 +8,7 @@ import {
   type SlackMessage,
 } from "eve/channels/slack";
 import { SessionNotActiveError } from "eve/sessions";
+import { finishReply, markReply, type ReplyClock } from "../lib/performance";
 
 import { ownerSlackId as ownerId, repliesAllowed, slackAuth } from "../lib/owner";
 import { handleBugReaction } from "../lib/bug-reaction";
@@ -20,6 +21,7 @@ import { hasRealContent } from "../lib/reply-text";
 import { refreshSteps, type StepsState } from "../lib/steps-card";
 import { unreadTurns } from "../lib/slack-outbound";
 import { threadRootText } from "../lib/thread-root";
+import { wakeWorkers } from "../lib/worker-delivery";
 
 // Sent when someone outside the allowlist pings b: no session, no model tokens.
 const GATED_REPLY = "hey! b only replies to the owner these days. nothing personal, they're just expensive to poke :wave:";
@@ -71,9 +73,13 @@ async function followedThread(ctx: SlackInboundMessageContext, message: SlackMes
 const skippedByThread = new Map<string, { since: string; lines: string[] }>();
 // Ending an eve session doesn't remove b's posts from Slack. Keep the owner's decision across
 // instances, and invalidate any context still held on an instance that missed the command.
-const threadControls = () => db("slack-thread-controls", `create table if not exists b_slack_thread_control (
+const threadControls = () =>
+  db(
+    "slack-thread-controls",
+    `create table if not exists b_slack_thread_control (
   thread text primary key, since numeric not null, muted boolean not null
-)`);
+)`,
+  );
 let botUserId: string | undefined;
 
 async function threadLines(ctx: SlackInboundMessageContext, message: SlackMessage): Promise<ThreadLine[]> {
@@ -147,19 +153,25 @@ export async function accept(ctx: SlackInboundMessageContext, message: SlackMess
     return null;
   }
   const key = `${message.channelId}:${message.threadTs || message.ts}`;
-  const control = message.threadTs && message.threadTs !== message.ts
-    ? (await (await threadControls()).query<{ since: string; muted: boolean }>(
-        "select since, muted from b_slack_thread_control where thread = $1", [key],
-      )).rows[0]
-    : undefined;
+  const control =
+    message.threadTs && message.threadTs !== message.ts
+      ? (
+          await (
+            await threadControls()
+          ).query<{ since: string; muted: boolean }>("select since, muted from b_slack_thread_control where thread = $1", [key])
+        ).rows[0]
+      : undefined;
   if (control?.muted && (!mentioned || Number(message.ts) <= Number(control.since))) return null;
 
   const leave = LEAVE.test(message.text);
   if (!ctx.edit && userId === ownerId && (leave || RESET.test(message.text))) {
-    await (await threadControls()).query(
+    await (
+      await threadControls()
+    ).query(
       `insert into b_slack_thread_control (thread, since, muted) values ($1, $2, $3)
        on conflict (thread) do update set since = excluded.since, muted = excluded.muted
-       where b_slack_thread_control.since < excluded.since`, [key, message.ts, leave],
+       where b_slack_thread_control.since < excluded.since`,
+      [key, message.ts, leave],
     );
     skippedByThread.delete(key);
     try {
@@ -168,13 +180,17 @@ export async function accept(ctx: SlackInboundMessageContext, message: SlackMess
     } catch (error) {
       if (!(error instanceof SessionNotActiveError)) throw error;
     }
-    await ctx.thread.post(leave
-      ? "left. i'll stay quiet in this thread until you @ me again."
-      : "ok, the next message starts a fresh session. saved memories and Slack history are still there.");
+    await ctx.thread.post(
+      leave
+        ? "left. i'll stay quiet in this thread until you @ me again."
+        : "ok, the next message starts a fresh session. saved memories and Slack history are still there.",
+    );
     return null;
   }
   if (control?.muted) {
-    await (await threadControls()).query("update b_slack_thread_control set muted = false where thread = $1 and since = $2", [key, control.since]);
+    await (
+      await threadControls()
+    ).query("update b_slack_thread_control set muted = false where thread = $1 and since = $2", [key, control.since]);
   }
   const since = control?.since ?? "";
   if (!addressed && !ctx.edit && replyGateEnabled() && !(await gate(ctx, message, userId, key, since))) return null;
@@ -199,6 +215,7 @@ export async function accept(ctx: SlackInboundMessageContext, message: SlackMess
 // through to eve's default rendering.
 type Stream = { partId: string; text: string; ts: string | null; sent: number; lastAt: number; native: boolean };
 type StreamState = SlackChannelState & {
+  replyClock?: ReplyClock;
   bStream?: Stream | null;
   bStreamOff?: boolean;
   replyThreadTs?: string | null;
@@ -248,10 +265,7 @@ type StepsRenderContext = {
 // comes from the envelope scope eve stamps on every fact, then the active turn, then the newest
 // turn in the view, so a fact with an empty scope still lands on the turn it belongs to. Turn
 // events carry turnId in their data, which wins when present.
-function eventTurnId(
-  event: { data?: unknown; scope?: { turnId?: unknown } },
-  view: SessionView,
-): string | undefined {
+function eventTurnId(event: { data?: unknown; scope?: { turnId?: unknown } }, view: SessionView): string | undefined {
   const turnId = (event.data as { turnId?: unknown } | undefined)?.turnId;
   if (typeof turnId === "string" && turnId) return turnId;
   if (typeof event.scope?.turnId === "string" && event.scope.turnId) return event.scope.turnId;
@@ -290,6 +304,7 @@ export const nativeStreaming = defineSlackRenderer({
     // in the background. So record the turn's start in state ourselves and refresh at most every 90s.
     async "turn.started"(event, ctx, next) {
       (ctx.channel.state as StreamState).statusShownAt = Date.now();
+      (ctx.channel.state as StreamState).replyClock = { started: Date.now() };
       await next();
     },
     async "turn.paused"(event, ctx, next) {
@@ -326,6 +341,7 @@ export const nativeStreaming = defineSlackRenderer({
       stream.text += delta;
       if (!state.bStreamOff && slack.channelId) {
         const call = (op: string, body: unknown) => slackCall((o, b) => slack.request(o, b), op, body);
+        const sendStarted = Date.now();
         try {
           if (!stream.ts && readyToStream(stream.text)) {
             const started = stream.native
@@ -338,6 +354,7 @@ export const nativeStreaming = defineSlackRenderer({
                 })
               : await call("chat.postMessage", { channel: slack.channelId, markdown_text: stream.text, unfurl_links: false });
             stream.ts = started.ts ?? null;
+            markReply(state.replyClock, sendStarted, !!stream.ts);
             stream.sent = stream.text.length;
             stream.lastAt = Date.now();
           } else if (stream.ts && Date.now() - stream.lastAt >= APPEND_INTERVAL_MS && stream.text.length > stream.sent) {
@@ -349,7 +366,10 @@ export const nativeStreaming = defineSlackRenderer({
           }
         } catch {
           // This workspace or conversation can't stream; replies post whole for the rest of the session.
-          if (!stream.ts) state.bStreamOff = true;
+          if (!stream.ts) {
+            markReply(state.replyClock, sendStarted, false);
+            state.bStreamOff = true;
+          }
         }
       }
       state.bStream = stream;
@@ -378,7 +398,16 @@ export const nativeStreaming = defineSlackRenderer({
       }
       if (event.data.kind !== "text" || !stream || stream.partId !== event.data.partId || !stream.ts) {
         if (event.data.kind === "text") state.bStream = null;
-        return next();
+        if (event.data.kind !== "text" || event.data.phase !== "reply") return next();
+        const sendStarted = Date.now();
+        try {
+          await next();
+          markReply(state.replyClock, sendStarted, true);
+        } catch (error) {
+          markReply(state.replyClock, sendStarted, false);
+          throw error;
+        }
+        return;
       }
       state.bStream = null;
       const { slack } = ctx.channel;
@@ -386,7 +415,11 @@ export const nativeStreaming = defineSlackRenderer({
       const streamed = stream.text.slice(0, stream.sent);
       if (!stream.native) {
         try {
-          await slackCall((op, body) => slack.request(op, body), "chat.update", { channel: slack.channelId, ts: stream.ts, markdown_text: text });
+          await slackCall((op, body) => slack.request(op, body), "chat.update", {
+            channel: slack.channelId,
+            ts: stream.ts,
+            markdown_text: text,
+          });
         } catch {
           // Too long for one message: drop the partial and let eve post it (as a snippet if needed).
           await slack.request("chat.delete", { channel: slack.channelId, ts: stream.ts }).catch(() => undefined);
@@ -402,10 +435,17 @@ export const nativeStreaming = defineSlackRenderer({
           ...(text.startsWith(streamed) && text.length > streamed.length && { markdown_text: text.slice(streamed.length) }),
         });
         if (!text.startsWith(streamed)) {
-          await slackCall((op, body) => slack.request(op, body), "chat.update", { channel: slack.channelId, ts: stream.ts, text, markdown_text: text });
+          await slackCall((op, body) => slack.request(op, body), "chat.update", {
+            channel: slack.channelId,
+            ts: stream.ts,
+            text,
+            markdown_text: text,
+          });
         }
       } catch {
-        await slackCall((op, body) => slack.request(op, body), "chat.update", { channel: slack.channelId, ts: stream.ts, text }).catch(() => undefined);
+        await slackCall((op, body) => slack.request(op, body), "chat.update", { channel: slack.channelId, ts: stream.ts, text }).catch(
+          () => undefined,
+        );
       }
       // The reply is already in the thread; narration still updates eve's thread status.
       if (event.data.phase !== "reply") await next();
@@ -413,12 +453,15 @@ export const nativeStreaming = defineSlackRenderer({
     async "turn.settled"(event, ctx, next) {
       // A turn that ends mid-stream (cancelled or failed) closes its message instead of leaving it open.
       const state = ctx.channel.state as StreamState;
+      await finishReply(state.replyClock, ctx.session.id, event.data.turnId);
+      delete state.replyClock;
       const stream = state.bStream;
       state.bStream = null;
       if (stream?.ts && stream.native) {
-        await slackCall((op, body) => ctx.channel.slack.request(op, body), "chat.stopStream", { channel: ctx.channel.slack.channelId, ts: stream.ts }).catch(
-          () => undefined,
-        );
+        await slackCall((op, body) => ctx.channel.slack.request(op, body), "chat.stopStream", {
+          channel: ctx.channel.slack.channelId,
+          ts: stream.ts,
+        }).catch(() => undefined);
       }
       await refreshStepsCard(ctx, eventTurnId(event, ctx.view), true);
       await next();
@@ -435,15 +478,60 @@ export default slackChannel({
   // Replies in a thread b already serves, without a mention.
   onMessage: (ctx, message) => accept(ctx, message, "reply"),
   // Only allowed people answer approvals and questions, under the same identity as their messages.
-  onAnswers: (_ctx, submission) =>
-    repliesAllowed(submission.user.id) ? { auth: slackAuth(submission.user.id) } : null,
+  onAnswers: (_ctx, submission) => (repliesAllowed(submission.user.id) ? { auth: slackAuth(submission.user.id) } : null),
   // Raw Events API callbacks no message hook handles. The owner's :bug: reaction on any message
   // files it through report_issue's path (lib/bug-reaction.ts). eve has already verified the Slack
   // signature and answered Slack by the time this runs, so a slow report never triggers a retry.
   async onEvent(ctx, event) {
     await handleBugReaction({ event, slack: ctx.slack });
   },
+  async onView(event, ctx) {
+    if (event.type !== "submit" || event.callbackId !== "b_worker_input" || !ownerId || event.user.id !== ownerId) return;
+    const { cardWorker, queueInput } = await import("../lib/worker-card.js");
+    const worker = await cardWorker(event.privateMetadata ?? "");
+    const text = event.values.instruction?.trim();
+    if (!worker || !["working", "waiting"].includes(worker.status))
+      return { action: "errors", errors: { guidance: "That run ended. Open the current job to follow up." } };
+    if (!text) return { action: "errors", errors: { guidance: "Enter a message for the worker." } };
+    await queueInput(worker, event.viewId, text);
+    ctx.waitUntil(wakeWorkers());
+  },
   async onInteraction(action, ctx) {
+    if (action.actionId.startsWith("routine_")) {
+      const { routineClick } = await import("../lib/routine-card.js");
+      const message = routineClick(action);
+      if (message && ctx.slack.channelId?.startsWith("D")) await ctx.send(message, { auth: slackAuth(action.user.id) });
+      return;
+    }
+    if (action.actionId === "sat_refresh") {
+      const { handleSatelliteRefresh } = await import("../lib/satellite-live.js");
+      return handleSatelliteRefresh(action, ctx.slack);
+    }
+    if (["ability_inspect", "ability_stop", "ability_disable", "ability_undo"].includes(action.actionId)) {
+      const { handleAbilityInteraction } = await import("../lib/ability-card.js");
+      return handleAbilityInteraction(action, ctx.slack);
+    }
+    if (action.actionId.startsWith("b_worker_")) {
+      if (!ownerId || action.user.id !== ownerId || !action.value || !action.triggerId) return;
+      const cards = await import("../lib/worker-card.js");
+      const worker = await cards.cardWorker(action.value);
+      if (!worker || worker.cardTs !== action.messageTs || worker.cardThread?.split(":")[1] !== ctx.slack.channelId) return;
+      if (action.actionId === "b_worker_stop") {
+        await cards.queueInput(worker, action.triggerId, null);
+        await wakeWorkers();
+        return;
+      }
+      const view =
+        action.actionId === "b_worker_input"
+          ? cards.inputView(action.value)
+          : {
+              type: "modal",
+              title: { type: "plain_text", text: "Job progress" },
+              blocks: cards.renderWorker(worker, await cards.stepsFor(worker), true).blocks,
+            };
+      await ctx.slack.request("views.open", { trigger_id: action.triggerId, view });
+      return;
+    }
     if (action.actionId === "sat_pair" || action.actionId === "sat_decline") {
       return pairingClick(action.actionId, action.value, action.user.id, action.messageTs, ctx.slack);
     }
