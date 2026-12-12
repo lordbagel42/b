@@ -109,7 +109,14 @@ registerHooks({
   },
 });
 
-const { matchNotes, relevantFor } = await import("../agent/lib/recall.ts");
+const { matchNotes, relevantFor, skipRecall, recallBudget, recallDepth } = await import("../agent/lib/recall.ts");
+
+test("thanks don't even look up a phrase; exact shortcuts skip recall, requests do not", async () => {
+  assert.equal(await skipRecall("Thank you!", () => assert.fail("lookup")), true);
+  assert.equal(await skipRecall("lights", async () => ({ phrase: "lights", slug: "lights", args: {}, reply: "" })), true);
+  assert.equal(await skipRecall("thanks, where are the lights?", async () => null), false);
+  assert.ok(recallBudget("voice") < recallBudget("slack"));
+});
 
 const notes = [
   {
@@ -168,8 +175,34 @@ async function flushFill() {
 }
 
 const noteChunk = (i: number) => ({ path: `notes/note-${i}.md`, heading: "Lanterns", text: `lanterns note ${i}` });
+test("routine commands omit past conversations; contextual questions expand the actual keyword selection", async () => {
+  const all = Array.from({ length: 15 }, (_, i) => noteChunk(i));
+  const opts = { vectors: false, signal: new AbortController().signal };
+  const command = "turn on the lanterns";
+  const historical = "what did we decide about the lanterns yesterday?";
+  assert.equal(recallDepth(command).past, 0);
+  assert.ok(recallDepth(historical).past > recallDepth("lanterns").past);
+  assert.deepEqual(recallDepth("turn them on like last time"), recallDepth(historical));
+  assert.equal((await matchNotes(command, all, opts)).picked.length, 4);
+  assert.equal((await matchNotes(historical, all, opts)).picked.length, 12);
+});
+
 const asEmbedText = (chunk: { path: string; heading: string; text: string }) =>
   `${chunk.path}${chunk.heading ? ` › ${chunk.heading}` : ""}: ${chunk.text}`;
+test("a stuck embedding cannot block keyword recall past cancellation", async () => {
+  const controller = new AbortController();
+  const { result } = await captureErrors(async () => {
+    const pending = matchNotes("lanterns", [noteChunk(1)], {
+      vectors: true,
+      signal: controller.signal,
+      queryEmbedding: new Promise(() => {}),
+    });
+    controller.abort();
+    return pending;
+  });
+  assert.equal(result.hybrid, false);
+  assert.deepEqual(result.picked, [noteChunk(1)]);
+});
 test("a failed pre-started embedding falls back to keyword-only recall", async () => {
   const phases: Record<string, number> = {};
   const errors: unknown[][] = [];
@@ -228,8 +261,14 @@ test("more missing chunks than one slice: one background slice fills and the tur
   // though the background slice has since inserted 32 chunks.
   assert.equal(result.picked.length, 0);
   // At most one slice per turn in the background; the rest is left for later turns.
-  assert.deepEqual(state.embedCalls.map((values) => values.length), [32]);
-  assert.deepEqual(state.inserts.map((ids) => ids.length), [32]);
+  assert.deepEqual(
+    state.embedCalls.map((values) => values.length),
+    [32],
+  );
+  assert.deepEqual(
+    state.inserts.map((ids) => ids.length),
+    [32],
+  );
   assert.equal(new Set(state.inserts.flat()).size, 32);
   assert.equal(logs.length, 1);
   const fillLog = JSON.parse(String(logs[0]?.[0]).replace("memory_fill ", "")) as { missing: number; inserted: number; ms: number };
@@ -260,7 +299,10 @@ test("with a query vector in hand, scores return before a slow background embed 
     await flushFill();
     // The turn settled while the only embed call was still gated, with nothing inserted.
     assert.equal(settled, true);
-    assert.deepEqual(state.embedCalls.map((values) => values.length), [32]);
+    assert.deepEqual(
+      state.embedCalls.map((values) => values.length),
+      [32],
+    );
     assert.deepEqual(state.inserts, []);
     releaseEmbed();
     const scored = await pending;
@@ -270,7 +312,10 @@ test("with a query vector in hand, scores return before a slow background embed 
   assert.equal(errors.length, 0);
   assert.equal(result.hybrid, true);
   assert.equal(result.picked.length, 0);
-  assert.deepEqual(state.inserts.map((ids) => ids.length), [32]);
+  assert.deepEqual(
+    state.inserts.map((ids) => ids.length),
+    [32],
+  );
 });
 
 test("a failed background slice logs fill progress and the turn stays hybrid over the cached chunks", async () => {
@@ -317,8 +362,14 @@ test("without a pre-started embedding, a failed background slice leaves the awai
   assert.equal(result.hybrid, true);
   assert.ok(result.picked.length > 0);
   assert.ok(result.picked.every((chunk) => all.slice(0, 31).includes(chunk)));
-  assert.deepEqual(state.embedCalls.map((values) => values.length), [32, 9]);
-  assert.deepEqual(state.inserts.map((ids) => ids.length), [31]);
+  assert.deepEqual(
+    state.embedCalls.map((values) => values.length),
+    [32, 9],
+  );
+  assert.deepEqual(
+    state.inserts.map((ids) => ids.length),
+    [31],
+  );
   assert.equal(errors.length, 1);
   const chars = all.slice(0, 31).reduce((sum, chunk) => sum + asEmbedText(chunk).length, 0);
   assert.match(String(errors[0]?.[0]), /memory_fill failed/);
@@ -331,17 +382,13 @@ test("with nothing missing, the same single hybrid result and phase keys as befo
   resetStub({ haveAll: true });
   const phases: Record<string, number> = {};
   const { result, errors } = await captureErrors(() =>
-    relevantFor(
-      "lanterns",
-      [{ path: "notes/lights.md", content: "# Lights\n- The lanterns glow on the porch every evening." }],
-      {
-        sessionId: "test-session",
-        signal: new AbortController().signal,
-        queryEmbedding: Promise.resolve([1, 0]),
-        phraseLookup: Promise.resolve(null),
-        phases,
-      },
-    ),
+    relevantFor("lanterns", [{ path: "notes/lights.md", content: "# Lights\n- The lanterns glow on the porch every evening." }], {
+      sessionId: "test-session",
+      signal: new AbortController().signal,
+      queryEmbedding: Promise.resolve([1, 0]),
+      phraseLookup: Promise.resolve(null),
+      phases,
+    }),
   );
   assert.equal(errors.length, 0);
   assert.equal(
@@ -373,8 +420,14 @@ test("without a pre-started query embedding, the query rides in the first slice 
   // The query takes one of the first slice's 32 values, so 31 chunks land with it in the
   // awaited slice; the remaining 9 land in the one background slice.
   assert.equal(state.embedCalls[0]?.[0], "lanterns");
-  assert.deepEqual(state.embedCalls.map((values) => values.length), [32, 9]);
-  assert.deepEqual(state.inserts.map((ids) => ids.length), [31, 9]);
+  assert.deepEqual(
+    state.embedCalls.map((values) => values.length),
+    [32, 9],
+  );
+  assert.deepEqual(
+    state.inserts.map((ids) => ids.length),
+    [31, 9],
+  );
   assert.equal(logs.length, 1);
   const fillLog = JSON.parse(String(logs[0]?.[0]).replace("memory_fill ", "")) as { missing: number; inserted: number; ms: number };
   assert.equal(fillLog.missing, 40);
@@ -406,7 +459,10 @@ test("the turn signal firing during the background slice neither stops it nor st
   assert.equal(errors.length, 0);
   assert.equal(result.hybrid, true);
   assert.equal(state.embedCalls.length, 1);
-  assert.deepEqual(state.inserts.map((ids) => ids.length), [32]);
+  assert.deepEqual(
+    state.inserts.map((ids) => ids.length),
+    [32],
+  );
 });
 
 test("on the no query vector path, a slice is not started when less than 1200ms of the vector deadline remains", async () => {
@@ -447,5 +503,8 @@ test("on the no query vector path, a slice is not started when less than 1200ms 
   assert.ok((result?.picked ?? []).length > 0);
   assert.ok((result?.picked ?? []).every((chunk) => all.slice(0, 31).includes(chunk as (typeof all)[number])));
   assert.equal(state.embedCalls.length, 1);
-  assert.deepEqual(state.inserts.map((ids) => ids.length), [31]);
+  assert.deepEqual(
+    state.inserts.map((ids) => ids.length),
+    [31],
+  );
 });

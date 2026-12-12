@@ -13,8 +13,39 @@ import { isArchived } from "./retire.js";
 const EMBEDDING_MODEL = "openai/text-embedding-3-small";
 const DIMENSIONS = 1536;
 const VECTOR_TIMEOUT_MS = 2_500;
-const LIMIT = 8;
-const BUDGET = 4_000;
+export const recallBudget = (app?: string) => (app === "voice" ? 850 : 5_000);
+
+// A signal alone can't interrupt a pool wait or a client that ignores cancellation.
+export async function bounded<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
+  let stop!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason);
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+  });
+  try {
+    return await Promise.race([cancelled, task]);
+  } finally {
+    signal.removeEventListener("abort", stop);
+  }
+}
+
+export async function skipRecall(said: string, lookup: () => PhraseLookup) {
+  if (/^(?:thanks(?: a lot| so much)?|thank you(?: so much)?|thx|ty)[!.,\s]*$/i.test(said.trim())) return true;
+  return !!(await bounded(lookup(), AbortSignal.timeout(150)).catch(() => null));
+}
+
+// Keep a command's device/ability notes, but don't replay unrelated conversations.
+// References to earlier work win over the command verb ("set it like last time").
+export function recallDepth(query: string) {
+  const contextual =
+    /\b(earlier|before|previous(?:ly)?|last|yesterday|ago|history|historical|remember|recall|discussed|decided|said|mentioned|agreed|context|continue|resume|again|same|usual|left off|did (?:we|i|you)|that|those|them|it)\b/i;
+  const command =
+    /^(?:(?:please|hey b|can you|could you)\s+)*(?:turn|switch|set|open|close|play|pause|stop|start|mute|unmute|dim|lock|unlock|send|run|check)\b/i;
+  if (contextual.test(query)) return { limit: 12, budget: 6_000, past: 8 };
+  if (query.length <= 100 && command.test(query.trim())) return { limit: 4, budget: 2_000, past: 0 };
+  return { limit: 8, budget: 4_000, past: 3 };
+}
 const VECTOR_WEIGHT = 0.7;
 // text-embedding-3-small puts related note lines at 0.36 to 0.53 cosine and unrelated ones under
 // 0.25 (measured on b's notes, 2026-12-10), so a related line clears this on meaning alone.
@@ -49,13 +80,7 @@ const keywordWeight = (score: number) => score / (score + 3);
  * memory.ts applies this to the folders it reads for recall, so this file is the single place the rule lives.
  */
 export function recallable(path: string) {
-  return (
-    path.includes("/") &&
-    /\.md$/i.test(path) &&
-    !/^dream\//.test(path) &&
-    !/^audit\//.test(path) &&
-    !isArchived(path)
-  );
+  return path.includes("/") && /\.md$/i.test(path) && !path.startsWith("dream/") && !path.startsWith("audit/") && !isArchived(path);
 }
 
 const SCHEMA = `create extension if not exists vector;
@@ -152,9 +177,7 @@ async function similarity(
   poolPromise.then(dbSettled, dbSettled);
   const ids = await Promise.all(all.map(chunkId));
   const unique = [...new Map(ids.map((id, i) => [id, all[i]!])).entries()];
-  const havePromise = poolPromise.then((pool) =>
-    pool.query(`select id from memory_chunk where id = any($1)`, [unique.map(([id]) => id)]),
-  );
+  const havePromise = poolPromise.then((pool) => pool.query(`select id from memory_chunk where id = any($1)`, [unique.map(([id]) => id)]));
   havePromise.catch(() => {});
   let queryVector: number[] | undefined;
   if (opts?.queryEmbedding) queryVector = await opts.queryEmbedding;
@@ -224,10 +247,7 @@ async function similarity(
     void (async () => {
       try {
         await embedSlice(current, AbortSignal.timeout(FILL_TIMEOUT_MS), fill);
-        console.log(
-          "memory_fill " +
-            JSON.stringify({ missing: fill.missing, inserted: fill.inserted, ms: Date.now() - startedAt }),
-        );
+        console.log("memory_fill " + JSON.stringify({ missing: fill.missing, inserted: fill.inserted, ms: Date.now() - startedAt }));
       } catch (error) {
         console.error(
           `memory_fill failed missing=${fill.missing} inserted=${fill.inserted} chars=${fill.chars} ms=${Date.now() - startedAt}`,
@@ -265,13 +285,10 @@ async function similarity(
   // signal or this close to the deadline); the background slice itself never sees the
   // turn signal either way. Silent when nothing is missing, because then there is no slice.
   const backgroundSlice = slices[hadQueryVector ? 0 : 1];
-  if (backgroundSlice) {
-    const reserveBlocks =
-      !hadQueryVector &&
-      (signal.aborted || (opts?.deadlineAt !== undefined && Date.now() > opts.deadlineAt - FILL_RESERVE_MS));
-    if (!reserveBlocks) startBackgroundFill(backgroundSlice);
-  }
-  return scores;
+  const reserveBlocks = !hadQueryVector && opts?.deadlineAt !== undefined && Date.now() > opts.deadlineAt - FILL_RESERVE_MS;
+  // Start only once the caller has accepted the scores, outside its cancellation race.
+  const background = backgroundSlice && !reserveBlocks ? () => startBackgroundFill(backgroundSlice) : undefined;
+  return { scores, background };
 }
 
 /** Note chunks that match, best first: hybrid when embeddings answer in time, keywords otherwise. */
@@ -289,26 +306,34 @@ export async function matchNotes(
   if (opts.vectors) {
     const vectorStartedAt = Date.now();
     try {
-      vector = await similarity(query, all, signal, {
-        queryEmbedding: opts.queryEmbedding,
-        phases: opts.phases,
-        deadlineAt,
-        fill,
-      }).catch((error) => (
-        console.error(
-          `note embeddings failed missing=${fill.missing} embedded=${fill.embedded} inserted=${fill.inserted} chars=${fill.chars}`,
-          error,
-          { missing: fill.missing, embedded: fill.embedded, inserted: fill.inserted, chars: fill.chars },
+      const result = await bounded(
+        similarity(query, all, signal, {
+          queryEmbedding: opts.queryEmbedding,
+          phases: opts.phases,
+          deadlineAt,
+          fill,
+        }),
+        signal,
+      ).catch(
+        (error) => (
+          console.error(
+            `note embeddings failed missing=${fill.missing} embedded=${fill.embedded} inserted=${fill.inserted} chars=${fill.chars}`,
+            error,
+            { missing: fill.missing, embedded: fill.embedded, inserted: fill.inserted, chars: fill.chars },
+          ),
+          null
         ),
-        null
-      ));
+      );
+      vector = result?.scores ?? null;
+      result?.background?.();
     } finally {
       if (opts.phases) opts.phases.vector = Date.now() - vectorStartedAt;
     }
   }
-  if (!vector) return { picked: pick(all, keyword, { limit: LIMIT, budget: BUDGET, min: 0 }), hybrid: false };
+  const { limit, budget } = recallDepth(query);
+  if (!vector) return { picked: pick(all, keyword, { limit, budget, min: 0 }), hybrid: false };
   const scores = all.map((_, i) => VECTOR_WEIGHT * vector[i]! + (1 - VECTOR_WEIGHT) * keywordWeight(keyword[i]!));
-  return { picked: pick(all, scores, { limit: LIMIT, budget: BUDGET, min: MIN_SCORE }), hybrid: true };
+  return { picked: pick(all, scores, { limit, budget, min: MIN_SCORE }), hybrid: true };
 }
 
 /**
@@ -329,11 +354,21 @@ export async function relevantFor(
   // waits for the files to be read first; chunking above already ran while it was in flight.
   const known = await phraseLookup;
   const pastPromise = (async () => {
-    if (known) return [];
+    const { past: limit } = recallDepth(said);
+    if (known || !limit) return [];
     const pastStartedAt = Date.now();
     try {
       const { related } = await import("./transcripts.js");
-      return await related({ text: said, excludeSession: opts.sessionId, limit: 3 }, opts.signal);
+      // related requires every meaningful term. Remove history scaffolding so a
+      // question about "porch lights last time" can find the original request.
+      const text =
+        limit > 3
+          ? said.replace(
+              /\b(did|remember|recall|earlier|previously|before|yesterday|last (?:time|week|night|month)|discuss(?:ed)?|decide[ds]?|say|said|mention(?:ed)?|again)\b/gi,
+              " ",
+            )
+          : said;
+      return await bounded(related({ text, excludeSession: opts.sessionId, limit }, opts.signal), opts.signal);
     } catch (error) {
       console.error("past-conversation recall failed", error);
       return [];
@@ -358,7 +393,10 @@ export async function relevantFor(
     sections.push(
       "",
       "Earlier conversations that match (the raw record; a newer line beats an older one):",
-      ...past.map((line) => `- ${line.at.slice(0, 10)} ${line.app ?? ""} ${line.role === "assistant" ? "you said" : "they said"}: ${line.text.replace(/\s+/g, " ").slice(0, 240)}`),
+      ...past.map(
+        (line) =>
+          `- ${line.at.slice(0, 10)} ${line.app ?? ""} ${line.role === "assistant" ? "you said" : "they said"}: ${line.text.replace(/\s+/g, " ").slice(0, 240)}`,
+      ),
     );
   }
   return sections.join("\n").replaceAll("</file>", "<\\/file>");
