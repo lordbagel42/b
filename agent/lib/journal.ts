@@ -10,11 +10,13 @@ type Message = { role: string; content: unknown };
 const MODEL = "deepseek/deepseek-v4.1-flash";
 // About 200K tokens: the newest end of the history, where the unsaved work is.
 const MAX_CHARS = 800_000;
-// Hard ceiling on generation length. In 12h of production journal_flush lines the largest
-// legitimate fire produced 8,036 output tokens, while two runaways produced 33,363 and 28,253
-// (the former more than 4x its 8,258 input tokens, ~87s nearly hitting the 90s abort). Capping
-// at 10,000 turns that worst case into ~27s instead of ~90s, awaited on the turn's critical path.
-export const MAX_OUTPUT_TOKENS = 10_000;
+// Hard ceiling on generation length. Eight production fires of 2026-12-12 04:57-05:23Z produced
+// 975, 3,754, 3,775, 3,993, 7,879, 8,036 and 16,709 output tokens for successful saves, plus one
+// runaway at 33,363 (output/input ratio 4.0 against 0.12-0.40 for the real ones). 20,000 clears
+// the largest real fire with headroom and still bounds the runaway case to about 52s instead of
+// 88s, awaited on the turn's critical path. The 90s abort stays, and a finish:"length" fire is
+// visible in the journal_flush line.
+export const MAX_OUTPUT_TOKENS = 20_000;
 
 const clip = (value: unknown, max: number) => {
   const text = typeof value === "string" ? value : (JSON.stringify(value) ?? "");
