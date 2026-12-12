@@ -23,11 +23,15 @@ const MIN_SCORE = 0.24;
 // per embedMany call, and insert the slice before starting the next (see similarity).
 const SLICE_VALUES = 32;
 const SLICE_CHARS = 12_000;
+// The background fill runs while the model call streams, after this turn has scored from
+// the cache, so it cannot use the turn signal (tied to the turn and its 2500ms vector
+// deadline). It gets its own generous timeout instead and is fire and forget.
+const FILL_TIMEOUT_MS = 15_000;
 // Require at least this much of the vector deadline to remain before starting a fill
 // slice, leaving the rest for later turns; the similarity query below still runs on
 // whatever is already cached. The reserve is large on purpose: a slice started with
 // only a moment left cannot plausibly finish inside the budget, so it aborts at the
-// deadline after burning the whole turn — paying the full 2500ms for no embeddings
+// deadline after burning the whole turn, paying the full 2500ms for no embeddings
 // is exactly the behaviour that made the cache fill a livelock.
 const FILL_RESERVE_MS = 1200;
 // Keyword scores saturate: one shared common word adds little, several rare ones add up to ~0.3.
@@ -67,14 +71,18 @@ async function chunkId(chunk: Chunk) {
 }
 
 const asText = (chunk: Chunk) => `${chunk.path}${chunk.heading ? ` › ${chunk.heading}` : ""}: ${chunk.text}`;
-const asVector = (values: number[]) => `[${values.join(",")}]`;
+// Round to 6 decimals: full precision numbers make a 1536 dim vector about 12 KB of text,
+// so a slice insert carries hundreds of KB of parameter. The column is float4 (about 7
+// significant digits) and MIN_SCORE is 0.24, so this loses nothing in practice.
+const asVector = (values: number[]) => `[${values.map((value) => value.toFixed(6)).join(",")}]`;
 
 /** Phase durations in ms, filled in as each phase settles; read by the memory_recall log line. */
 export type RecallPhases = Record<string, number>;
 export type QueryEmbedding = Promise<number[]>;
 export type PhraseLookup = Promise<Phrase | null>;
-/** Cache-fill progress for one similarity() call, filled in as slices land; logged when a fill slice fails and read by matchNotes if similarity throws before that. */
+/** Cache-fill progress for one similarity() call, filled in as slices land; logged when a fill slice fails and read by matchNotes if similarity throws before that. The background slice updates the same progress, so its memory_fill line counts the whole turn's fill. */
 type FillProgress = { missing: number; embedded: number; inserted: number; chars: number };
+type PendingSlice = { id?: string; text: string }[];
 
 /**
  * Starts embedding the query now, so it runs alongside listing and reading memory files
@@ -118,8 +126,10 @@ export function startPhraseLookup(said: string, phases?: RecallPhases): PhraseLo
  * A pre-started queryEmbedding (see startQueryEmbedding) replaces embedding the query here: its
  * vector is awaited before the pool/existence promises started below (it started at turn start,
  * so it is usually already settled, and a failure falls back to keywords ahead of any database
- * error), and only the missing chunks are embedded below. With nothing pre-started, the query
- * rides in the first of the bounded slices described there.
+ * error). With a query vector in hand, scores come from the cache alone and one bounded fill
+ * slice runs in the background after scoring, so the turn never waits for the fill. With
+ * nothing pre-started, the query rides in the first slice, so that slice is still awaited
+ * (it produces the query vector) and the next slice becomes the background fill.
  */
 async function similarity(
   query: string,
@@ -154,21 +164,17 @@ async function similarity(
   const missing = unique.filter(([id]) => !have.has(id));
   const fill: FillProgress = opts?.fill ?? { missing: 0, embedded: 0, inserted: 0, chars: 0 };
   fill.missing = missing.length;
-  // Embed the missing chunks in bounded slices (SLICE_VALUES values / SLICE_CHARS of text),
-  // inserting each slice before the next one starts. The old code embedded everything in
-  // batches of 512 and inserted only after every batch had succeeded, all inside the
-  // 2500ms deadline: once enough chunks were uncached that one turn could not embed them
-  // all in time, every turn discarded all of them and retried the same impossible batch
-  // forever. A slice that lands stays landed, so the fill converges slice by slice over
-  // the next few turns; a chunk not yet cached simply scores 0 below, as it always has.
+  // Embed missing chunks in bounded slices (SLICE_VALUES values / SLICE_CHARS of text),
+  // inserting each slice before any next one starts. A slice that lands stays landed, so
+  // the fill converges slice by slice over later turns; a chunk not yet cached scores 0.
   // With no pre-started query embedding, the query rides in the first slice.
   const hadQueryVector = !!queryVector;
-  const pending: { id?: string; text: string }[] = [
+  const pending: PendingSlice = [
     ...(hadQueryVector ? [] : [{ text: query }]),
     ...missing.map(([id, chunk]) => ({ id, text: asText(chunk) })),
   ];
-  const slices: { id?: string; text: string }[][] = [];
-  let slice: { id?: string; text: string }[] = [];
+  const slices: PendingSlice[] = [];
+  let slice: PendingSlice = [];
   let sliceChars = 0;
   for (const item of pending) {
     if (slice.length && (slice.length >= SLICE_VALUES || sliceChars + item.text.length > SLICE_CHARS)) {
@@ -180,70 +186,92 @@ async function similarity(
     sliceChars += item.text.length;
   }
   if (slice.length) slices.push(slice);
-  const embedStartedAt = Date.now();
-  try {
-    for (const current of slices) {
-      // Once the query vector is in hand, a slice is only cache fill: don't start one on
-      // an aborted signal or this close to the deadline. The rest is left for later
-      // turns. The first slice of the combined call is exempt, because without a query
-      // vector there is nothing to score with yet (the signal still aborts that call).
-      if (
-        queryVector &&
-        (signal.aborted || (opts?.deadlineAt !== undefined && Date.now() > opts.deadlineAt - FILL_RESERVE_MS))
-      ) {
-        break;
-      }
+  // Embed one slice and insert its chunk vectors; the caller decides whether that slice
+  // is awaited to produce the query vector or run in the background as pure cache fill.
+  const embedSlice = async (current: PendingSlice, sliceSignal: AbortSignal, progress: FillProgress) => {
+    const { embeddings: batch } = await embedMany({
+      model: EMBEDDING_MODEL,
+      values: current.map((item) => item.text),
+      abortSignal: sliceSignal,
+    });
+    const sliceIds: string[] = [];
+    const sliceVectors: number[][] = [];
+    let chars = 0;
+    current.forEach((item, index) => {
+      if (!item.id) return;
+      sliceIds.push(item.id);
+      sliceVectors.push(batch[index]!);
+      chars += item.text.length;
+    });
+    progress.embedded += sliceIds.length;
+    if (sliceIds.length) {
+      await pool.query(
+        `insert into memory_chunk (id, embedding) select * from unnest($1::text[], $2::vector[]) on conflict (id) do nothing`,
+        [sliceIds, sliceVectors.map(asVector)],
+      );
+      progress.inserted += sliceIds.length;
+      progress.chars += chars;
+    }
+    return batch;
+  };
+  // Start one background fill slice without awaiting it, so it lands while the model call
+  // streams instead of holding up the scores above. Its own timeout replaces the turn
+  // signal, which dies with the turn, and a failure only loses this slice: the turn has
+  // already scored from the cache. One slice per turn keeps spend per turn bounded, and
+  // the memory_fill lines are how convergence (or its absence) shows up in the logs.
+  const startBackgroundFill = (current: PendingSlice) => {
+    const startedAt = Date.now();
+    void (async () => {
       try {
-        const { embeddings: batch } = await embedMany({
-          model: EMBEDDING_MODEL,
-          values: current.map((item) => item.text),
-          abortSignal: signal,
-        });
-        if (!queryVector) queryVector = batch[0]!;
-        const sliceIds: string[] = [];
-        const sliceVectors: number[][] = [];
-        let chars = 0;
-        current.forEach((item, index) => {
-          if (!item.id) return;
-          sliceIds.push(item.id);
-          sliceVectors.push(batch[index]!);
-          chars += item.text.length;
-        });
-        fill.embedded += sliceIds.length;
-        if (!sliceIds.length) continue;
-        await pool.query(
-          `insert into memory_chunk (id, embedding) select * from unnest($1::text[], $2::vector[]) on conflict (id) do nothing`,
-          [sliceIds, sliceVectors.map(asVector)],
+        await embedSlice(current, AbortSignal.timeout(FILL_TIMEOUT_MS), fill);
+        console.log(
+          "memory_fill " +
+            JSON.stringify({ missing: fill.missing, inserted: fill.inserted, ms: Date.now() - startedAt }),
         );
-        fill.inserted += sliceIds.length;
-        fill.chars += chars;
       } catch (error) {
-        // A fill slice is only cache fill once the query vector is in hand, so its
-        // failure (embed or insert, deadline abort included) must not cost the turn
-        // its recall: log it with the fill progress, stop filling, and fall through
-        // to the similarity query over whatever is already cached. With no query
-        // vector yet there is nothing to fall through to, so the error propagates
-        // to matchNotes' keyword fallback exactly as before.
-        if (!queryVector) throw error;
         console.error(
-          `note embeddings failed missing=${fill.missing} embedded=${fill.embedded} inserted=${fill.inserted} chars=${fill.chars}`,
+          `memory_fill failed missing=${fill.missing} inserted=${fill.inserted} chars=${fill.chars} ms=${Date.now() - startedAt}`,
           error,
           { missing: fill.missing, embedded: fill.embedded, inserted: fill.inserted, chars: fill.chars },
         );
-        break;
       }
+    })().catch(() => {});
+  };
+  // With a query vector in hand no slice is awaited: scores below come from the cache
+  // alone, and the first missing slice becomes the background fill after scoring. Without
+  // one, the first slice is exempt from the reserve below and still awaited exactly as
+  // before, because it produces the query vector (the signal still aborts that call);
+  // its failure propagates, since there is nothing to fall through to yet.
+  if (!hadQueryVector && slices.length) {
+    const embedStartedAt = Date.now();
+    try {
+      const batch = await embedSlice(slices[0]!, signal, fill);
+      queryVector = batch[0]!;
+    } finally {
+      // As before, only the combined query+missing embedding is timed here; a pre-started
+      // query embedding already recorded phases.embed where it started.
+      if (opts?.phases) opts.phases.embed = Date.now() - embedStartedAt;
     }
-  } finally {
-    // As before, only the combined query+missing embedding is timed here; a pre-started
-    // query embedding already recorded phases.embed where it started.
-    if (!hadQueryVector && opts?.phases) opts.phases.embed = Date.now() - embedStartedAt;
   }
   const { rows: near } = await pool.query(
     `select id, 1 - (embedding <=> $1::vector) as sim from memory_chunk where id = any($2) order by embedding <=> $1::vector limit 40`,
     [asVector(queryVector!), unique.map(([id]) => id)],
   );
   const sim = new Map(near.map((r) => [r.id as string, Number(r.sim)]));
-  return ids.map((id) => sim.get(id) ?? 0);
+  const scores = ids.map((id) => sim.get(id) ?? 0);
+  // Scoring is done, so starting the background slice now cannot change these scores: a
+  // chunk it is about to embed still scored 0 this turn. On the no query vector path the
+  // next slice keeps the reserve semantics it had in the loop (not started on an aborted
+  // signal or this close to the deadline); the background slice itself never sees the
+  // turn signal either way. Silent when nothing is missing, because then there is no slice.
+  const backgroundSlice = slices[hadQueryVector ? 0 : 1];
+  if (backgroundSlice) {
+    const reserveBlocks =
+      !hadQueryVector &&
+      (signal.aborted || (opts?.deadlineAt !== undefined && Date.now() > opts.deadlineAt - FILL_RESERVE_MS));
+    if (!reserveBlocks) startBackgroundFill(backgroundSlice);
+  }
+  return scores;
 }
 
 /** Note chunks that match, best first: hybrid when embeddings answer in time, keywords otherwise. */
