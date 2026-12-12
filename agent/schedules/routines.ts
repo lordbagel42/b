@@ -15,12 +15,8 @@ import type { RoutinePayload } from "../lib/routines";
 const input = z
   .object({
     when: z.string().min(1).describe('The owner\'s own words for the timing, like "every weekday at 7:30am".'),
-    task: z
-      .string()
-      .describe('What to do each time, as a full instruction to yourself. "" when ability is set and its reply is enough.'),
-    ability: z
-      .string()
-      .describe('A saved ability slug to replay with no model call, like "lights-on". "" for a full turn that runs task.'),
+    task: z.string().describe('What to do each time, as a full instruction to yourself. "" when ability is set and its reply is enough.'),
+    ability: z.string().describe('A saved ability slug to replay with no model call, like "lights-on". "" for a full turn that runs task.'),
     args: z.record(z.string(), z.unknown()).describe("The ability's arguments, or {}."),
     quiet: z.boolean().describe("true: post only when something needs the owner's attention. Failures always post."),
   })
@@ -34,7 +30,7 @@ export default defineDynamicSchedules({
     "When the job already has a saved ability (a do_ tool), set ability and args: it then costs no model call. If you just did it by hand, grow the ability first.",
     "Otherwise leave ability empty and write task as a full instruction; each run is a fresh conversation with no memory of this one.",
     'A task can phone your owner: "call my cell with start_call, flow b-voice, message: <what to say>". Calling their own phones needs no approval, so it works unattended.',
-    "Results post where the routine was made. A routine that fails 3 runs in a row pauses itself and tells your owner. routine_history shows each routine's words, task, and recent runs.",
+    "Results post where the routine was made. Three consecutive failures trigger a pause. Use routine_history for status, debugging, pause/resume, run now and retry (not raw invoke).",
   ].join(" "),
   inputSchema: input,
   tool: "deferred",
@@ -55,13 +51,16 @@ export default defineDynamicSchedules({
     if (payload.ability) {
       const { all } = await import("../lib/abilities.js");
       const found = (await all(context.abortSignal)).find((a) => a.slug === payload.ability);
-      if (!found?.run.length) throw new Error(`No saved ability ${payload.ability} with calls to replay. Grow it first, or use a task instead.`);
+      if (!found?.run.length)
+        throw new Error(`No saved ability ${payload.ability} with calls to replay. Grow it first, or use a task instead.`);
     }
     const { currentChat } = await import("../lib/outbound.js");
-    const destination: RoutinePayload["destination"] = await currentChat(context.session.auth.current, context.channel?.metadata).catch(() => null);
+    const destination: RoutinePayload["destination"] = await currentChat(context.session.auth.current, context.channel?.metadata).catch(
+      () => null,
+    );
     const prepared = { ...payload, task: payload.task.trim(), destination };
     const { remember } = await import("../lib/routines.js");
-    await remember(context.name.replace(/--[0-9a-f-]{36}$/, ""), prepared);
+    await remember(context.name, prepared);
     return prepared;
   },
   // Runs as the owner, marked as a routine so nothing waits on a tap nobody will give.
@@ -75,6 +74,20 @@ export default defineDynamicSchedules({
       if (!retry) {
         await schedule.disable();
         await paused(occurrence.name, occurrence.executionId, failing);
+      }
+      const { shouldNotify } = await import("../lib/notifications.js");
+      if (
+        !(await shouldNotify({
+          source: "routine",
+          id: occurrence.name,
+          eventId: `${occurrence.executionId}:paused`,
+          title: display,
+          status: "paused",
+          failed: true,
+        }))
+      ) {
+        await pauseNotified(occurrence.name, occurrence.executionId);
+        return;
       }
       const { post } = await import("../lib/outbound.js");
       const text = `I paused the routine *${display}*: its last ${FAILURES_TO_PAUSE} runs failed. Latest error: ${failing}`;
@@ -93,12 +106,16 @@ export default defineDynamicSchedules({
     // replayed, so a morning text doesn't land at night. Within the hour it runs once, late.
     const lateMs = Date.now() - Date.parse(occurrence.scheduledAt);
     if (lateMs > 60 * 60 * 1000) {
-      console.log(`routine_run ${JSON.stringify({ routine: display, execution: occurrence.executionId, state: "skipped", lateMin: Math.round(lateMs / 60000) })}`);
+      console.log(
+        `routine_run ${JSON.stringify({ routine: display, execution: occurrence.executionId, state: "skipped", lateMin: Math.round(lateMs / 60000) })}`,
+      );
       return;
     }
     // Recorded once; a provider retry sends again, and eve dedupes that by the idempotency key.
-    await started(occurrence.executionId, occurrence.name, display);
-    console.log(`routine_run ${JSON.stringify({ routine: display, execution: occurrence.executionId, state: "started", kind: payload.ability ? "ability" : "turn" })}`);
+    await started(occurrence.executionId, occurrence.name, display, payload.destination);
+    console.log(
+      `routine_run ${JSON.stringify({ routine: display, execution: occurrence.executionId, state: "started", kind: payload.ability ? "ability" : "turn" })}`,
+    );
     const header = `[routine · ${display} · ${payload.when} · scheduled for ${occurrence.scheduledAt}]`;
     const message = payload.ability
       ? `${header}\n${ROUTINE_ABILITY} ${payload.ability} ${JSON.stringify(payload.args)}`

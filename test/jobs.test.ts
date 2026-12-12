@@ -41,6 +41,7 @@ let failures: number;
 let finished: unknown[];
 (pg.Pool.prototype as any).query = async (sql: string, args: unknown[] = []) => {
   if (sql.startsWith("create table")) return {};
+  if (sql.includes("b_notification_policy")) return { rows: [] };
   if (sql.startsWith("select * from b_worker")) return { rows: [{ id: "w", status, worker_auth: {} }] };
   if (sql.includes("set command_until = now()")) {
     if (command || status !== "working") return { rowCount: 0 };

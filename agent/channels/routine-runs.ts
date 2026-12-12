@@ -1,6 +1,7 @@
 import { defineChannel, GET } from "eve/channels";
 
 import { NOTHING_OPEN } from "../lib/call-ends";
+import { postRoutine as post } from "../lib/routine-post";
 import type { Destination } from "../lib/routines";
 
 // Where routine runs happen (agent/schedules/routines.ts): one session per fire, with nobody in it.
@@ -9,17 +10,30 @@ import type { Destination } from "../lib/routines";
 
 type Target = { routine: string; display: string; executionId: string; destination: Destination; quietAbility: string };
 
-async function post(destination: Destination, text: string) {
-  const { post } = await import("../lib/outbound.js");
-  if (destination) return post(destination.app, destination.threadId, text, [], "", "a routine's output");
-  const { ownerSlackId } = await import("../lib/owner.js");
-  const { slackBot } = await import("../lib/slack-bot.js");
-  const dm = await (await slackBot()).openDM(ownerSlackId!);
-  return post("slack", dm.id, text);
+async function notify(state: Target, failed: boolean) {
+  const { shouldNotify } = await import("../lib/notifications.js");
+  const status = failed ? "failed" : "completed";
+  return shouldNotify({
+    source: "routine",
+    id: state.display,
+    eventId: `${state.executionId}:${status}`,
+    title: state.display,
+    status,
+    failed,
+  });
 }
 
 export default defineChannel({
-  state: { routine: "", display: "", executionId: "", destination: null as Destination, quietAbility: "", replayed: false, deliveryError: "" },
+  state: {
+    routine: "",
+    display: "",
+    executionId: "",
+    destination: null as Destination,
+    quietAbility: "",
+    replayed: false,
+    sent: false,
+    deliveryError: "",
+  },
   metadata: (state) => ({ routine: state.display }),
   // Runs start from the schedule, not a request; eve needs a route to build the channel.
   routes: [GET("/eve/v1/routines/health", async () => new Response("ok"))],
@@ -55,7 +69,9 @@ export default defineChannel({
       }).catch((error) => console.error("routine output save failed", error));
       if (state.replayed) return;
       try {
+        if (!(await notify(state, false))) return;
         await post(state.destination, `*${state.display}*\n${text}`);
+        state.sent = true;
       } catch (error) {
         state.deliveryError = `Delivery failed: ${error instanceof Error ? error.message : String(error)}`;
       }
@@ -63,14 +79,25 @@ export default defineChannel({
     async "turn.settled"(event, ctx) {
       const state = ctx.channel.state;
       const completed = event.data.outcome === "completed";
-      const note = completed ? state.deliveryError || undefined : (event.data.error?.message ?? event.data.outcome);
-      const ok = completed && !state.deliveryError;
+      const note = completed ? undefined : (event.data.error?.message ?? event.data.outcome);
+      if (!completed) {
+        try {
+          if (await notify(state, true)) {
+            await post(state.destination, `Routine *${state.display}* failed: ${note}`);
+            state.sent = true;
+          }
+        } catch (error) {
+          state.deliveryError = `Delivery failed: ${error instanceof Error ? error.message : String(error)}`;
+        }
+      }
+      const delivery = state.deliveryError ? "failed" : state.sent ? "sent" : "suppressed";
       const { finished } = await import("../lib/routines.js");
-      await finished(state.executionId, ok, note).catch((error) => console.error("routine run record failed", error));
-      // One line per run, so a failed routine shows up in the runtime logs (query "routine_run").
-      console.log(`routine_run ${JSON.stringify({ routine: state.display, execution: state.executionId, state: ok ? "ok" : "failed", error: note })}`);
-      // A run that breaks always says so, quiet or not.
-      if (!completed) await post(state.destination, `Routine *${state.display}* failed: ${note}`).catch((error) => console.error("routine failure notice failed", error));
+      await finished(state.executionId, completed, delivery, note, state.deliveryError).catch((error) =>
+        console.error("routine run record failed", error),
+      );
+      console.log(
+        `routine_run ${JSON.stringify({ routine: state.display, execution: state.executionId, state: event.data.outcome, delivery, error: note || state.deliveryError })}`,
+      );
     },
   },
 });
