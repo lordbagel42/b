@@ -27,6 +27,7 @@ interface Entry {
   finished_at: Date | null;
   failed: boolean | null;
   output: string | null;
+  exit_code: number | null;
 }
 
 const pool = () =>
@@ -57,7 +58,8 @@ const pool = () =>
       failed boolean
     );
     create unique index if not exists satellite_trace_key on satellite_trace (call_id, key);
-    alter table satellite_trace add column if not exists output text;`,
+    alter table satellite_trace add column if not exists output text;
+    alter table satellite_trace add column if not exists exit_code integer;`,
   );
 
 /**
@@ -169,18 +171,22 @@ export async function toolStartedLive(sessionId: string, toolCallId: string, tex
   });
 }
 
-/** `output` is a one-line result, such as a command's last line of output. */
-export async function toolSettledLive(sessionId: string, toolCallId: string, failed: boolean, output: string | null) {
+/** `output` is the tail of a command's output, and `exitCode` its exit code when it has one. */
+export async function toolSettledLive(
+  sessionId: string,
+  toolCallId: string,
+  failed: boolean,
+  output: string | null,
+  exitCode?: number | null,
+) {
   await safely(async () => {
     const callId = await helperFor(sessionId);
     if (!callId) return;
     const db = await pool();
-    await db.query(`update satellite_trace set finished_at = now(), failed = $3, output = $4 where call_id = $1 and key = $2`, [
-      callId,
-      toolCallId,
-      failed,
-      output,
-    ]);
+    await db.query(
+      `update satellite_trace set finished_at = now(), failed = $3, output = $4, exit_code = $5 where call_id = $1 and key = $2`,
+      [callId, toolCallId, failed, output, exitCode ?? null],
+    );
     refreshSoon(callId);
   });
 }
@@ -295,20 +301,28 @@ export function render(helper: Helper, entries: Entry[], now = Date.now()) {
 function row(entry: Entry, now: number) {
   const id = `s${entry.id}`;
   if (entry.kind === "note") return { task_id: id, title: clip(entry.text, 80), status: "complete" };
-  const ms = (entry.finished_at ? new Date(entry.finished_at).getTime() : now) - new Date(entry.started_at).getTime();
-  const status = entry.finished_at === null ? "in_progress" : entry.failed ? "error" : "complete";
-  const took = ms >= 1000 ? duration(ms) : null;
-  const head = entry.finished_at === null ? null : entry.failed ? (took ? `Failed after ${took}` : "Failed") : took ? `Done in ${took}` : null;
-  const result = [head, entry.output].filter(Boolean).join(": ");
-  return { task_id: id, title: clip(entry.text, 80), status, ...(result && { output: richText(result) }) };
+  const finished = entry.finished_at !== null;
+  const status = !finished ? "in_progress" : entry.failed ? "error" : "complete";
+  const title = clip(entry.text, 80);
+  // A running command has no result yet; a finished one always says how long it took and how it
+  // exited, with the tail of what it printed underneath.
+  if (entry.finished_at === null) return { task_id: id, title, status };
+  const ms = new Date(entry.finished_at).getTime() - new Date(entry.started_at).getTime();
+  const parts = [`${entry.failed ? "Failed" : "Done"} in ${duration(ms)}`];
+  if (typeof entry.exit_code === "number") parts.push(`exit ${entry.exit_code}`);
+  if (entry.output) parts.push(entry.output);
+  return { task_id: id, title, status, output: richText(parts.join(" · ")) };
 }
 
 function richText(text: string) {
-  return { type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: clip(text, 100) }] }] };
+  return { type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: clip(text, 300) }] }] };
 }
 
 function duration(ms: number) {
-  const s = Math.max(0, Math.round(ms / 1000));
+  const clamped = Math.max(0, ms);
+  const wholeMs = Math.round(clamped);
+  if (wholeMs < 1000) return `${wholeMs}ms`;
+  const s = Math.round(clamped / 1000);
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 }
 
