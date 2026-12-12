@@ -25,11 +25,12 @@ import threading
 import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import TypedDict
 
 import pyaudio
 from vosk import KaldiRecognizer, Model, SetLogLevel
 from websockets.exceptions import ConnectionClosed
-from websockets.sync.client import connect
+from websockets.sync.client import ClientConnection, connect
 
 RATE = 16000
 CHUNK = 1600  # 100 ms
@@ -154,11 +155,18 @@ class Speaker:
                     self.agent_busy = False
 
 
+class StatusDocument(TypedDict):
+    state: str
+    since: float
+    closes_at: int | None
+    lines: list[dict[str, str | float]]
+
+
 class Status:
     """What the speaker is doing, served at GET /status for the mission-control TUI."""
 
     def __init__(self):
-        self.doc = {"state": "starting", "since": time.time(), "closes_at": None, "lines": []}
+        self.doc: StatusDocument = {"state": "starting", "since": time.time(), "closes_at": None, "lines": []}
         status = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -176,15 +184,21 @@ class Status:
         server = ThreadingHTTPServer(("0.0.0.0", STATUS_PORT), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    def set(self, state, closes_in=None):
+    def set(self, state: str, closes_in: float | None = None):
         closes_at = None if closes_in is None else round(time.time() + closes_in)
-        if state != self.doc["state"]:
-            self.doc = {**self.doc, "state": state, "since": time.time(), "closes_at": closes_at}
-        elif closes_at != self.doc["closes_at"]:
-            self.doc = {**self.doc, "closes_at": closes_at}
+        if state == self.doc["state"] and closes_at == self.doc["closes_at"]:
+            return
+        doc = self.doc.copy()
+        if state != doc["state"]:
+            doc["state"] = state
+            doc["since"] = time.time()
+        doc["closes_at"] = closes_at
+        self.doc = doc
 
-    def line(self, who, text):
-        self.doc = {**self.doc, "lines": [*self.doc["lines"], {"t": time.time(), "who": who, "text": text}][-20:]}
+    def line(self, who: str, text: str):
+        doc = self.doc.copy()
+        doc["lines"] = [*doc["lines"][-19:], {"t": time.time(), "who": who, "text": text}]
+        self.doc = doc
 
 
 def feed_wake(recognizer, audio):
@@ -194,11 +208,17 @@ def feed_wake(recognizer, audio):
     return bool(WAKE.search(words))
 
 
+class ConversationState(TypedDict):
+    last: float
+    open: int
+    ws: ClientConnection | None
+
+
 def converse(model, speaker, status, recent):
     speaker.chime(WAKE_CHIME)
     status.set("connecting")
     # `open` counts utterances sent that b hasn't finished answering; the socket sends one "turn end" each.
-    state = {"last": time.monotonic(), "open": 0, "ws": None}
+    state: ConversationState = {"last": time.monotonic(), "open": 0, "ws": None}
     lock = threading.Lock()
     outbox: queue.Queue[list[bytes] | None] = queue.Queue()  # utterances to send, in order
     ended = threading.Event()

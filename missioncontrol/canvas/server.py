@@ -182,12 +182,12 @@ class State:
 class Handler(BaseHTTPRequestHandler):
     server_version = "b-canvas/1"
     token = ""
-    state = None  # State
+    state: State  # Installed by main before accepting requests.
     default_ttl = 5
     max_ttl = 30
     render_path = Path(__file__).with_name("render.html")
 
-    def log_message(self, fmt, *args):
+    def log_message(self, format: str, *args) -> None:
         # One line per request, but GET /spec.json (every 4 s) and GET /healthz (every 2 s
         # from view.py) are polled constantly: keep the journal quiet for both.
         path = urlparse(self.path).path
