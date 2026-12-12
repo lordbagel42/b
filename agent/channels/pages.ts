@@ -28,7 +28,7 @@ function field(e: PageElement): string {
         .map((o) => {
           const label = typeof o === "string" ? o : o.label;
           const radio = `<input type="radio" name="f_${esc(e.id)}" value="${esc(label)}">`;
-          if (typeof o === "string" || !/^https:\/\//.test(o.image)) return `<label class="opt">${radio} ${esc(label)}</label>`;
+          if (typeof o === "string" || !o.image.startsWith("https://")) return `<label class="opt">${radio} ${esc(label)}</label>`;
           return `<label class="pic">${radio}<img src="${esc(o.image)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('i'),{className:'ph'}))"><span><b>${esc(label)}</b>${
             o.description ? `<span class="muted">${esc(o.description)}</span>` : ""
           }</span></label>`;
@@ -99,7 +99,11 @@ a.link{display:inline-block;margin:8px 0 0;color:var(--fg);text-decoration:under
 }
 
 const closedPage = (page: Page | null) =>
-  html(page ?? { title: "Page not found", auth: null }, `<p class="muted">${page ? "This page is closed." : "There's nothing here."}</p>`, page ? 410 : 404);
+  html(
+    page ?? { title: "Page not found", auth: null },
+    `<p class="muted">${page ? "This page is closed." : "There's nothing here."}</p>`,
+    page ? 410 : 404,
+  );
 
 // Taps submit in the background and swap the result in, so they add no history entry: Back leaves
 // the page for the chat instead of landing on a stale form. Without JavaScript the form posts normally.
@@ -153,7 +157,17 @@ export default defineChannel({
       const file = await hostedFile(params.id!);
       if (!file) return new Response("This link has expired.", { status: 404 });
       const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
-      const type = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", pdf: "application/pdf", txt: "text/plain; charset=utf-8", log: "text/plain; charset=utf-8" }[ext] ?? "application/octet-stream";
+      const type =
+        {
+          png: "image/png",
+          jpg: "image/jpeg",
+          jpeg: "image/jpeg",
+          gif: "image/gif",
+          webp: "image/webp",
+          pdf: "application/pdf",
+          txt: "text/plain; charset=utf-8",
+          log: "text/plain; charset=utf-8",
+        }[ext] ?? "application/octet-stream";
       return new Response(new Uint8Array(file.bytes), {
         headers: {
           "content-type": type,
@@ -183,7 +197,9 @@ export default defineChannel({
         if (!(await closePage(page.id))) return html(page, pageBody((await getPage(page.id)) ?? page));
         const { ownerSlackId, slackAuth } = await import("../lib/owner.js");
         try {
-          await attachSession(page.sessionId).respond([{ interactionId: answer.interactionId, optionId: button.id }], { auth: slackAuth(ownerSlackId) });
+          await attachSession(page.sessionId).respond([{ interactionId: answer.interactionId, optionId: button.id }], {
+            auth: slackAuth(ownerSlackId),
+          });
         } catch (error) {
           console.error("call handoff answer failed", error);
           return html(page, `<p class="muted">That request already closed, so nothing changed.</p>`, 410);
@@ -227,7 +243,10 @@ export default defineChannel({
         if (saved.length) {
           const { resolveNotice } = await import("../lib/credential-notice.js");
           await resolveNotice(page.id, "saved");
-          return html(page, `<p class="muted">Saved. That conversation has ended, so b will see it next time it needs ${saved.join(", ")}.</p>`);
+          return html(
+            page,
+            `<p class="muted">Saved. That conversation has ended, so b will see it next time it needs ${saved.join(", ")}.</p>`,
+          );
         }
         return html(page, `<p class="muted">That conversation has ended, so nobody got this.</p>`, 410);
       }

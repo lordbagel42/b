@@ -22,7 +22,7 @@ const github_delete_branches = defineTool({
     if (!info.ok) return { error: `GitHub answered ${info.status} for ${repo}: ${(await info.text()).slice(0, 300)}` };
     const defaultBranch = ((await info.json()) as { default_branch: string }).default_branch;
     const results = [];
-    for (const branch of [...new Set(branches.map((b) => b.trim().replace(/^refs\/heads\//, "")))]) {
+    for (const branch of new Set(branches.map((b) => b.trim().replace(/^refs\/heads\//, "")))) {
       if (branch === defaultBranch) {
         results.push({ branch, deleted: false, reason: "default branch" });
         continue;

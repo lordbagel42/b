@@ -8,13 +8,25 @@ Use Node 26 and pnpm 12.0.0, matching [CI](.github/actions/setup/action.yml). In
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm typecheck
-pnpm test
-PHOTON_PROJECT_ID=ci-placeholder PHOTON_API_KEY=ci-placeholder \
-  POSTGRES_URL=postgres://ci:ci@127.0.0.1:5432/ci pnpm build
+pnpm verify
 ```
 
-The placeholders are for [build-time module evaluation](.github/workflows/build.yml) only. To run a single test use `pnpm exec tsx --test test/model-fallback.test.ts`. `pnpm dev` opens the interactive agent. Unlike the unit tests, dev and evals can use configured services.
+`verify` runs `pnpm typecheck`, `pnpm test`, then `PHOTON_PROJECT_ID=ci-placeholder PHOTON_API_KEY=ci-placeholder POSTGRES_URL=postgres://ci:ci@127.0.0.1:5432/ci pnpm build`. Those placeholders are for [build-time module evaluation](.github/workflows/build.yml) only. To run a single test use `pnpm exec tsx --test test/model-fallback.test.ts`. Unlike unit tests, `pnpm dev` and evals can use configured services.
+
+## Simulate a turn offline
+
+```bash
+pnpm simulate slack 'turn off the lights'
+pnpm simulate routine morning-briefing
+pnpm simulate worker --scenario cancel-failed
+pnpm simulate voice --scenario missed-outbound
+```
+
+Each command prints a JSON trace, not a live preview. The [simulator](scripts/simulate.mjs) runs with network access denied, a fixed clock, fixture identities and an in-memory database. It exercises the agent's model resolver with a Slack-shaped owner turn, the routine scheduler, the worker tool or the phone opening handoff. It does not start Eve, contact a provider, post messages or operate a device.
+
+The lights command uses a saved phrase and a successful **fixture** tool result. Try `pnpm simulate slack 'turn on the lights'` to see a miss: the trace shows the selected model and keyword matches from fixture notes, then stops before generation. A null reply means no reply was produced. The routine likewise stops after dispatching its turn; the worker and voice scenarios show successive snapshots of the command lease and pending openings.
+
+See the [developer guide](docs/development.md) for formatting, linting, Python checks, environment variables, database ownership and the Eve patch inventory.
 
 ## Where to change behavior
 
