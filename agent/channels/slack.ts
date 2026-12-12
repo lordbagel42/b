@@ -7,6 +7,7 @@ import {
   type SlackMessage,
 } from "eve/channels/slack";
 import { SessionNotActiveError } from "eve/sessions";
+import { callLabel, showsActivity } from "eve/events";
 
 import { ownerSlackId as ownerId, repliesAllowed, slackAuth } from "../lib/owner";
 import { handleBugReaction } from "../lib/bug-reaction";
@@ -18,6 +19,27 @@ import { CONTEXT_LINES, decideReply, replyGateEnabled, type ThreadLine } from ".
 import { hasRealContent } from "../lib/reply-text";
 import { unreadTurns } from "../lib/slack-outbound";
 import { threadRootText } from "../lib/thread-root";
+import {
+  clip,
+  closeSteps,
+  describeArgs,
+  errorText,
+  finish,
+  finishPart,
+  newFlow,
+  noteStep,
+  patchStep,
+  pause,
+  pump,
+  say,
+  startPart,
+  think,
+  thinkingStep,
+  type Capability,
+  type Flow,
+  type Step,
+  type Target,
+} from "../lib/slack-steps";
 
 // Sent when someone outside the allowlist pings b: no session, no model tokens.
 const GATED_REPLY = "hey! b only replies to the owner these days. nothing personal, they're just expensive to poke :wave:";
@@ -189,31 +211,78 @@ export async function accept(ctx: SlackInboundMessageContext, message: SlackMess
   };
 }
 
-// Replies stream into Slack. In a thread that uses Slack's native streaming API
-// (chat.startStream / appendStream / stopStream). Slack only streams in threads, so a top-level DM
-// reply posts its first sentence and grows by chat.update. Either way a message opens only once the
-// text has a full sentence, because Slack builds the push notification from the first text it
-// sees. Text that never reaches that point, and narration eve shows in the thread status, fall
-// through to eve's default rendering.
-type Stream = { partId: string; text: string; ts: string | null; sent: number; lastAt: number; native: boolean };
-type StreamState = SlackChannelState & {
-  bStream?: Stream | null;
-  bStreamOff?: boolean;
+// A turn shows up in Slack as one message that grows while the turn runs: a row per tool call moving
+// from in progress to complete or failed, a row per stretch of thinking, and the reply text itself,
+// all through Slack's streaming API (chat.startStream / appendStream / stopStream) with chunk
+// objects, the way Slack's own AI assistant does it. lib/slack-steps.ts holds the shapes and the
+// throttling; this file feeds it the events and hands it eve's raw request.
+//
+// Slack only streams into a thread. A top-level reply, which is where b answers in a DM, keeps the
+// older post-then-edit path instead, and carries no steps. Either way a message opens only once it
+// has a step or a full sentence, because Slack builds the push notification from the first thing it
+// sees. Text that never gets that far falls through to eve's own posting.
+type TurnState = SlackChannelState & {
+  bFlow?: Flow | null;
+  /** Slack refused a streaming call: the rest of the session posts replies whole. */
+  bFlowOff?: boolean;
   replyThreadTs?: string | null;
   statusShownAt?: number;
   threadStatus?: { atMs: number; text: string } | null;
 };
 
-const APPEND_INTERVAL_MS = 1000;
+type StepCtx = {
+  channel: {
+    slack: {
+      channelId?: string | null;
+      threadTs?: string | null;
+      request: (op: string, body: unknown) => Promise<unknown>;
+    };
+    state: SlackChannelState;
+  };
+};
 
-function readyToStream(text: string) {
-  return hasRealContent(text) && (text.length >= 200 || /[.!?…:]\s|\n/.test(text));
+/** Where the turn's message posts, and as whom. */
+function targetFor(ctx: StepCtx): Target {
+  const state = ctx.channel.state as TurnState;
+  return {
+    channel: ctx.channel.slack.channelId ?? "",
+    api: (op, body) =>
+      ctx.channel.slack.request(op, body) as Promise<{ ok?: boolean; ts?: string; error?: string; needed?: string; provided?: string }>,
+    recipientUserId: state.triggeringUserId ?? undefined,
+    recipientTeamId: state.teamId ?? undefined,
+  };
 }
 
-async function slackCall(request: (op: string, body: unknown) => Promise<unknown>, op: string, body: unknown) {
-  const response = (await request(op, body)) as { ok?: boolean; error?: string };
-  if (response.ok === false) throw new Error(`${op} failed: ${response.error ?? "unknown error"}`);
-  return response as { ok: true; ts?: string };
+/** The turn's message, made on the first event that has something to show. */
+function flowFor(ctx: StepCtx): Flow | null {
+  const state = ctx.channel.state as TurnState;
+  if (state.bFlow) return state.bFlow;
+  if (state.bFlowOff || !ctx.channel.slack.channelId) return null;
+  // DMs are one conversation (see patches/eve.patch): replies go top-level unless the message came
+  // in a thread, which eve tracks as replyThreadTs.
+  const threadTs = ctx.channel.slack.threadTs || state.replyThreadTs || "";
+  const flow = newFlow({ threadTs, native: threadTs !== "" });
+  state.bFlow = flow;
+  return flow;
+}
+
+async function show(ctx: StepCtx, flow: Flow): Promise<void> {
+  const state = ctx.channel.state as TurnState;
+  state.bFlow = flow;
+  await pump(flow, targetFor(ctx));
+  // A turn that never got a message open is a workspace that won't stream at all, so the rest of the
+  // session posts replies whole instead of paying for a failure every turn.
+  if (flow.broken && flow.ts === null) state.bFlowOff = true;
+}
+
+/** A row's worth of call: eve's own label for it, and its arguments cut down and made secret-free. */
+function callRow(callId: string, capability: Capability, input: unknown): Step {
+  return {
+    id: callId,
+    title: callLabel({ capability }),
+    status: "in_progress",
+    details: describeArgs(capability.name, input),
+  };
 }
 
 export const nativeStreaming = defineSlackRenderer({
@@ -238,129 +307,141 @@ export const nativeStreaming = defineSlackRenderer({
     // rebuilds the channel state. threadStatus may not be saved yet either, since eve writes the status
     // in the background. So record the turn's start in state ourselves and refresh at most every 90s.
     async "turn.started"(event, ctx, next) {
-      (ctx.channel.state as StreamState).statusShownAt = Date.now();
+      (ctx.channel.state as TurnState).statusShownAt = Date.now();
       await next();
     },
     async "turn.paused"(event, ctx, next) {
-      // eve hides the status while paused; let the next model call bring it back.
-      (ctx.channel.state as StreamState).statusShownAt = 0;
+      // eve hides the status while paused; let the next model call bring it back. The message closes
+      // too: a pause can outlast a stream, and the next stretch of work opens a fresh one.
+      const state = ctx.channel.state as TurnState;
+      state.statusShownAt = 0;
+      if (state.bFlow) {
+        const flow = state.bFlow;
+        await pause(flow, targetFor(ctx));
+        if (flow.broken && flow.ts === null) state.bFlowOff = true;
+      }
       await next();
     },
     async "model.started"(event, ctx, next) {
-      const state = ctx.channel.state as StreamState;
+      const state = ctx.channel.state as TurnState;
       const shownAt = Math.max(state.threadStatus?.atMs ?? 0, state.statusShownAt ?? 0);
       if (Date.now() - shownAt < 90_000) return;
       await next();
     },
-    async "content.delta"(event, ctx, next) {
-      const { slack, state: raw } = ctx.channel;
-      const state = raw as StreamState;
-      const { partId, kind, delta } = event.data;
-      // DMs are one conversation (see patches/eve.patch): replies go top-level unless the message
-      // came in a thread, which eve tracks as replyThreadTs.
-      const threadTs = slack.threadTs || state.replyThreadTs || "";
-      let stream = state.bStream?.partId === partId ? state.bStream : null;
-      if (kind === "text") stream = { partId, text: "", ts: null, sent: 0, lastAt: 0, native: threadTs !== "" };
-      if (!stream) return next();
-      stream.text += delta;
-      if (!state.bStreamOff && slack.channelId) {
-        const call = (op: string, body: unknown) => slackCall((o, b) => slack.request(o, b), op, body);
-        try {
-          if (!stream.ts && readyToStream(stream.text)) {
-            const started = stream.native
-              ? await call("chat.startStream", {
-                  channel: slack.channelId,
-                  thread_ts: threadTs,
-                  ...(state.triggeringUserId && { recipient_user_id: state.triggeringUserId }),
-                  ...(state.teamId && { recipient_team_id: state.teamId }),
-                  markdown_text: stream.text,
-                })
-              : await call("chat.postMessage", { channel: slack.channelId, markdown_text: stream.text, unfurl_links: false });
-            stream.ts = started.ts ?? null;
-            stream.sent = stream.text.length;
-            stream.lastAt = Date.now();
-          } else if (stream.ts && Date.now() - stream.lastAt >= APPEND_INTERVAL_MS && stream.text.length > stream.sent) {
-            await (stream.native
-              ? call("chat.appendStream", { channel: slack.channelId, ts: stream.ts, markdown_text: stream.text.slice(stream.sent) })
-              : call("chat.update", { channel: slack.channelId, ts: stream.ts, markdown_text: stream.text }));
-            stream.sent = stream.text.length;
-            stream.lastAt = Date.now();
-          }
-        } catch {
-          // This workspace or conversation can't stream; replies post whole for the rest of the session.
-          if (!stream.ts) state.bStreamOff = true;
+    // Every call that shows activity gets a row the moment the model asks for it: the tool's name,
+    // and its key argument with anything secret left out (lib/slack-steps.ts).
+    async "call.requested"(event, ctx, next) {
+      const flow = flowFor(ctx);
+      if (flow) {
+        const { callId, owner, capability, input, inputError } = event.data;
+        // A call inside a call (a workflow program, a task's own helper) is not its own row; eve's
+        // default renderer leaves those out too.
+        if (!(owner && "callId" in owner) && showsActivity(capability)) {
+          noteStep(flow, {
+            ...callRow(callId, capability, input),
+            ...(inputError && { status: "error" as const, output: errorText(inputError) }),
+          });
+          await show(ctx, flow);
         }
       }
-      state.bStream = stream;
+      await next();
+    },
+    // A tool that reports progress says so on its own row, instead of leaving it spinning.
+    async "call.progress"(event, ctx, next) {
+      const flow = (ctx.channel.state as TurnState).bFlow;
+      if (flow && event.data.label && patchStep(flow, event.data.callId, { details: clip(event.data.label, 120) })) {
+        await show(ctx, flow);
+      }
+      await next();
+    },
+    // A failed or cancelled call says why on its row: a step that failed silently is worse than none.
+    async "call.settled"(event, ctx, next) {
+      const flow = (ctx.channel.state as TurnState).bFlow;
+      if (flow) {
+        const { callId, outcome, error, label, reason } = event.data;
+        const done = outcome === "completed";
+        const why = done ? undefined : errorText(error) ?? reason;
+        const moved = patchStep(flow, callId, {
+          status: done ? "complete" : "error",
+          ...(label && { title: label }),
+          ...(why && { output: why }),
+        });
+        if (moved) await show(ctx, flow);
+      }
+      await next();
+    },
+    async "content.delta"(event, ctx, next) {
+      const flow = flowFor(ctx);
+      if (!flow) return next();
+      const { partId, kind, delta } = event.data;
+      if (kind === "reasoning") {
+        think(flow, partId, delta);
+      } else if (kind === "text") {
+        if (flow.partId !== partId) startPart(flow, partId);
+        say(flow, delta);
+      } else if (kind !== undefined || flow.partId !== partId) {
+        // A result, a file, or a part this message isn't showing: eve renders it its own way.
+        return next();
+      } else {
+        say(flow, delta);
+      }
+      await show(ctx, flow);
       await next();
     },
     async "content.completed"(event, ctx, next) {
-      const state = ctx.channel.state as StreamState;
-      const stream = state.bStream;
-      // A completed part with nothing to read in it ("...", "…") never reaches Slack: a message
-      // already opened for it is deleted, and eve's own posting is skipped by not calling next().
-      const completedText = typeof event.data.value === "string" ? event.data.value : (stream?.text ?? "");
-      if (event.data.kind === "text" && !hasRealContent(completedText)) {
-        if (stream?.ts) {
-          await ctx.channel.slack.request("chat.delete", { channel: ctx.channel.slack.channelId, ts: stream.ts }).catch(() => undefined);
+      const state = ctx.channel.state as TurnState;
+      const flow = state.bFlow;
+      const { partId, kind, phase } = event.data;
+      const text = typeof event.data.value === "string" ? event.data.value : "";
+      if (flow && kind === "reasoning") {
+        thinkingStep(flow, partId, text, true);
+        await show(ctx, flow);
+        return next();
+      }
+      // A part with nothing to read in it ("...", "…") is not the reply, and doesn't close a message
+      // that already holds steps: it just isn't shown.
+      if (kind === "text" && !hasRealContent(text)) {
+        if (flow) {
+          flow.partId = "";
+          flow.current = "";
         }
-        state.bStream = null;
-        console.warn(`[slack] dropping completed text part ${event.data.partId} with no real content: ${JSON.stringify(completedText)}`);
+        console.warn(`[slack] dropping completed text part ${partId} with no real content: ${JSON.stringify(text)}`);
         return;
       }
       // A wake-up that had nothing to do answers "nothing open"; nobody should see it.
-      if (event.data.kind === "text" && typeof event.data.value === "string" && NOTHING_OPEN.test(event.data.value) && !stream?.ts) {
-        state.bStream = null;
+      if (kind === "text" && NOTHING_OPEN.test(text) && !flow?.ts) {
+        state.bFlow = null;
         return;
       }
-      if (event.data.kind !== "text" || !stream || stream.partId !== event.data.partId || !stream.ts) {
-        if (event.data.kind === "text") state.bStream = null;
+      if (kind !== "text" || !flow) return next();
+      finishPart(flow, text);
+      // Narration stays in the message and eve still updates the thread status under it.
+      if (phase !== "reply") {
+        await show(ctx, flow);
         return next();
       }
-      state.bStream = null;
-      const { slack } = ctx.channel;
-      const text = typeof event.data.value === "string" ? event.data.value : stream.text;
-      const streamed = stream.text.slice(0, stream.sent);
-      if (!stream.native) {
-        try {
-          await slackCall((op, body) => slack.request(op, body), "chat.update", { channel: slack.channelId, ts: stream.ts, markdown_text: text });
-        } catch {
-          // Too long for one message: drop the partial and let eve post it (as a snippet if needed).
-          await slack.request("chat.delete", { channel: slack.channelId, ts: stream.ts }).catch(() => undefined);
-          return next();
-        }
-        if (event.data.phase !== "reply") await next();
-        return;
-      }
-      try {
-        await slackCall((op, body) => slack.request(op, body), "chat.stopStream", {
-          channel: slack.channelId,
-          ts: stream.ts,
-          ...(text.startsWith(streamed) && text.length > streamed.length && { markdown_text: text.slice(streamed.length) }),
-        });
-        if (!text.startsWith(streamed)) {
-          await slackCall((op, body) => slack.request(op, body), "chat.update", { channel: slack.channelId, ts: stream.ts, text, markdown_text: text });
-        }
-      } catch {
-        await slackCall((op, body) => slack.request(op, body), "chat.update", { channel: slack.channelId, ts: stream.ts, text }).catch(() => undefined);
-      }
-      // The reply is already in the thread; narration still updates eve's thread status.
-      if (event.data.phase !== "reply") await next();
+      state.bFlow = null;
+      if (await finish(flow, targetFor(ctx))) return;
+      // Too long for one stream, or nothing opened: eve posts the reply itself.
+      if (flow.broken && flow.ts === null) state.bFlowOff = true;
+      return next();
     },
     async "turn.settled"(event, ctx, next) {
-      // A turn that ends mid-stream (cancelled or failed) closes its message instead of leaving it open.
-      const state = ctx.channel.state as StreamState;
-      const stream = state.bStream;
-      state.bStream = null;
-      if (stream?.ts && stream.native) {
-        await slackCall((op, body) => ctx.channel.slack.request(op, body), "chat.stopStream", { channel: ctx.channel.slack.channelId, ts: stream.ts }).catch(
-          () => undefined,
-        );
+      // A turn that ends mid-flight (cancelled or failed) closes its message and says which calls
+      // never finished, instead of leaving rows spinning forever.
+      const state = ctx.channel.state as TurnState;
+      const flow = state.bFlow;
+      state.bFlow = null;
+      if (flow && !flow.done) {
+        closeSteps(flow);
+        await finish(flow, targetFor(ctx));
+        if (flow.broken && flow.ts === null) state.bFlowOff = true;
       }
       await next();
     },
   },
 });
+
 
 export default slackChannel({
   // Served at /eve/v1/slack, where Vercel Connect forwards Slack events.
