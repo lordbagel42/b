@@ -10,6 +10,7 @@ const state = {
   sent: [] as string[],
   phrases: [] as string[],
   strikes: [] as string[],
+  posts: [] as { channel: string; text: string }[],
   calls: [0, 1],
   models: [] as string[],
   fail: "",
@@ -21,6 +22,7 @@ const state = {
       job.claimed = true;
       return { rows: [{ ...job, attempts: 1 }] };
     }
+    if (sql.includes("select phrase, slug") || sql.includes("select id::text")) return { rows: [] };
     if (sql.includes("set learned")) job!.learned = true;
     else if (sql.includes("set mapping")) Object.assign(job!, { mapping: JSON.parse(String(args[1])) });
     else if (sql.includes("set reviewed")) job!.reviewed = true;
@@ -35,16 +37,23 @@ const state = {
   },
 };
 Object.assign(globalThis, { abilityTest: state });
+globalThis.fetch = async (url, init) => {
+  assert.equal(url, "https://slack.com/api/chat.postMessage");
+  state.posts.push(JSON.parse(String(init?.body)));
+  return Response.json({ ok: true, channel: "DDM", ts: "1.0" });
+};
 const stubs: Record<string, string> = {
+  "@vercel/connect": `export const getToken = async () => 'stub';`,
+  "slack-outbound.js": `export const rememberPost = async () => {};`,
   "eve/tools": `export const defineDynamic = fn => fn, defineTool = tool => tool;`,
-  "owner.js": `export const isOwner = () => true;`,
+  "owner.js": `export const isOwner = () => true, ownerSlackId = 'UOWNER';`,
   "db.js": `export const db = async () => s;`,
   "memory-repo.js": `
     export const listFiles = async () => s.file ? [{path: 'abilities/night.md', content: s.file}] : [];
     export const readListed = async files => files;
     export const readFile = async () => {
       if (s.offline) throw new Error('offline');
-      return s.file && {content: s.file};
+      return s.file && {content: s.file, sha: 'abc'};
     };
     export const writeFile = async (_, text) => { s.file = text; return {commit: 'abc'}; };`,
   "mcp-servers.js": `
@@ -142,6 +151,7 @@ for (const fail of ["learn", "review", "phrase"]) {
     state.models = [];
     state.phrases = [];
     state.strikes = [];
+    state.posts = [];
     state.fail = fail;
     assert.deepEqual(await drain(), []);
     assert.ok(!state.job.done);
@@ -151,6 +161,74 @@ for (const fail of ["learn", "review", "phrase"]) {
     assert.deepEqual(state.models.sort(), fail === "phrase" ? ["learn", "review"] : ["learn", "review", fail].sort());
     assert.deepEqual(state.phrases, [said]);
     assert.deepEqual(state.strikes, [fail]);
+    assert.deepEqual(
+      state.posts.map((p) => p.channel),
+      ["UOWNER"],
+    );
+    assert.match(state.posts[0].text, /I learned to run/);
     assert.deepEqual(await drain(), []);
   });
 }
+
+test("ability controls stay in the owner's DM and a stale button cannot disable a replacement", async () => {
+  const { handleAbilityInteraction } = await import("../agent/lib/ability-card.js");
+  const { control } = await import("../agent/lib/abilities.js");
+  const updates: string[] = [];
+  const click = (user: string, channelId: string, revision: string) =>
+    handleAbilityInteraction(
+      {
+        actionId: "ability_disable",
+        user: { id: user },
+        messageTs: "1.1",
+        value: JSON.stringify({ slug: "night", revision }),
+      },
+      {
+        channelId,
+        async request(_op, body) {
+          updates.push((body as { text: string }).text);
+        },
+      },
+    );
+  state.file = "name: Night\nretired: \n";
+  await click("UGUEST", "DDM", "abc");
+  await click("UOWNER", "CCHANNEL", "abc");
+  assert.equal(updates.length, 0);
+  await click("UOWNER", "DDM", "old");
+  assert.match(updates[0], /Nothing changed/);
+  assert.match(await control("night", "old", "undo", crypto.randomUUID()), /Nothing changed/);
+  assert.match(await control("night", "abc", "rename", crypto.randomUUID(), "again"), /self-contained/);
+  await click("UOWNER", "DDM", "abc");
+  assert.match(updates[1], /Disabled the ability/);
+  assert.match(state.file!, /Disabled by owner/);
+});
+
+test("only the corrected mapping gets an undo button; proof and saved inputs stay out of the card", async () => {
+  const { abilityCard } = await import("../agent/lib/ability-card.js");
+  const { parse } = await import("../agent/lib/abilities.js");
+  const token = crypto.randomUUID();
+  const view = {
+    ability: {
+      ...parse("night", "name: Night"),
+      check: "private-proof",
+      run: [{ server: "home", tool: "lights", input: { code: "private-input" } }],
+    },
+    revision: "abc",
+    shortcuts: [{ token, slug: "night", args: {}, phrase: "lights off", reply: "Done.", uses: 1, disabled_why: "Wrong lamp" }],
+    history: [
+      {
+        id: "1",
+        at: new Date(),
+        kind: "correction",
+        ok: false,
+        note: "Wrong lamp",
+        detail: { token, phrase: "lights off", revision: "abc" },
+        undone_at: null,
+      },
+    ],
+  };
+  const card = () => JSON.stringify(abilityCard(view, "Corrected"));
+  assert.match(card(), /ability_undo/);
+  assert.doesNotMatch(card(), /private-proof|private-input/);
+  view.shortcuts[0].token = crypto.randomUUID();
+  assert.doesNotMatch(card(), /ability_undo/);
+});

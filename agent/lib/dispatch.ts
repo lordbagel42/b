@@ -24,7 +24,7 @@ export async function dispatchModel(ctx: DynamicModelContext) {
   const hit = await ctx
     .memo(["dispatch", ctx.turn.id], async () => {
       const { onlyText } = await import("./said.js");
-      const { findPhrase, phraseOf } = await import("./abilities.js");
+      const { findPhrase, phraseOf, decision } = await import("./abilities.js");
       const text = onlyText(input);
       // A routine that replays an ability (schedules/routines.ts). Only a routine's own auth can ask.
       if (caller.attributes.via === "routine") {
@@ -33,7 +33,11 @@ export async function dispatchModel(ctx: DynamicModelContext) {
         return line ? { phrase: "", slug: line[1]!, args: JSON.parse(line[2]!) as Record<string, unknown>, reply: "" } : null;
       }
       const phrase = text && phraseOf(text);
-      return phrase ? await findPhrase(phrase) : null;
+      const mapping = phrase ? await findPhrase(phrase) : null;
+      if (mapping && caller.attributes.via !== "eval") {
+        await decision(mapping.slug, "dispatch", "Exact shortcut match; bypassed the model", { phrase, args: mapping.args });
+      }
+      return mapping;
     })
     .catch((error) => (console.error("phrase lookup failed", error), null));
   if (!hit) return null;
@@ -45,7 +49,6 @@ export async function dispatchModel(ctx: DynamicModelContext) {
   const tool = `do_${hit.slug}`.slice(0, 64);
   const { mockModel } = await import("eve/evals");
   if (!calls.length) {
-    console.log(`dispatch ${JSON.stringify({ phrase: hit.phrase, slug: hit.slug })}`);
     return mockModel({ modelId: "dispatch", provider: "b", respond: () => ({ toolCalls: [{ name: tool, input: hit.args }] }) });
   }
   const result = parts.find((p) => p.type === "tool-result" && p.toolCallId === calls[0]!.toolCallId);
