@@ -18,13 +18,25 @@ export function contextBudgetFromEnv(raw = process.env.B_CONTEXT_BUDGET_TOKENS):
   return Number.isFinite(n) && n >= 20_000 ? Math.floor(n) : DEFAULT_CONTEXT_BUDGET_TOKENS;
 }
 
+// The summary is written by a cheap, non-reasoning model instead of the turn's model, which otherwise
+// spends seconds and reasoning tokens on it and resets the prompt cache. B_COMPACTION_MODEL sets it
+// (default DEFAULT_COMPACTION_MODEL); "off" or "" omits the option, so eve picks the turn's model.
+export const DEFAULT_COMPACTION_MODEL = "meta/muse-ember-1.1";
+
+export function compactionModelFromEnv(raw = process.env.B_COMPACTION_MODEL): string | undefined {
+  if (raw === undefined) return DEFAULT_COMPACTION_MODEL;
+  const model = raw.trim();
+  return model === "" || /^off$/i.test(model) ? undefined : model;
+}
+
 // eve's text compaction compacts at `threshold × window` down to `min(threshold, 0.5) × window`, so
 // an absolute threshold below half the window would compact back to just under itself and run again
 // on the next turn. Presenting the budget as 90% of a window makes it summarize to ~55% of the
 // budget, leaving room for several turns before the next summary.
 const THRESHOLD = 0.9;
 
-const compact = textCompaction({ threshold: THRESHOLD });
+const model = compactionModelFromEnv();
+const compact = textCompaction({ threshold: THRESHOLD, ...(model !== undefined ? { model } : {}) });
 
 export const contextBudget: CompactionStrategy = async (ctx, below) => {
   const budget = contextBudgetFromEnv();
