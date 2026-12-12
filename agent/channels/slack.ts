@@ -6,12 +6,14 @@ import {
   type SlackInboundMessageContext,
   type SlackMessage,
 } from "eve/channels/slack";
+import { SessionNotActiveError } from "eve/sessions";
 
 import { ownerSlackId as ownerId, repliesAllowed, slackAuth } from "../lib/owner";
 import { handleBugReaction } from "../lib/bug-reaction";
 import { nameSatelliteField } from "../lib/approval-card";
 import { botUserIdFor, followsThread } from "../lib/bot-thread";
 import { NOTHING_OPEN } from "../lib/call-ends";
+import { db } from "../lib/db";
 import { CONTEXT_LINES, decideReply, replyGateEnabled, type ThreadLine } from "../lib/reply-gate";
 import { hasRealContent } from "../lib/reply-text";
 import { unreadTurns } from "../lib/slack-outbound";
@@ -64,7 +66,12 @@ async function followedThread(ctx: SlackInboundMessageContext, message: SlackMes
 
 // Reply gate (lib/reply-gate.ts, behind B_REPLY_GATE). Skipped messages never reach the session, so
 // they wait here, per thread and per instance, and ride along as context on the next turn b takes.
-const skippedByThread = new Map<string, string[]>();
+const skippedByThread = new Map<string, { since: string; lines: string[] }>();
+// Ending an eve session doesn't remove b's posts from Slack. Keep the owner's decision across
+// instances, and invalidate any context still held on an instance that missed the command.
+const threadControls = () => db("slack-thread-controls", `create table if not exists b_slack_thread_control (
+  thread text primary key, since numeric not null, muted boolean not null
+)`);
 let botUserId: string | undefined;
 
 async function threadLines(ctx: SlackInboundMessageContext, message: SlackMessage): Promise<ThreadLine[]> {
@@ -96,21 +103,19 @@ async function threadLines(ctx: SlackInboundMessageContext, message: SlackMessag
 
 const withB = (text: string) => (botUserId ? text.replaceAll(`<@${botUserId}>`, "@b") : text);
 
-async function gate(ctx: SlackInboundMessageContext, message: SlackMessage, userId: string): Promise<string[] | null> {
-  const key = `${message.channelId}:${message.threadTs}`;
+async function gate(ctx: SlackInboundMessageContext, message: SlackMessage, userId: string, key: string, since: string) {
   const { name } = await profile(ctx, userId);
   const sender = `${name}${userId === ownerId ? " (b's owner)" : ""}`;
   const decision = await decideReply({ sender, text: withB(message.text), context: await threadLines(ctx, message) });
   console.log(`[reply-gate] ${decision.action} ${key} ${message.ts}: ${decision.reason}`);
   if (decision.action === "skip") {
-    const held = skippedByThread.get(key) ?? [];
-    held.push(`[not addressed to you, you stayed quiet] ${sender}: ${message.text}`);
-    skippedByThread.set(key, held.slice(-20));
-    return null;
+    const held = skippedByThread.get(key);
+    const lines = held?.since === since ? held.lines : [];
+    lines.push(`[not addressed to you, you stayed quiet] ${sender}: ${message.text}`);
+    skippedByThread.set(key, { since, lines: lines.slice(-20) });
+    return false;
   }
-  const held = skippedByThread.get(key) ?? [];
-  skippedByThread.delete(key);
-  return held;
+  return true;
 }
 
 /** Sender tag plus, in a thread, the text this message is a reply to, so its subject travels with it. */
@@ -129,35 +134,53 @@ async function guidanceFor(ctx: SlackInboundMessageContext, message: SlackMessag
 
 // One policy for mentions, DMs, and replies in threads b already serves: commands first, then the
 // reply gate, then a turn as the sender with their name and role attached.
-async function accept(ctx: SlackInboundMessageContext, message: SlackMessage, addressed: boolean) {
+export async function accept(ctx: SlackInboundMessageContext, message: SlackMessage, kind: "mention" | "dm" | "reply") {
   const userId = message.author?.userId;
   if (!userId || message.author?.isBot) return null;
+  const mentioned = !ctx.edit && (kind === "mention" || ctx.isBotMentioned());
+  const addressed = kind !== "reply" || mentioned;
   if (!addressed && !(await ctx.isSubscribed()) && !(await followedThread(ctx, message))) return null;
-  if (!ctx.edit && userId === ownerId && RESET.test(message.text)) {
-    await ctx.end({ reason: "owner reset" }).catch(() => undefined);
-    await ctx.thread.post("ok, clean slate. i don't remember anything from before this.");
-    return null;
-  }
-  if (!ctx.edit && userId === ownerId && LEAVE.test(message.text)) {
-    await ctx.end({ reason: "owner left the thread" }).catch(() => undefined);
-    await ctx.thread.post("left. i won't see anything else in this thread. @ me fresh if you need me back.");
-    return null;
-  }
   if (!repliesAllowed(userId)) {
     if (addressed && !ctx.edit) await ctx.thread.post(GATED_REPLY);
     return null;
   }
-  let held: string[] = [];
-  if (!addressed && !ctx.edit && replyGateEnabled()) {
-    const kept = await gate(ctx, message, userId);
-    if (!kept) return null;
-    held = kept;
+  const key = `${message.channelId}:${message.threadTs || message.ts}`;
+  const control = message.threadTs && message.threadTs !== message.ts
+    ? (await (await threadControls()).query<{ since: string; muted: boolean }>(
+        "select since, muted from b_slack_thread_control where thread = $1", [key],
+      )).rows[0]
+    : undefined;
+  if (control?.muted && (!mentioned || Number(message.ts) <= Number(control.since))) return null;
+
+  const leave = LEAVE.test(message.text);
+  if (!ctx.edit && userId === ownerId && (leave || RESET.test(message.text))) {
+    await (await threadControls()).query(
+      `insert into b_slack_thread_control (thread, since, muted) values ($1, $2, $3)
+       on conflict (thread) do update set since = excluded.since, muted = excluded.muted
+       where b_slack_thread_control.since < excluded.since`, [key, message.ts, leave],
+    );
+    skippedByThread.delete(key);
+    try {
+      const delivery = await ctx.end({ reason: leave ? "owner left the thread" : "owner reset" });
+      await delivery.result();
+    } catch (error) {
+      if (!(error instanceof SessionNotActiveError)) throw error;
+    }
+    await ctx.thread.post(leave
+      ? "left. i'll stay quiet in this thread until you @ me again."
+      : "ok, the next message starts a fresh session. saved memories and Slack history are still there.");
+    return null;
   }
-  // Anything b's own account posted into this conversation since the last turn rides along as b's
-  // own turns (lib/slack-outbound.ts). Without it raygen answers a notice b sent and b doesn't know
-  // what they are answering.
+  if (control?.muted) {
+    await (await threadControls()).query("update b_slack_thread_control set muted = false where thread = $1 and since = $2", [key, control.since]);
+  }
+  const since = control?.since ?? "";
+  if (!addressed && !ctx.edit && replyGateEnabled() && !(await gate(ctx, message, userId, key, since))) return null;
+  const held = skippedByThread.get(key);
+  if (!ctx.edit) skippedByThread.delete(key);
   const unread = await unreadTurns(message.channelId, message.threadTs);
-  const context = [...held, ...(unread ? [unread.notice] : [])];
+  const context = !ctx.edit && held?.since === since ? held.lines : [];
+  if (unread) context.push(unread.notice);
   return {
     auth: slackAuth(userId),
     guidance: await guidanceFor(ctx, message, userId),
@@ -343,10 +366,10 @@ export default slackChannel({
   // Served at /eve/v1/slack, where Vercel Connect forwards Slack events.
   credentials: connectSlackCredentials("slack/b"),
   renderers: [nativeStreaming],
-  onAppMention: (ctx, message) => accept(ctx, message, true),
-  onDirectMessage: (ctx, message) => accept(ctx, message, true),
+  onAppMention: (ctx, message) => accept(ctx, message, "mention"),
+  onDirectMessage: (ctx, message) => accept(ctx, message, "dm"),
   // Replies in a thread b already serves, without a mention.
-  onMessage: (ctx, message) => accept(ctx, message, false),
+  onMessage: (ctx, message) => accept(ctx, message, "reply"),
   // Only allowed people answer approvals and questions, under the same identity as their messages.
   onAnswers: (_ctx, submission) =>
     repliesAllowed(submission.user.id) ? { auth: slackAuth(submission.user.id) } : null,
