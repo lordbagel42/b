@@ -56,11 +56,42 @@ const NOTHING_HEARD = new Set(["", "silence", "music", "no speech", "you", "than
 
 /** A caller saying these is just listening. Given a turn, b restates its last answer, so it says one thing four ways. */
 const ACKNOWLEDGED = new Set([
-  "mm", "mmm", "mhm", "mm hmm", "mmhmm", "hmm", "uhhuh", "uh huh", "yeah", "yep", "yup", "yes", "ok", "okay", "k", "alright", "all right",
-  "right", "cool", "nice", "great", "perfect", "sure", "got it", "sounds good", "thanks", "okay thanks", "cool thanks",
+  "mm",
+  "mmm",
+  "mhm",
+  "mm hmm",
+  "mmhmm",
+  "hmm",
+  "uhhuh",
+  "uh huh",
+  "yeah",
+  "yep",
+  "yup",
+  "yes",
+  "ok",
+  "okay",
+  "k",
+  "alright",
+  "all right",
+  "right",
+  "cool",
+  "nice",
+  "great",
+  "perfect",
+  "sure",
+  "got it",
+  "sounds good",
+  "thanks",
+  "okay thanks",
+  "cool thanks",
 ]);
 
-const plainWords = (transcript: string) => transcript.toLowerCase().replace(/[^a-z ]/g, "").replace(/\s+/g, " ").trim();
+const plainWords = (transcript: string) =>
+  transcript
+    .toLowerCase()
+    .replace(/[^a-z ]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 
 /** A transcript of a cough, a click, or line noise is not worth a turn. */
 function isSpeech(transcript: string) {
@@ -168,7 +199,10 @@ export default defineChannel({
         const auth = delegateAuth("voice");
         const sessionId = call.sessionId;
         from(call.key)
-          .send(callEnded(`${how} at ${new Date().toISOString().slice(11, 16)} UTC, after about ${minutes} min`), { auth, turnPolicy: "queue" })
+          .send(callEnded(`${how} at ${new Date().toISOString().slice(11, 16)} UTC, after about ${minutes} min`), {
+            auth,
+            turnPolicy: "queue",
+          })
           .then(() => import("../lib/call-ends.js").then(({ markHandled }) => markHandled(sessionId)))
           .catch((error) => console.error("call-end turn failed", error));
       };
@@ -208,9 +242,7 @@ export default defineChannel({
           return;
         }
         const ignored =
-          !isSpeech(transcript) ||
-          isJustListening(transcript, call.lastSaid) ||
-          (call.device === "huddle" && !ADDRESSED.test(transcript));
+          !isSpeech(transcript) || isJustListening(transcript, call.lastSaid) || (call.device === "huddle" && !ADDRESSED.test(transcript));
         if (call.closed || ignored) {
           tell(peer, { type: "turn", state: "end" });
           return;
@@ -234,9 +266,11 @@ export default defineChannel({
         try {
           // The same door the ElevenLabs Custom LLM used: a delegated owner turn keyed to this call.
           const auth =
-            call.device !== "huddle" ? delegateAuth("voice", call.device === "speaker" ? "speaker" : undefined)
-            : speaker && speaker === ownerSlackId ? delegateAuth("voice")
-            : slackAuth(speaker);
+            call.device !== "huddle"
+              ? delegateAuth("voice", call.device === "speaker" ? "speaker" : undefined)
+              : speaker && speaker === ownerSlackId
+                ? delegateAuth("voice")
+                : slackAuth(speaker);
           // A call b placed starts out knowing the conversation that placed it (a routine, an event,
           // a chat), so it can answer follow-ups about what it called to say.
           const history =
@@ -260,7 +294,12 @@ export default defineChannel({
               while (SENTENCE.test(pending)) await sayDone();
             } else if (event.type === "call.requested") {
               const input = event.data.input as { call_id?: unknown } | undefined;
-              if (event.data.capability.name === "hang_up_call" && String(input?.call_id ?? "").trim().toLowerCase() === "current") {
+              if (
+                event.data.capability.name === "hang_up_call" &&
+                String(input?.call_id ?? "")
+                  .trim()
+                  .toLowerCase() === "current"
+              ) {
                 call.hangUp = call.device === "phone";
               }
               // Words written before a tool call are said now; a tool call before any words gets the
@@ -321,7 +360,7 @@ export default defineChannel({
             call.queue = call.queue
               .then(async () => {
                 const { takeOpening } = await import("../lib/call-ends.js");
-                const opening = await takeOpening().catch(() => null);
+                const opening = await takeOpening(request.headers.get("x-b-call-id")).catch(() => null);
                 call.opening = opening?.text;
                 call.openedFrom = opening?.session_id ?? undefined;
                 await say(peer, call.opening ?? "Hey.");

@@ -11,6 +11,8 @@ export type RequestedBy = { agent: string; channel: string; user?: string; reaso
 
 export type Call = {
   call_id: string;
+  /** AudioSocket UUID assigned by the PBX, independent of the API call_id. */
+  b_call_id?: string;
   state: string;
   cause?: string;
   target: Target;

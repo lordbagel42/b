@@ -36,6 +36,9 @@ async def handle(reader, writer):
             call_id = payload.hex()
         log.info("call %s connected", call_id)
         headers = {"authorization": f"Bearer {os.environ['B_VOICE_TOKEN']}"}
+        # AudioSocket carries the per-leg B_CALL_ID UUID, not the calls API's call_id.
+        if kind == KIND_ID and len(payload) == 16 and any(payload):
+            headers["x-b-call-id"] = call_id
         async with websockets.connect(URL, additional_headers=headers, max_size=None) as ws:
 
             async def from_asterisk():
