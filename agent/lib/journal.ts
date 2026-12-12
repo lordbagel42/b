@@ -17,6 +17,17 @@ const MAX_CHARS = 800_000;
 // 88s, awaited on the turn's critical path. The 90s abort stays, and a finish:"length" fire is
 // visible in the journal_flush line.
 export const MAX_OUTPUT_TOKENS = 20_000;
+// Per-session cooldown between real flushes. Measured in production on 2026-12-12 (session
+// wrun_41M9MA2N8G0GW4EJD3QZ7EF1B4): five compactions fired in 13 minutes, logging 173 s of
+// awaited flush model time, with duplicate fires 1 to 4 minutes apart largely re-saving what
+// the previous fire had already written into the journal.
+export const FLUSH_COOLDOWN_MS = 5 * 60_000;
+const lastFlushAt = new Map<string, number>();
+
+/** Clears flush cooldowns. For tests only. */
+export function __resetFlushCooldowns() {
+  lastFlushAt.clear();
+}
 
 const clip = (value: unknown, max: number) => {
   const text = typeof value === "string" ? value : (JSON.stringify(value) ?? "");
@@ -52,7 +63,7 @@ export async function flush(session: { id: string; who: string }, messages: read
   let finishReason: string | undefined;
   // One journal_flush line per exit, so the model call and the repo write stop being one silent
   // gap. Like the pre_model line, this is what makes the cost queryable later. Never throws.
-  const log = (outcome: "short" | "nothing" | "saved" | "unsaved" | "error") => {
+  const log = (outcome: "short" | "nothing" | "saved" | "unsaved" | "error" | "cooldown") => {
     try {
       console.log(
         "journal_flush " +
@@ -73,6 +84,11 @@ export async function flush(session: { id: string; who: string }, messages: read
     }
   };
   try {
+    const lastFlush = lastFlushAt.get(session.id);
+    if (lastFlush !== undefined && startedAt - lastFlush < FLUSH_COOLDOWN_MS) {
+      log("cooldown");
+      return null;
+    }
     const text = historyText(messages);
     chars = text.length;
     if (text.length < 2_000) {
@@ -94,6 +110,8 @@ One self-contained bullet per fact, with enough context to make sense alone. No 
       prompt: text,
     });
     modelMs = Date.now() - modelStartedAt;
+    lastFlushAt.set(session.id, Date.now());
+    if (lastFlushAt.size > 500) lastFlushAt.clear();
     inputTokens = typeof usage?.inputTokens === "number" ? usage.inputTokens : undefined;
     outputTokens = typeof usage?.outputTokens === "number" ? usage.outputTokens : undefined;
     totalTokens = typeof usage?.totalTokens === "number" ? usage.totalTokens : undefined;

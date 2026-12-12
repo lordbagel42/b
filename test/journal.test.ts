@@ -29,6 +29,8 @@ function resetStub(cfg: StubConfig = {}) {
   state.aiCalls.length = 0;
   state.readCalls = 0;
   state.writeCalls.length = 0;
+  // Cases stay independent: a real flush in one test must not cool down the next.
+  __resetFlushCooldowns();
 }
 
 const aiStubSource = `
@@ -69,7 +71,7 @@ registerHooks({
   },
 });
 
-const { flush, historyText, MAX_OUTPUT_TOKENS } = await import("../agent/lib/journal.ts");
+const { flush, historyText, MAX_OUTPUT_TOKENS, FLUSH_COOLDOWN_MS, __resetFlushCooldowns } = await import("../agent/lib/journal.ts");
 
 const session = { id: "s1", who: "tester" };
 const shortMessages = [{ role: "user", content: "hi" }];
@@ -295,4 +297,90 @@ test("a throwing console.log never breaks the flush", async () => {
   } finally {
     console.log = original;
   }
+});
+
+test("a second flush for the same session within the cooldown returns null, logs cooldown and skips the model", async () => {
+  resetStub();
+  assert.equal(FLUSH_COOLDOWN_MS, 5 * 60_000);
+  const first = await capture(() => flush(session, longMessages));
+  assert.deepEqual(first.result, { commit: "abc1234" });
+  assert.equal(parseFlush(first.lines).outcome, "saved");
+  const readCallsAfterFirst = state.readCalls;
+  const writeCallsAfterFirst = state.writeCalls.length;
+
+  const second = await capture(() => flush(session, longMessages));
+  assert.equal(second.threw, false);
+  assert.equal(second.result, null);
+  assert.equal(second.lines.length, 1);
+  const parsed = parseFlush(second.lines);
+  assertTiming(parsed);
+  assert.equal(parsed.outcome, "cooldown");
+  assert.equal(parsed.chars, 0);
+  assert.ok(!("modelMs" in parsed), "no modelMs on the cooldown path");
+  assert.ok(!("writeMs" in parsed), "no writeMs on the cooldown path");
+  assert.equal(state.aiCalls.length, 1);
+  assert.equal(state.readCalls, readCallsAfterFirst);
+  assert.equal(state.writeCalls.length, writeCallsAfterFirst);
+});
+
+test("a different session flushes normally while the first session is still cooling down", async () => {
+  resetStub();
+  const other = { id: "s2", who: "tester" };
+  const first = await capture(() => flush(session, longMessages));
+  assert.deepEqual(first.result, { commit: "abc1234" });
+  assert.equal(parseFlush(first.lines).outcome, "saved");
+
+  const second = await capture(() => flush(other, longMessages));
+  assert.equal(second.threw, false);
+  assert.deepEqual(second.result, { commit: "abc1234" });
+  assert.equal(parseFlush(second.lines).outcome, "saved");
+  assert.equal(state.aiCalls.length, 2);
+  assert.equal(state.writeCalls.length, 2);
+});
+
+test("after FLUSH_COOLDOWN_MS has elapsed the same session flushes again", async () => {
+  resetStub();
+  const originalNow = Date.now;
+  let now = 1_000_000_000_000;
+  Date.now = () => now;
+  try {
+    const first = await capture(() => flush(session, longMessages));
+    assert.deepEqual(first.result, { commit: "abc1234" });
+    assert.equal(parseFlush(first.lines).outcome, "saved");
+    assert.equal(state.aiCalls.length, 1);
+
+    now += FLUSH_COOLDOWN_MS;
+    const second = await capture(() => flush(session, longMessages));
+    assert.equal(second.threw, false);
+    assert.deepEqual(second.result, { commit: "abc1234" });
+    assert.equal(parseFlush(second.lines).outcome, "saved");
+    assert.equal(state.aiCalls.length, 2);
+    assert.equal(state.writeCalls.length, 2);
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
+test("a failed model call does not start a cooldown", async () => {
+  const boom = new Error("model unavailable");
+  resetStub({ aiError: boom });
+  const first = await capture(() => flush(session, longMessages));
+  assert.equal(first.threw, true);
+  assert.equal(first.error, boom);
+  assert.equal(parseFlush(first.lines).outcome, "error");
+  assert.equal(state.aiCalls.length, 1);
+  assert.equal(state.writeCalls.length, 0);
+
+  // Clear only the stub, not the cooldown map: resetStub() would also clear cooldowns
+  // and could mask a cooldown wrongly started by the failed call above.
+  state.cfg = {};
+  state.aiCalls.length = 0;
+  state.readCalls = 0;
+  state.writeCalls.length = 0;
+  const second = await capture(() => flush(session, longMessages));
+  assert.equal(second.threw, false);
+  assert.deepEqual(second.result, { commit: "abc1234" });
+  assert.equal(parseFlush(second.lines).outcome, "saved");
+  assert.equal(state.aiCalls.length, 1);
+  assert.equal(state.writeCalls.length, 1);
 });
