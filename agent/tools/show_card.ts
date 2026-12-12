@@ -89,6 +89,10 @@ Text and Field content takes Slack markdown, so name a channel as <#C08T6CY7S10>
 
     const bot = await slackBot();
     const message = await bot.thread(threadId).post(card);
+    // The card is its own message in the conversation, so the next turn over it has to know what it
+    // said. Its words go in the record, not its layout (lib/slack-outbound.ts).
+    const { cardText, rememberPost } = await import("../lib/slack-outbound.js");
+    await rememberPost({ threadId, ts: message.id, text: cardText(spec), source: "a card you posted" });
     return { posted: true, messageId: message.id };
   },
 });

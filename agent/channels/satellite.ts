@@ -38,7 +38,7 @@ export default defineChannel({
       const { slackBot } = await import("../lib/slack-bot.js");
       const bot = await slackBot();
       const dm = await bot.openDM(process.env.B_OWNER_SLACK_ID!);
-      await dm.post(
+      const sent = await dm.post(
         Card({
           title: `Pair Satellite ${sat.name}?`,
           subtitle: "A machine wants to become one of mine. I'll get full control of it.",
@@ -57,6 +57,18 @@ export default defineChannel({
           ],
         }),
       );
+      // The pairing card is a message b's account posts into the owner's DM, and the owner answers it
+      // by tapping or by talking to b, so its words go into that conversation's own record
+      // (lib/slack-outbound.ts).
+      const { rememberPost } = await import("../lib/slack-outbound.js");
+      await rememberPost({
+        threadId: dm.id,
+        ts: sent.id,
+        text:
+          `Pair Satellite ${sat.name}? A machine wants to become one of mine. Code ${sat.code}, host ${info.hostname} (${info.arch}), ` +
+          `networks ${info.subnets.join(", ") || "none"}, labels ${info.labels.join(", ") || "none"}. Buttons: Pair, Decline.`,
+        source: "the Satellite pairing card",
+      });
       return Response.json({ id: sat.id, code: sat.code });
     }),
 

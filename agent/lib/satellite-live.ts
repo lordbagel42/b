@@ -86,14 +86,26 @@ export async function openLive(
     );
     const helper = await getHelper(callId);
     if (!helper?.slack_channel || helper.slack_ts) return;
+    const view = render(helper, []);
     const posted = await slack("chat.postMessage", {
       channel: helper.slack_channel,
       ...(threadTs && { thread_ts: threadTs }),
-      ...render(helper, []),
+      ...view,
       unfurl_links: false,
       unfurl_media: false,
     });
-    if (posted.ts) await db.query(`update satellite_helper set slack_ts = $2 where call_id = $1`, [callId, posted.ts]);
+    if (posted.ts) {
+      await db.query(`update satellite_helper set slack_ts = $2 where call_id = $1`, [callId, posted.ts]);
+      // The live log is a message b's account posts into the thread outside any turn. Later updates
+      // only edit it, so the record keeps the line it opened with (lib/slack-outbound.ts).
+      const { rememberPost } = await import("./slack-outbound.js");
+      await rememberPost({
+        threadId: `slack:${helper.slack_channel}:${threadTs ?? ""}`,
+        ts: posted.ts,
+        text: `${view.text} (a Satellite helper's live log in this thread; it updates as the helper works)`,
+        source: "a Satellite helper's live log",
+      });
+    }
   } catch (error) {
     console.warn("satellite live log: couldn't open", error);
   }

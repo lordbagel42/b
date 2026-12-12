@@ -45,7 +45,7 @@ export default defineTool({
     if (here?.app === destination.app && here.threadId === destination.threadId && !quote) {
       return { sent: false, error: "That's this conversation, and your reply already goes there. Nothing was sent: write it as your reply instead." };
     }
-    const { messageId } = await post(destination.app, destination.threadId, text, [], quote);
+    const { messageId } = await post(destination.app, destination.threadId, text, [], quote, "send_message");
     return { sent: true, channel: destination.app, to: destination.to, messageId, ...(quote && { quoted: quote }) };
   },
 });
