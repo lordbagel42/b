@@ -10,6 +10,11 @@ type Message = { role: string; content: unknown };
 const MODEL = "deepseek/deepseek-v4.1-flash";
 // About 200K tokens: the newest end of the history, where the unsaved work is.
 const MAX_CHARS = 800_000;
+// Hard ceiling on generation length. In 12h of production journal_flush lines the largest
+// legitimate fire produced 8,036 output tokens, while two runaways produced 33,363 and 28,253
+// (the former more than 4x its 8,258 input tokens, ~87s nearly hitting the 90s abort). Capping
+// at 10,000 turns that worst case into ~27s instead of ~90s, awaited on the turn's critical path.
+export const MAX_OUTPUT_TOKENS = 10_000;
 
 const clip = (value: unknown, max: number) => {
   const text = typeof value === "string" ? value : (JSON.stringify(value) ?? "");
@@ -42,6 +47,7 @@ export async function flush(session: { id: string; who: string }, messages: read
   let inputTokens: number | undefined;
   let outputTokens: number | undefined;
   let totalTokens: number | undefined;
+  let finishReason: string | undefined;
   // One journal_flush line per exit, so the model call and the repo write stop being one silent
   // gap. Like the pre_model line, this is what makes the cost queryable later. Never throws.
   const log = (outcome: "short" | "nothing" | "saved" | "unsaved" | "error") => {
@@ -57,6 +63,7 @@ export async function flush(session: { id: string; who: string }, messages: read
             ...(inputTokens !== undefined ? { inputTokens } : {}),
             ...(outputTokens !== undefined ? { outputTokens } : {}),
             ...(totalTokens !== undefined ? { totalTokens } : {}),
+            ...(finishReason !== undefined ? { finish: finishReason } : {}),
           }),
       );
     } catch {
@@ -72,8 +79,9 @@ export async function flush(session: { id: string; who: string }, messages: read
     }
     const { generateText } = await import("ai");
     modelStartedAt = Date.now();
-    const { text: found, usage } = await generateText({
+    const { text: found, usage, finishReason: doneFinishReason } = await generateText({
       model: MODEL,
+      maxOutputTokens: MAX_OUTPUT_TOKENS,
       abortSignal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(90_000)]),
       system: `This is b's working history from one long session, about to be compacted into a short summary. People's and b's words are kept elsewhere; tool calls and their results are not. Write down what b would need in a later session and could only find again by redoing the work:
 - names, IDs, hosts, paths, and settings b found (an entity ID, which machine runs what)
@@ -87,6 +95,7 @@ One self-contained bullet per fact, with enough context to make sense alone. No 
     inputTokens = typeof usage?.inputTokens === "number" ? usage.inputTokens : undefined;
     outputTokens = typeof usage?.outputTokens === "number" ? usage.outputTokens : undefined;
     totalTokens = typeof usage?.totalTokens === "number" ? usage.totalTokens : undefined;
+    finishReason = doneFinishReason;
     const bullets = found.trim();
     if (!bullets || bullets === "NOTHING") {
       log("nothing");
