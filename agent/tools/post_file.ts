@@ -73,7 +73,7 @@ const post_file = defineTool({
       }
     }
     const file = { data: bytes, filename: filename || name };
-    const { messageId, linked } = await outbound.post(destination.app, destination.threadId, comment, [file]);
+    const { messageId, linked } = await outbound.post(destination.app, destination.threadId, comment, [file], "", "post_file");
     return { posted: true, app: destination.app, messageId, filename: file.filename, bytes: bytes.length, ...(linked && { sentAs: "download link" }) };
   },
 });

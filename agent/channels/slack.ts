@@ -14,6 +14,7 @@ import { botUserIdFor, followsThread } from "../lib/bot-thread";
 import { NOTHING_OPEN } from "../lib/call-ends";
 import { CONTEXT_LINES, decideReply, replyGateEnabled, type ThreadLine } from "../lib/reply-gate";
 import { hasRealContent } from "../lib/reply-text";
+import { unreadTurns } from "../lib/slack-outbound";
 import { threadRootText } from "../lib/thread-root";
 
 // Sent when someone outside the allowlist pings b: no session, no model tokens.
@@ -146,12 +147,23 @@ async function accept(ctx: SlackInboundMessageContext, message: SlackMessage, ad
     if (addressed && !ctx.edit) await ctx.thread.post(GATED_REPLY);
     return null;
   }
+  let held: string[] = [];
   if (!addressed && !ctx.edit && replyGateEnabled()) {
-    const held = await gate(ctx, message, userId);
-    if (!held) return null;
-    if (held.length) return { auth: slackAuth(userId), guidance: await guidanceFor(ctx, message, userId), context: held };
+    const kept = await gate(ctx, message, userId);
+    if (!kept) return null;
+    held = kept;
   }
-  return { auth: slackAuth(userId), guidance: await guidanceFor(ctx, message, userId) };
+  // Anything b's own account posted into this conversation since the last turn rides along as b's
+  // own turns (lib/slack-outbound.ts). Without it raygen answers a notice b sent and b doesn't know
+  // what they are answering.
+  const unread = await unreadTurns(message.channelId, message.threadTs);
+  const context = [...held, ...(unread ? [unread.notice] : [])];
+  return {
+    auth: slackAuth(userId),
+    guidance: await guidanceFor(ctx, message, userId),
+    ...(context.length > 0 && { context }),
+    ...(unread?.history.length ? { history: unread.history } : {}),
+  };
 }
 
 // Replies stream into Slack. In a thread that uses Slack's native streaming API

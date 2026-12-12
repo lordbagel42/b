@@ -32,7 +32,14 @@ const slack_edit_message = defineTool({
       signal: ctx.abortSignal,
     });
     const data = (await response.json()) as { ok: boolean; error?: string };
-    if (data.ok) return action === "edit" ? { edited: ts } : { deleted: ts };
+    if (data.ok) {
+      // Keep the record of b's own posts in step with Slack, so the next turn in that conversation
+      // reads what the message says now, or doesn't read one that is gone (lib/slack-outbound.ts).
+      const { forgetPost, revisePost } = await import("../lib/slack-outbound.js");
+      const threadId = `slack:${channel}:`;
+      await (action === "edit" ? revisePost(threadId, ts, text) : forgetPost(threadId, ts));
+      return action === "edit" ? { edited: ts } : { deleted: ts };
+    }
     if (data.error === "cant_update_message" || data.error === "cant_delete_message") {
       return { error: "That message isn't yours: you can only change messages you posted." };
     }

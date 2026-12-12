@@ -13,3 +13,14 @@ export function slackThreadTarget(channel: string, threadTs: string): { threadId
   if (!/^\d+\.\d+$/.test(thread)) return { error: `${thread} isn't a Slack ts like 1796933117.245189. Nothing was sent.` };
   return { threadId: `slack:${channel.trim()}:${thread}` };
 }
+
+/**
+ * The channel and thread a Chat SDK Slack thread ID names, `slack:C123:1796.245` or `slack:D123:`
+ * for a top level message. Null for anything that isn't a Slack thread ID, such as a Photon chat.
+ */
+export function parseSlackThreadId(threadId: string): { channelId: string; threadTs: string } | null {
+  const [scheme, channel, thread = ""] = threadId.split(":");
+  if (scheme !== "slack" || !channel || !/^[CGD][A-Z0-9]+$/.test(channel)) return null;
+  if (thread !== "" && !/^\d+\.\d+$/.test(thread)) return null;
+  return { channelId: channel, threadTs: thread };
+}

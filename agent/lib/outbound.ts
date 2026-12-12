@@ -156,12 +156,18 @@ export async function currentChat(caller: Caller, metadata: unknown): Promise<{ 
 /**
  * Posts text and files to a chat thread. Where the app refuses attachments, each file goes as a
  * download link b hosts for a week instead, so a file reaches every app. On a Photon chat, a
- * `replyTo` message id sends the text as a quoted reply to that message.
+ * `replyTo` message id sends the text as a quoted reply to that message. `source` names what sent
+ * it in the conversation's own record of b's Slack posts (lib/slack-outbound.ts).
  */
-export async function post(app: App, threadId: string, markdown: string, files: File[] = [], replyTo = "") {
+export async function post(app: App, threadId: string, markdown: string, files: File[] = [], replyTo = "", source = "a message b sent") {
   if (app === "slack") {
     const { slackBot } = await import("./slack-bot.js");
     const sent = await (await slackBot()).thread(threadId).post({ markdown, files });
+    // eve records the reply a turn streams and nothing else, so this one goes into the
+    // conversation's own record itself, after the send: a send that failed records nothing.
+    const { rememberPost } = await import("./slack-outbound.js");
+    const withFiles = [markdown.trim(), ...files.map((file) => `[file: ${file.filename}]`)].filter(Boolean).join("\n");
+    await rememberPost({ threadId, ts: sent.id, text: withFiles, source });
     return { messageId: sent.id, linked: false };
   }
   if (app === "sms") {

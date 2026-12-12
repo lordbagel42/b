@@ -18,6 +18,7 @@
 
 import { ownerSlackId, slackAuth } from "./owner.js";
 import { db as open } from "./db.js";
+import { rememberPost } from "./slack-outbound.js";
 import { submitReport } from "./reports.js";
 
 export const BUG_REACTION = "bug";
@@ -186,13 +187,17 @@ async function permalink(slack: SlackApi, channelId: string, ts: string) {
   }
 }
 
-/** DMs the owner, opening the DM first so it works even if b has never written to them. Throws when
- * Slack refuses, so the caller can fall back instead of leaving the reaction silent. */
+/** DMs the owner, opening the DM first so it works even if b has never written to them. Returns the
+ * DM channel and the notice's ts. Throws when Slack refuses, so the caller can fall back instead of
+ * leaving the reaction silent. */
 async function dmOwner(slack: SlackApi, ownerId: string, markdown: string) {
   const opened = (await call(slack, "conversations.open", { users: ownerId })) as { channel?: { id?: string } };
   const channel = opened.channel?.id;
   if (!channel) throw new Error("Slack conversations.open returned no DM channel");
-  await call(slack, "chat.postMessage", { channel, text: markdown, unfurl_links: false, unfurl_media: false });
+  const posted = (await call(slack, "chat.postMessage", { channel, text: markdown, unfurl_links: false, unfurl_media: false })) as {
+    ts?: string;
+  };
+  return { channel, ts: posted.ts };
 }
 
 // One row per reacted message, so a Slack redelivery (or me reacting twice) files once.
@@ -292,18 +297,27 @@ export async function handleBugReaction(input: {
   // The notice is a DM, inside the same claim guard as the filing above, so a second reaction on the
   // same message sends nothing. If the DM is refused, say so in the log and fall back to the old
   // in-thread line: a reaction should never do nothing at all.
+  const notice = dmNotice({ reportId, channelId: target.channelId, ts: target.ts, text, permalink: link });
   try {
-    await dmOwner(input.slack, owner, dmNotice({ reportId, channelId: target.channelId, ts: target.ts, text, permalink: link }));
+    const dm = await dmOwner(input.slack, owner, notice);
+    // The notice is a message b sent outside any turn, so it goes into that DM's own record: this is
+    // the one raygen replies to, and without it the next turn had no idea what they were answering
+    // (report r_6814ea63ba, lib/slack-outbound.ts).
+    if (dm.ts) await rememberPost({ threadId: `slack:${dm.channel}:`, ts: dm.ts, text: notice, source: "the bug report notice" });
   } catch (error) {
     console.error(`bug-reaction: couldn't DM the notice for ${reportId}, falling back to the thread:`, error);
     try {
-      await call(input.slack, "chat.postMessage", {
+      const fallback = `filed as ${reportId}`;
+      const posted = (await call(input.slack, "chat.postMessage", {
         channel: target.channelId,
         thread_ts: target.ts,
-        text: `filed as ${reportId}`,
+        text: fallback,
         unfurl_links: false,
         unfurl_media: false,
-      });
+      })) as { ts?: string };
+      if (posted.ts) {
+        await rememberPost({ threadId: `slack:${target.channelId}:${target.ts}`, ts: posted.ts, text: fallback, source: "the bug report notice" });
+      }
     } catch {
       // Both notices refused; the report is filed, which is what matters.
     }

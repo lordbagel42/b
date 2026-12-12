@@ -46,7 +46,7 @@ export default defineChannel({
         const { post, resolve } = await import("../lib/outbound.js");
         const destination = await resolve({ authenticator: "slack", principalId: process.env.B_OWNER_SLACK_ID, attributes: { role: "owner" } }, "slack", "");
         if ("error" in destination) return Response.json({ ok: true, delivered: "none" });
-        await post("slack", destination.threadId, ownerUpdate(report));
+        await post("slack", destination.threadId, ownerUpdate(report), [], "", "a report update");
         return Response.json({ ok: true, delivered: "owner-dm" });
       }
     }),
