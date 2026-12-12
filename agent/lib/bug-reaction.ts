@@ -269,7 +269,9 @@ export async function handleBugReaction(input: {
     };
     text = content.text;
     link = content.permalink;
-    reportId = await file({
+    // Local mode hands the report back to b instead of the webhook; the notice below is the same
+    // either way, it only needs the id.
+    const filed = await file({
       kind: "bug",
       title: reportTitle(content.text),
       details: reportDetails(content),
@@ -279,6 +281,7 @@ export async function handleBugReaction(input: {
       idempotencyKey: `bug-reaction:${target.channelId}:${target.ts}`,
       where: { channelId: target.channelId, threadTs: threadTs ?? target.ts, source: "slack :bug: reaction" },
     });
+    reportId = filed.id;
   } catch (error) {
     // Not filed, so let go of the claim: a later reaction on the same message can try again.
     await finish(target.channelId, target.ts, null).catch(() => undefined);
