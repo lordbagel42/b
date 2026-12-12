@@ -69,7 +69,7 @@ registerHooks({
   },
 });
 
-const { flush, historyText } = await import("../agent/lib/journal.ts");
+const { flush, historyText, MAX_OUTPUT_TOKENS } = await import("../agent/lib/journal.ts");
 
 const session = { id: "s1", who: "tester" };
 const shortMessages = [{ role: "user", content: "hi" }];
@@ -252,6 +252,35 @@ test("missing or undefined usage fields are omitted from the log line", async ()
   assert.ok(!("inputTokens" in parsedSecond));
   assert.equal(parsedSecond.outputTokens, 2);
   assert.ok(!("totalTokens" in parsedSecond));
+});
+
+test("flush caps generation with maxOutputTokens MAX_OUTPUT_TOKENS", async () => {
+  resetStub();
+  const { lines } = await capture(() => flush(session, longMessages));
+  assert.equal(state.aiCalls.length, 1);
+  assert.equal(state.aiCalls[0].maxOutputTokens, MAX_OUTPUT_TOKENS);
+  assert.equal(MAX_OUTPUT_TOKENS, 10_000);
+  // The default stub result carries no finishReason, so no finish field is logged.
+  assert.ok(!("finish" in parseFlush(lines)));
+});
+
+test("a result finished by length still appends its bullets and logs finish length", async () => {
+  resetStub({
+    aiResult: {
+      text: "- capped bullet",
+      finishReason: "length",
+      usage: { inputTokens: 11, outputTokens: 10_000, totalTokens: 10_011 },
+    },
+  });
+  const { lines, result, threw } = await capture(() => flush(session, longMessages));
+  assert.equal(threw, false);
+  assert.deepEqual(result, { commit: "abc1234" });
+  const parsed = parseFlush(lines);
+  assert.equal(parsed.outcome, "saved");
+  assert.equal(parsed.finish, "length");
+  assert.equal(parsed.outputTokens, 10_000);
+  assert.equal(state.writeCalls.length, 1);
+  assert.match(state.writeCalls[0].content, /- capped bullet/);
 });
 
 test("a throwing console.log never breaks the flush", async () => {
