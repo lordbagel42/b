@@ -203,7 +203,7 @@ test("more missing chunks than one slice are inserted slice by slice and the tur
   assert.deepEqual(Object.keys(phases).sort(), ["db", "vector"]);
 });
 
-test("a failed slice leaves earlier slices inserted, logs fill progress, and falls back to keyword-only", async () => {
+test("a failed slice leaves earlier slices inserted, logs fill progress, and the turn stays hybrid over the cached chunks", async () => {
   resetStub({ failOnEmbedCall: 2 });
   const all = Array.from({ length: 40 }, (_, i) => noteChunk(i));
   const { result, errors } = await captureErrors(() =>
@@ -214,9 +214,13 @@ test("a failed slice leaves earlier slices inserted, logs fill progress, and fal
       phases: {},
     }),
   );
-  // Keyword-only, not a throw, and the first slice is already in the cache.
-  assert.equal(result.hybrid, false);
+  // Not keyword-only and not a throw: the query vector was already in hand, so the
+  // turn still recalls from the first slice, which is already in the cache. The
+  // chunks from the failed slice are uncached and score 0, so none are picked.
+  assert.equal(result.hybrid, true);
   assert.ok(result.picked.length > 0);
+  assert.ok(result.picked.every((chunk) => all.slice(0, 32).includes(chunk)));
+  assert.equal(errors.length, 1);
   assert.equal(state.embedCalls.length, 2);
   assert.deepEqual(state.inserts.map((ids) => ids.length), [32]);
   const chars = all.slice(0, 32).reduce((sum, chunk) => sum + asEmbedText(chunk).length, 0);
@@ -292,6 +296,41 @@ test("once the signal fires after a slice lands, no further slices are started t
   );
   assert.equal(errors.length, 0);
   assert.equal(result.hybrid, true);
+  assert.equal(state.embedCalls.length, 1);
+  assert.deepEqual(state.inserts.map((ids) => ids.length), [32]);
+});
+
+test("a slice is not started when less than 1200ms of the vector deadline remains", async () => {
+  // Freeze the clock matchNotes/similarity read, then jump it forward once the first
+  // slice lands: 1400ms gone leaves 1100ms, under the 1200ms reserve, so the second
+  // slice must not start this turn (and skipping it is not a failure: no log line).
+  const realNow = Date.now;
+  let now = realNow();
+  resetStub({
+    onEmbedCall: (call) => {
+      if (call === 1) now += 1400;
+    },
+  });
+  const all = Array.from({ length: 40 }, (_, i) => noteChunk(i));
+  Date.now = () => now;
+  let result: { hybrid: boolean } | undefined;
+  let errors: unknown[][] = [];
+  try {
+    const captured = await captureErrors(() =>
+      matchNotes("lanterns", all, {
+        vectors: true,
+        signal: new AbortController().signal,
+        queryEmbedding: Promise.resolve([1, 0]),
+        phases: {},
+      }),
+    );
+    result = captured.result;
+    errors = captured.errors;
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(errors.length, 0);
+  assert.equal(result?.hybrid, true);
   assert.equal(state.embedCalls.length, 1);
   assert.deepEqual(state.inserts.map((ids) => ids.length), [32]);
 });

@@ -23,9 +23,13 @@ const MIN_SCORE = 0.24;
 // per embedMany call, and insert the slice before starting the next (see similarity).
 const SLICE_VALUES = 32;
 const SLICE_CHARS = 12_000;
-// Stop starting a new fill slice this close to the vector deadline, leaving the rest for
-// later turns; the similarity query below still runs on whatever is already cached.
-const FILL_RESERVE_MS = 100;
+// Require at least this much of the vector deadline to remain before starting a fill
+// slice, leaving the rest for later turns; the similarity query below still runs on
+// whatever is already cached. The reserve is large on purpose: a slice started with
+// only a moment left cannot plausibly finish inside the budget, so it aborts at the
+// deadline after burning the whole turn — paying the full 2500ms for no embeddings
+// is exactly the behaviour that made the cache fill a livelock.
+const FILL_RESERVE_MS = 1200;
 // Keyword scores saturate: one shared common word adds little, several rare ones add up to ~0.3.
 const keywordWeight = (score: number) => score / (score + 3);
 
@@ -69,7 +73,7 @@ const asVector = (values: number[]) => `[${values.join(",")}]`;
 export type RecallPhases = Record<string, number>;
 export type QueryEmbedding = Promise<number[]>;
 export type PhraseLookup = Promise<Phrase | null>;
-/** Cache-fill progress for one similarity() call, filled in as slices land; matchNotes reads it when logging a failure. */
+/** Cache-fill progress for one similarity() call, filled in as slices land; logged when a fill slice fails and read by matchNotes if similarity throws before that. */
 type FillProgress = { missing: number; embedded: number; inserted: number; chars: number };
 
 /**
@@ -148,8 +152,8 @@ async function similarity(
   const { rows } = await havePromise;
   const have = new Set(rows.map((r) => r.id as string));
   const missing = unique.filter(([id]) => !have.has(id));
-  const fill = opts?.fill;
-  if (fill) fill.missing = missing.length;
+  const fill: FillProgress = opts?.fill ?? { missing: 0, embedded: 0, inserted: 0, chars: 0 };
+  fill.missing = missing.length;
   // Embed the missing chunks in bounded slices (SLICE_VALUES values / SLICE_CHARS of text),
   // inserting each slice before the next one starts. The old code embedded everything in
   // batches of 512 and inserted only after every batch had succeeded, all inside the
@@ -185,34 +189,48 @@ async function similarity(
       // vector there is nothing to score with yet (the signal still aborts that call).
       if (
         queryVector &&
-        (signal.aborted || (opts?.deadlineAt !== undefined && Date.now() >= opts.deadlineAt - FILL_RESERVE_MS))
+        (signal.aborted || (opts?.deadlineAt !== undefined && Date.now() > opts.deadlineAt - FILL_RESERVE_MS))
       ) {
         break;
       }
-      const { embeddings: batch } = await embedMany({
-        model: EMBEDDING_MODEL,
-        values: current.map((item) => item.text),
-        abortSignal: signal,
-      });
-      if (!queryVector) queryVector = batch[0]!;
-      const sliceIds: string[] = [];
-      const sliceVectors: number[][] = [];
-      let chars = 0;
-      current.forEach((item, index) => {
-        if (!item.id) return;
-        sliceIds.push(item.id);
-        sliceVectors.push(batch[index]!);
-        chars += item.text.length;
-      });
-      if (fill) fill.embedded += sliceIds.length;
-      if (!sliceIds.length) continue;
-      await pool.query(
-        `insert into memory_chunk (id, embedding) select * from unnest($1::text[], $2::vector[]) on conflict (id) do nothing`,
-        [sliceIds, sliceVectors.map(asVector)],
-      );
-      if (fill) {
+      try {
+        const { embeddings: batch } = await embedMany({
+          model: EMBEDDING_MODEL,
+          values: current.map((item) => item.text),
+          abortSignal: signal,
+        });
+        if (!queryVector) queryVector = batch[0]!;
+        const sliceIds: string[] = [];
+        const sliceVectors: number[][] = [];
+        let chars = 0;
+        current.forEach((item, index) => {
+          if (!item.id) return;
+          sliceIds.push(item.id);
+          sliceVectors.push(batch[index]!);
+          chars += item.text.length;
+        });
+        fill.embedded += sliceIds.length;
+        if (!sliceIds.length) continue;
+        await pool.query(
+          `insert into memory_chunk (id, embedding) select * from unnest($1::text[], $2::vector[]) on conflict (id) do nothing`,
+          [sliceIds, sliceVectors.map(asVector)],
+        );
         fill.inserted += sliceIds.length;
         fill.chars += chars;
+      } catch (error) {
+        // A fill slice is only cache fill once the query vector is in hand, so its
+        // failure (embed or insert, deadline abort included) must not cost the turn
+        // its recall: log it with the fill progress, stop filling, and fall through
+        // to the similarity query over whatever is already cached. With no query
+        // vector yet there is nothing to fall through to, so the error propagates
+        // to matchNotes' keyword fallback exactly as before.
+        if (!queryVector) throw error;
+        console.error(
+          `note embeddings failed missing=${fill.missing} embedded=${fill.embedded} inserted=${fill.inserted} chars=${fill.chars}`,
+          error,
+          { missing: fill.missing, embedded: fill.embedded, inserted: fill.inserted, chars: fill.chars },
+        );
+        break;
       }
     }
   } finally {
