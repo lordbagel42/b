@@ -33,7 +33,7 @@ export default defineInstrumentation({
       const output = event.output as { exitCode?: unknown; stdout?: unknown; stderr?: unknown } | string | undefined;
       const exitCode = typeof output === "object" && typeof output?.exitCode === "number" ? output.exitCode : null;
       const failed = event.outcome !== "completed" || (exitCode !== null && exitCode !== 0);
-      await toolSettledLive(event.scope.sessionId, event.idempotencyKey, failed, summary(output, exitCode, event.error));
+      await toolSettledLive(event.scope.sessionId, event.idempotencyKey, failed, summary(output, exitCode, event.error), exitCode);
     },
   },
 });
@@ -53,13 +53,28 @@ function describe(event: InstrumentationEvent<"call.requested">) {
   return typeof command === "string" ? `Run ${command.replace(/\s+/g, " ")}` : event.toolName.replace(/_/g, " ");
 }
 
-// One line of result: the last line a command printed, with its exit code when it failed.
+// The tail of a command's output: its last three non-empty lines, joined on one line and clipped
+// to 300 characters. The exit code rides along separately (toolSettledLive's fifth argument) and
+// the card renders it, so it is not repeated here.
 function summary(output: unknown, exitCode: number | null, error: unknown) {
-  const last = (text: unknown) =>
-    typeof text === "string" ? text.split("\n").map((line) => line.trim()).filter(Boolean).at(-1) ?? null : null;
-  if (error) return last((error as { message?: unknown }).message ?? String(error));
-  if (typeof output === "string") return last(output);
+  const tail = (text: unknown): string | null => {
+    if (typeof text !== "string") return null;
+    const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
+    if (lines.length === 0) return null;
+    const joined = lines.slice(-3).join(" · ");
+    if (joined.length <= 300) return joined;
+    const suffix = "… (clipped)";
+    return `${joined.slice(0, 300 - suffix.length).trimEnd()}${suffix}`;
+  };
+  if (error) {
+    const message = (error as { message?: unknown }).message ?? String(error);
+    if (typeof message !== "string") return tail(String(error));
+    const flat = message.trim().replace(/\s+/g, " ");
+    if (flat.length <= 300) return flat || null;
+    const suffix = "… (clipped)";
+    return `${flat.slice(0, 300 - suffix.length).trimEnd()}${suffix}`;
+  }
+  if (typeof output === "string") return tail(output);
   const { stdout, stderr } = (output ?? {}) as { stdout?: unknown; stderr?: unknown };
-  const line = exitCode ? (last(stderr) ?? last(stdout)) : (last(stdout) ?? last(stderr));
-  return exitCode ? `exit ${exitCode}${line ? ` · ${line}` : ""}` : line;
+  return exitCode ? (tail(stderr) ?? tail(stdout)) : (tail(stdout) ?? tail(stderr));
 }

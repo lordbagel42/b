@@ -1,3 +1,4 @@
+import { activeTurn, turns, type SessionView } from "eve/events";
 import { connectSlackCredentials } from "@vercel/connect/eve";
 import {
   defineSlackRenderer,
@@ -16,6 +17,7 @@ import { NOTHING_OPEN } from "../lib/call-ends";
 import { db } from "../lib/db";
 import { CONTEXT_LINES, decideReply, replyGateEnabled, type ThreadLine } from "../lib/reply-gate";
 import { hasRealContent } from "../lib/reply-text";
+import { refreshSteps, type StepsState } from "../lib/steps-card";
 import { unreadTurns } from "../lib/slack-outbound";
 import { threadRootText } from "../lib/thread-root";
 
@@ -202,6 +204,7 @@ type StreamState = SlackChannelState & {
   replyThreadTs?: string | null;
   statusShownAt?: number;
   threadStatus?: { atMs: number; text: string } | null;
+  steps?: StepsState | null;
 };
 
 const APPEND_INTERVAL_MS = 1000;
@@ -214,6 +217,54 @@ async function slackCall(request: (op: string, body: unknown) => Promise<unknown
   const response = (await request(op, body)) as { ok?: boolean; error?: string };
   if (response.ok === false) throw new Error(`${op} failed: ${response.error ?? "unknown error"}`);
   return response as { ok: true; ts?: string };
+}
+
+// The steps card (lib/steps-card.ts) is a separate message from the reply: one plan block posted
+// into the thread and updated in place, never Slack's streaming chunks. Its handlers below only
+// refresh that card and swallow failures, so the reply stream above renders exactly as before
+// whatever Slack does with the card. slackCall does the checking, since ctx slack.request hands
+// back raw responses for the caller to check.
+function supportedSlackOps(slack: {
+  channelId?: string | null;
+  threadTs?: string | null;
+  request: (op: string, body: unknown) => Promise<unknown>;
+}) {
+  return {
+    channelId: slack.channelId ?? null,
+    threadTs: slack.threadTs ?? null,
+    request: (op: string, body: unknown) => slackCall(slack.request, op, body),
+  };
+}
+
+type StepsRenderContext = {
+  channel: {
+    slack: { channelId?: string | null; threadTs?: string | null; request: (op: string, body: unknown) => Promise<unknown> };
+    state: StreamState;
+  };
+  view: SessionView;
+};
+
+// Call events name no turn in their data (only a callId, and an outcome once settled), so the turn
+// comes from the envelope scope eve stamps on every fact, then the active turn, then the newest
+// turn in the view, so a fact with an empty scope still lands on the turn it belongs to. Turn
+// events carry turnId in their data, which wins when present.
+function eventTurnId(
+  event: { data?: unknown; scope?: { turnId?: unknown } },
+  view: SessionView,
+): string | undefined {
+  const turnId = (event.data as { turnId?: unknown } | undefined)?.turnId;
+  if (typeof turnId === "string" && turnId) return turnId;
+  if (typeof event.scope?.turnId === "string" && event.scope.turnId) return event.scope.turnId;
+  return activeTurn(view)?.turnId ?? turns(view).at(-1)?.turnId;
+}
+
+async function refreshStepsCard(ctx: StepsRenderContext, turnId: string | undefined, force?: boolean) {
+  if (!turnId) return;
+  try {
+    await refreshSteps({ slack: supportedSlackOps(ctx.channel.slack), state: ctx.channel.state, view: ctx.view, turnId, force });
+  } catch (error) {
+    console.warn("[steps] couldn't refresh the step list", error);
+  }
 }
 
 export const nativeStreaming = defineSlackRenderer({
@@ -250,6 +301,16 @@ export const nativeStreaming = defineSlackRenderer({
       const state = ctx.channel.state as StreamState;
       const shownAt = Math.max(state.threadStatus?.atMs ?? 0, state.statusShownAt ?? 0);
       if (Date.now() - shownAt < 90_000) return;
+      await next();
+    },
+    // The steps card follows the calls: refresh it as each one starts and settles, then let eve's
+    // own rendering run. refreshStepsCard never throws, so a card failure cannot touch the reply.
+    async "call.started"(event, ctx, next) {
+      await refreshStepsCard(ctx, eventTurnId(event, ctx.view));
+      await next();
+    },
+    async "call.settled"(event, ctx, next) {
+      await refreshStepsCard(ctx, eventTurnId(event, ctx.view));
       await next();
     },
     async "content.delta"(event, ctx, next) {
@@ -295,6 +356,8 @@ export const nativeStreaming = defineSlackRenderer({
       await next();
     },
     async "content.completed"(event, ctx, next) {
+      // A thinking-only turn makes no calls, so reasoning completing is its cue for a card.
+      if (event.data.kind === "reasoning") await refreshStepsCard(ctx, eventTurnId(event, ctx.view));
       const state = ctx.channel.state as StreamState;
       const stream = state.bStream;
       // A completed part with nothing to read in it ("...", "…") never reaches Slack: a message
@@ -357,6 +420,7 @@ export const nativeStreaming = defineSlackRenderer({
           () => undefined,
         );
       }
+      await refreshStepsCard(ctx, eventTurnId(event, ctx.view), true);
       await next();
     },
   },
