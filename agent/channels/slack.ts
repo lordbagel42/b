@@ -1,4 +1,4 @@
-import { activeTurn, type SessionView } from "eve/events";
+import { activeTurn, turns, type SessionView } from "eve/events";
 import { connectSlackCredentials } from "@vercel/connect/eve";
 import {
   defineSlackRenderer,
@@ -222,7 +222,8 @@ type StepsRenderContext = {
 };
 
 // Call events name no turn in their data (only a callId, and an outcome once settled), so the turn
-// comes from the envelope scope eve stamps on every fact, falling back to the active turn. Turn
+// comes from the envelope scope eve stamps on every fact, then the active turn, then the newest
+// turn in the view, so a fact with an empty scope still lands on the turn it belongs to. Turn
 // events carry turnId in their data, which wins when present.
 function eventTurnId(
   event: { data?: unknown; scope?: { turnId?: unknown } },
@@ -231,7 +232,7 @@ function eventTurnId(
   const turnId = (event.data as { turnId?: unknown } | undefined)?.turnId;
   if (typeof turnId === "string" && turnId) return turnId;
   if (typeof event.scope?.turnId === "string" && event.scope.turnId) return event.scope.turnId;
-  return activeTurn(view)?.turnId;
+  return activeTurn(view)?.turnId ?? turns(view).at(-1)?.turnId;
 }
 
 async function refreshStepsCard(ctx: StepsRenderContext, turnId: string | undefined, force?: boolean) {

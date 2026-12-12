@@ -66,11 +66,11 @@ test("a finished row always shows a duration, and an exit code only when one was
   assert.equal(outputText(noExit), "Done in 1m 30s · overlay 20G 40%");
 });
 
-test("row output clips to 300 characters on one line", () => {
-  const [row] = tasks(render(helper(), [entry({ output: `start\n${"x".repeat(400)}` })]));
+test("row output clips to 420 characters on one line", () => {
+  const [row] = tasks(render(helper(), [entry({ output: "x".repeat(600) })]));
   const text = outputText(row);
   assert.ok(text);
-  assert.equal(text.length, 300);
+  assert.equal(text.length, 420);
   assert.ok(text.endsWith("…"));
   assert.ok(!text.includes("\n"));
 });

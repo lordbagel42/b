@@ -315,7 +315,9 @@ function row(entry: Entry, now: number) {
 }
 
 function richText(text: string) {
-  return { type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: clip(text, 300) }] }] };
+  // 420 leaves room for the row's head ("Done in 3s · exit 0 · ") ahead of a 300-character tail,
+  // so the tail's own "… (clipped)" note survives instead of being pushed off the end.
+  return { type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: clip(text, 420) }] }] };
 }
 
 function duration(ms: number) {
