@@ -30,7 +30,13 @@ export default defineChannel({
         return Response.json({ ok: true, changed: changed.length, ids: changed, scanned });
       }
       const parsed = update.safeParse(await request.json().catch(() => null));
-      if (!parsed.success) return Response.json({ error: `status must be one of ${STATUSES.join(", ")}` }, { status: 400 });
+      if (!parsed.success) {
+        const error =
+          parsed.error.issues[0]?.path[0] === "note"
+            ? "note must be a string of at most 2000 characters"
+            : `status must be one of ${STATUSES.join(", ")}`;
+        return Response.json({ error }, { status: 400 });
+      }
       const report = await setStatus(params.id!, parsed.data.status, parsed.data.note ?? null);
       if (!report) return Response.json({ error: "no such report" }, { status: 404 });
 
@@ -44,7 +50,11 @@ export default defineChannel({
       } catch {
         // The filing conversation has ended; the owner still hears about it.
         const { post, resolve } = await import("../lib/outbound.js");
-        const destination = await resolve({ authenticator: "slack", principalId: process.env.B_OWNER_SLACK_ID, attributes: { role: "owner" } }, "slack", "");
+        const destination = await resolve(
+          { authenticator: "slack", principalId: process.env.B_OWNER_SLACK_ID, attributes: { role: "owner" } },
+          "slack",
+          "",
+        );
         if ("error" in destination) return Response.json({ ok: true, delivered: "none" });
         await post("slack", destination.threadId, ownerUpdate(report), [], "", "a report update");
         return Response.json({ ok: true, delivered: "owner-dm" });
