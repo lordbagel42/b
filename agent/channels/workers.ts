@@ -80,7 +80,15 @@ export default defineChannel<undefined, void, Target>({
       const { name, hidden, kind } = data.capability;
       if (hidden || kind === "control" || name === "worker_update" || name === "think") return;
       const { step } = await import("../lib/worker-card.js");
-      const label = titleFor({ name, kind });
+      // The same title the reply's own step list gives it, and that list reads the call's input: a
+      // worker row built from the name alone said "Running a command on a Satellite" and never which
+      // command, so the card and the report described the same work two different ways.
+      const label = titleFor({
+        name,
+        kind,
+        label: (data.capability as { label?: string }).label,
+        input: data.input,
+      });
       await step(ctx.session.id, data.callId, label[0].toUpperCase() + label.slice(1), null).catch((error) =>
         console.error("worker activity", error),
       );
