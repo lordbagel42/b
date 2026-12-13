@@ -4,7 +4,7 @@ import { SessionNotActiveError } from "eve/sessions";
 
 import type { Auth } from "../lib/workers";
 import { wakeWorkers } from "../lib/worker-delivery";
-import { titleFor } from "../lib/step-labels";
+import { workerTitle } from "../lib/step-labels";
 
 // b's workers (see lib/workers.ts and tools/workers.ts). Each worker is a copy of b in its own
 // session here, started and steered through `receive`. Nobody reads a worker's replies directly:
@@ -80,10 +80,7 @@ export default defineChannel<undefined, void, Target>({
       const { name, hidden, kind } = data.capability;
       if (hidden || kind === "control" || name === "worker_update" || name === "think") return;
       const { step } = await import("../lib/worker-card.js");
-      // The same title the reply's own step list gives it, and that list reads the call's input: a
-      // worker row built from the name alone said "Running a command on a Satellite" and never which
-      // command, so the card and the report described the same work two different ways.
-      const label = titleFor({
+      const label = workerTitle({
         name,
         kind,
         label: (data.capability as { label?: string }).label,

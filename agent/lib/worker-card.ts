@@ -45,8 +45,7 @@ function progressButton(w: Worker) {
   };
 }
 
-// Tool arguments and raw output never enter the timeline. The worker writes milestones
-// specifically for the owner. Keep those and its report out of shared Slack channels.
+// Keep step previews, milestones and reports out of shared Slack channels.
 export function renderWorker(w: Worker, steps: Step[], detail = false, now = Date.now()) {
   const privateView = detail || w.cardThread?.startsWith("slack:D");
   const title = privateView ? w.title : "Background job";
@@ -94,9 +93,11 @@ export function renderGroup(members: { worker: Worker; steps: Step[] }[], now = 
   const head = headline(jobs.map((j) => j.worker));
   const span = Math.max(...jobs.map(({ worker }) => (live(worker) ? now : worker.updatedAt.getTime()) - worker.startedAt.getTime()));
   const blocks: object[] = [{ type: "header", text: plain("Background jobs") }, context(`${head} · ${elapsed(span)}`)];
-  for (const [i, { worker }] of jobs.entries()) {
+  for (const [i, { worker, steps }] of jobs.entries()) {
     const name = privateView ? `*${worker.title}*` : `*Job ${i + 1}*`;
     blocks.push({ type: "section", text: md(`${name}\n${statusLine(worker, now)}`), accessory: progressButton(worker) });
+    const current = privateView && live(worker) && steps.find((s) => s.result === null);
+    if (current) blocks.push(context(clip(current.label, 350)));
     // The answer to a finished job, where the thread is private enough to say it.
     if (privateView && worker.status === "done" && worker.reply) blocks.push(section(clip(worker.reply, 550)));
     if (worker.notice) blocks.push(context(clip(worker.notice, 300)));

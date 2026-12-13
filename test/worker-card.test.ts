@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { cardDue, CARD_HEARTBEAT_MS, progressView, renderGroup, renderWorker, stopRequested } from "../agent/lib/worker-card.ts";
 import { slackCardTarget } from "../agent/lib/slack-bot.ts";
 import { parseSlackThreadId } from "../agent/lib/slack-thread.ts";
+import { workerTitle } from "../agent/lib/step-labels.ts";
 import { workerRow } from "../agent/lib/workers.ts";
 
 const row = (fields: Record<string, unknown>) =>
@@ -116,6 +117,18 @@ const rows = (card: { blocks: object[] }) =>
     text: { text: string };
     accessory: { action_id: string; value: string };
   }[];
+
+test("private cards show the running Bash command and retain it in progress history", () => {
+  const bash = (command: string) => workerTitle({ name: "bash", label: `Run ${command}`, input: { command } });
+  const label = bash("rg -n tokenCount agent");
+  const job = { worker: older, steps: [{ label, result: null, at: new Date(1000) }] };
+  assert.match(JSON.stringify(renderGroup([job])), /\$ rg -n tokenCount agent · In progress/);
+  assert.match(JSON.stringify(renderGroup([job, { worker: newer, steps: [] }])), /\$ rg -n tokenCount agent/);
+  assert.match(JSON.stringify(progressView(older, [{ ...job.steps[0], result: "Exit 0" }])), /\$ rg -n tokenCount agent · Exit 0/);
+  assert.equal(bash("curl --token private"), "Bash");
+  assert.equal(bash("API_KEY=private pnpm test"), "Bash");
+  assert.equal(bash("python3 <<'PY'\nprint('private')\nPY"), "$ python3 <<'PY' …");
+});
 
 test("two jobs in one group render one message with one row each, in start order", () => {
   const card = renderGroup(group, 512000);
@@ -252,7 +265,10 @@ test("a job started in a channel thread gets one card in that thread, keyed to t
     triggeringMessageTs: "1797128992.882919",
   });
   assert.equal(again!.group, target!.group);
-  const one = renderGroup([{ worker: row({ id: "w-a", status: "working", card_thread: target!.thread, card_group: target!.group }), steps }], 60000);
+  const one = renderGroup(
+    [{ worker: row({ id: "w-a", status: "working", card_thread: target!.thread, card_group: target!.group }), steps }],
+    60000,
+  );
   assert.equal(one.blocks.filter((b) => (b as { type: string }).type === "header").length, 1);
   assert.match(one.text, /^Background job · Running/);
 });

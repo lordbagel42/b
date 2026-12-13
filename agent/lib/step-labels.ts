@@ -107,6 +107,17 @@ function safe(text: string): string {
   return SECRET.test(detail) ? "" : detail;
 }
 
+// Only private worker timelines show shell arguments. Never fall back to an unfiltered Eve label.
+export function workerTitle(call: Parameters<typeof titleFor>[0]): string {
+  if (call.name !== "bash") return titleFor(call);
+  const command = (call.input as { command?: unknown } | null)?.command;
+  if (typeof command !== "string" || !command.trim()) return "Bash";
+  const [first, rest] = command.trim().split(/[\r\n]/, 2);
+  const sensitive = /(?:^|[\s;|&])\w+=|:\/\/\S+@|--user\b|gh[pousr]_|github_pat_|xox[baprs]-|\bsk-|PRIVATE KEY/i;
+  if (SECRET.test(first) || sensitive.test(first) || /\s-[uHp]\b/.test(first)) return "Bash";
+  return clip(`$ ${first}${rest === undefined ? "" : " …"}`, 80);
+}
+
 /** The step's title: a phrase for known tools, eve's label otherwise, clipped to one short line. */
 export function titleFor(call: { name: string; label?: string; kind?: string; input?: unknown }): string {
   const label = typeof call.label === "string" ? call.label.trim().replace(/\s+/g, " ") : "";
