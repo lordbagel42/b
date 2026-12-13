@@ -163,6 +163,32 @@ export async function readReactedMessage(slack: SlackApi, channelId: string, ts:
   return { message, threadTs, threadRootText };
 }
 
+/** The owner's Slack account as a reader, or undefined before they sign in (lib/slack-user.ts). */
+export async function ownerReader(): Promise<SlackApi | undefined> {
+  const { ownerSlackToken, slackApiWithToken } = await import("./slack-user.js");
+  const token = await ownerSlackToken();
+  return token ? slackApiWithToken(token) : undefined;
+}
+
+/**
+ * readReactedMessage as b's bot, then as the owner when the bot can't see the message: the owner's
+ * reactions reach b from every conversation they're in, including channels b was never added to.
+ * `reader` is whichever account read it, for the follow-up reads in the same conversation.
+ */
+export async function readAsBotOrOwner(
+  slack: SlackApi,
+  channelId: string,
+  ts: string,
+  owner: () => Promise<SlackApi | undefined> = ownerReader,
+) {
+  const asBot = await readReactedMessage(slack, channelId, ts);
+  if (asBot.message) return { ...asBot, reader: slack };
+  const asOwner = await owner();
+  if (!asOwner) return { ...asBot, reader: slack };
+  const read = await readReactedMessage(asOwner, channelId, ts);
+  return read.message ? { ...read, reader: asOwner } : { ...asBot, reader: slack };
+}
+
 export async function authorName(slack: SlackApi, message: SlackMessagePayload | undefined) {
   const name = message?.username || message?.bot_profile?.name;
   if (name) return name;
@@ -249,6 +275,7 @@ export async function handleBugReaction(input: {
   claim?: (channelId: string, ts: string) => Promise<boolean>;
   finish?: (channelId: string, ts: string, reportId: string | null) => Promise<void>;
   file?: typeof submitReport;
+  owner?: () => Promise<SlackApi | undefined>;
 }): Promise<BugReactionResult> {
   const owner = input.ownerId ?? ownerSlackId;
   const target = bugReactionTarget(input.event, owner);
@@ -264,14 +291,14 @@ export async function handleBugReaction(input: {
   let text = "";
   let link: string | undefined;
   try {
-    const { message, threadTs, threadRootText } = await readReactedMessage(input.slack, target.channelId, target.ts);
+    const { message, threadTs, threadRootText, reader } = await readAsBotOrOwner(input.slack, target.channelId, target.ts, input.owner);
     const content = {
       channelId: target.channelId,
       ts: target.ts,
       text: message?.text ?? "",
       authorId: message?.user,
       authorName: await authorName(input.slack, message),
-      permalink: await permalink(input.slack, target.channelId, target.ts),
+      permalink: await permalink(reader, target.channelId, target.ts),
       threadTs,
       threadRootText,
     };

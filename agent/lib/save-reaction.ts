@@ -12,7 +12,7 @@
 import type { SlackEventSendFn } from "eve/channels/slack";
 
 import { ownerSlackId, slackAuth } from "./owner.js";
-import { authorName, call, permalink, readReactedMessage, type SlackApi, type SlackMessagePayload } from "./bug-reaction.js";
+import { authorName, call, permalink, readAsBotOrOwner, type SlackApi, type SlackMessagePayload } from "./bug-reaction.js";
 
 export const SAVE_REACTION = "b-save";
 
@@ -69,11 +69,17 @@ export function savedMessageText(m: SavedMessage): string {
 export type SaveReactionResult = { status: "ignored" } | { status: "sent" };
 
 /** Reads the reacted message (or thread) and starts a turn with it in the owner's DM. */
-export async function handleSaveReaction(input: { event: Record<string, unknown>; slack: SlackApi; send: Send; ownerId?: string }) {
+export async function handleSaveReaction(input: {
+  event: Record<string, unknown>;
+  slack: SlackApi;
+  send: Send;
+  ownerId?: string;
+  reader?: () => Promise<SlackApi | undefined>;
+}) {
   const owner = input.ownerId ?? ownerSlackId;
   const target = saveReactionTarget(input.event, owner);
   if (!target || !owner) return { status: "ignored" } satisfies SaveReactionResult;
-  await sendToB({ ...target, slack: input.slack, send: input.send, owner });
+  await sendToB({ ...target, slack: input.slack, send: input.send, owner, reader: input.reader });
   return { status: "sent" } satisfies SaveReactionResult;
 }
 
@@ -88,7 +94,13 @@ type Shortcut = {
   message?: { ts: string; text: string; userId?: string };
 };
 
-export async function handleSaveShortcut(input: { shortcut: Shortcut; slack: SlackApi; send: Send; ownerId?: string }) {
+export async function handleSaveShortcut(input: {
+  shortcut: Shortcut;
+  slack: SlackApi;
+  send: Send;
+  ownerId?: string;
+  reader?: () => Promise<SlackApi | undefined>;
+}) {
   const owner = input.ownerId ?? ownerSlackId;
   const { shortcut } = input;
   if (shortcut.type !== "message_action" || shortcut.callbackId !== SAVE_SHORTCUT)
@@ -97,7 +109,15 @@ export async function handleSaveShortcut(input: { shortcut: Shortcut; slack: Sla
     return { status: "ignored" } satisfies SaveReactionResult;
   // Slack puts the message in the shortcut itself, so it still arrives when b can't read the channel.
   const { ts, text, userId } = shortcut.message;
-  await sendToB({ channelId: shortcut.channelId, ts, slack: input.slack, send: input.send, owner, fallback: { ts, text, user: userId } });
+  await sendToB({
+    channelId: shortcut.channelId,
+    ts,
+    slack: input.slack,
+    send: input.send,
+    owner,
+    fallback: { ts, text, user: userId },
+    reader: input.reader,
+  });
   return { status: "sent" } satisfies SaveReactionResult;
 }
 
@@ -108,13 +128,14 @@ async function sendToB(input: {
   send: Send;
   owner: string;
   fallback?: SlackMessagePayload;
+  reader?: () => Promise<SlackApi | undefined>;
 }) {
   const { channelId, ts, slack, owner } = input;
-  const read = await readReactedMessage(slack, channelId, ts);
+  const read = await readAsBotOrOwner(slack, channelId, ts, input.reader);
   const message = read.message ?? input.fallback;
-  const { threadTs, threadRootText } = read;
+  const { threadTs, threadRootText, reader } = read;
   const isRoot = !!message && (message.reply_count ?? 0) > 0 && (!threadTs || threadTs === ts);
-  const messages = isRoot ? await threadMessages(slack, channelId, ts) : [];
+  const messages = isRoot ? await threadMessages(reader, channelId, ts) : [];
   const chosen = messages.length > 0 ? messages : message ? [message] : [];
 
   // One users.info call per author, not per message.
@@ -134,7 +155,7 @@ async function sendToB(input: {
   await input.send(
     savedMessageText({
       channelId,
-      permalink: await permalink(slack, channelId, ts),
+      permalink: await permalink(reader, channelId, ts),
       lines,
       thread: messages.length > 1,
       threadRootText: isRoot ? undefined : threadRootText,

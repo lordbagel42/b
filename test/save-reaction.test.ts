@@ -101,7 +101,7 @@ test("the shortcut sends the message from its payload when b can't read the chan
   responses["conversations.history"] = () => ({ ok: false, error: "not_in_channel" });
   responses["conversations.replies"] = () => ({ ok: false, error: "not_in_channel" });
 
-  assert.deepEqual(await handleSaveShortcut({ shortcut: shortcut(), slack, send }), { status: "sent" });
+  assert.deepEqual(await handleSaveShortcut({ shortcut: shortcut(), slack, send, reader: async () => undefined }), { status: "sent" });
 
   const { message, options } = sent[0]!;
   assert.match(message, /sam: lunch at noon\?/);
@@ -117,4 +117,40 @@ test("the shortcut ignores guests, other shortcuts, and global shortcuts", async
     assert.deepEqual(await handleSaveShortcut({ shortcut: s, slack, send }), { status: "ignored" });
   }
   assert.equal(sent.length, 0);
+});
+
+test("when b can't see the channel, the reaction reads the thread with the owner's own account", async () => {
+  responses["conversations.history"] = () => ({ ok: false, error: "not_in_channel" });
+  responses["conversations.replies"] = () => ({ ok: false, error: "not_in_channel" });
+  responses["chat.getPermalink"] = () => ({ ok: false, error: "channel_not_found" });
+  const asOwner: string[] = [];
+  const thread = [
+    { ts: "300.1", user: "U_SAM", text: "who has the keys?", reply_count: 1, thread_ts: "300.1" },
+    { ts: "300.2", user: "U_ANA", text: "me", thread_ts: "300.1" },
+  ];
+  const ownerApi = {
+    async request(op: string, body: unknown) {
+      asOwner.push(op);
+      const b = body as Record<string, unknown>;
+      if (op === "conversations.history") return { ok: true, messages: [thread[0]] };
+      if (op === "conversations.replies") return { ok: true, messages: b.latest ? [thread[0]] : thread };
+      if (op === "chat.getPermalink") return { ok: true, permalink: "https://hc.slack.com/archives/C777/p3001" };
+      return { ok: false };
+    },
+  };
+
+  await handleSaveReaction({
+    event: reaction({ item: { type: "message", channel: "C777", ts: "300.1" } }),
+    slack,
+    send,
+    reader: async () => ownerApi,
+  });
+
+  const { message, options } = sent[0]!;
+  assert.match(message, /sam: who has the keys\?/);
+  assert.match(message, /ana: me/);
+  assert.match(message, /Link: https:\/\/hc\.slack\.com\/archives\/C777\/p3001/);
+  // The DM to the owner still goes through b's bot.
+  assert.deepEqual(options.target, { channelId: "D_OWNER" });
+  assert.ok(!asOwner.includes("conversations.open"));
 });
