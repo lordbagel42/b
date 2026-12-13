@@ -28,6 +28,7 @@ import { NOTHING_OPEN } from "../lib/call-ends";
 import { db } from "../lib/db";
 import { CONTEXT_LINES, decideReply, replyGateEnabled, type ThreadLine } from "../lib/reply-gate";
 import { hasRealContent } from "../lib/reply-text";
+import { recentChannelContext } from "../lib/slack-channel-context";
 import { personId, resolveMentions } from "../lib/slack-mentions";
 import { stepsEnabled, turnPlan } from "../lib/steps-card";
 import {
@@ -296,6 +297,20 @@ export async function accept(ctx: SlackInboundMessageContext, message: SlackMess
   const unread = await unreadTurns(message.channelId, message.threadTs);
   const context = !ctx.edit && held?.since === since ? held.lines : [];
   if (unread) context.push(unread.notice);
+  // A person's mention also gets the channel's other recent threads as quoted background: any
+  // channel for the owner, public channels only for anyone else (lib/slack-channel-context.ts).
+  if (kind === "mention" && !sender.isBot && !ctx.edit) {
+    const background = await recentChannelContext({
+      request,
+      channelId: message.channelId,
+      triggerTs: message.ts,
+      threadTs: message.threadTs || undefined,
+      fromOwner: userId === ownerId,
+      ownerId,
+      nameOf: async (id) => (await profile(ctx, id)).name,
+    });
+    if (background) context.push(background);
+  }
   return {
     auth: sender.isBot ? botAuth(userId) : slackAuth(userId),
     guidance: await guidanceFor(ctx, message, userId, sender.isBot ? botSenderName(message) : undefined),
