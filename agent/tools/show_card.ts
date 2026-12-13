@@ -1,6 +1,8 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
+import { postCardWithFallback } from "../lib/card-post";
+import { repairSpec } from "../lib/card-spec";
 import { isOwner } from "../lib/owner";
 
 const element = z.object({
@@ -29,13 +31,14 @@ export default defineTool({
 A list of four or more things, or anything with more than two fields per item, goes on a \`publish_page\` page instead: post that link with one short line.
 
 Give a flat list of elements. The first element must be the root Card; children reference other elements by id.
+Every element you list is drawn, even if you do not name it as a child of the Card.
 
 Components and props:
 - Card { title?, subtitle?, imageUrl? }: the root. Children: anything below.
 - Section {}: groups children.
 - Text { content (markdown), style?: "plain" | "bold" | "muted" }
 - Fields {}: grid of Field children. Field { label, value }
-- Table { headers: string[], rows: (string|number)[][], align?: ("left"|"center"|"right")[], caption? }: at most 1 per card. The rows post as lines of text, first cell bold and the rest labelled with their header, so keep cells short (a table is for a handful of rows, not a report).
+- Table { headers: string[], rows: (string|number)[][], align?: ("left"|"center"|"right")[], caption? }: at most 1 per card. Keep cells short (a table is for a handful of rows, not a report).
 - Chart { title, chart }: at most 2 per card. chart is { type: "pie", segments: [{ label, value }] } or { type: "bar"|"line"|"area", categories: string[], series: [{ name, values: number[] }], xLabel?, yLabel? }.
 - Divider {}
 - Image { url, alt }
@@ -80,25 +83,33 @@ Text and Field content takes Slack markdown, so name a channel as <#C08T6CY7S10>
         elements.map(({ type, props, children }, index) => [ids[index]!, { type, props, children: children ?? [] }]),
       ),
     };
+    // Repair before rendering or reading the card as text: every listed element is drawn even if
+    // the root Card listed no children (the bug that posted title and subtitle only), and Tables
+    // are evened out to their header length before Slack can refuse them.
+    const repairedSpec = repairSpec(spec);
     let card;
     try {
       // Slack degrades extra tables and charts instead of rejecting them, so reject them here.
-      card = toCard(spec, { limits: { tables: 1, charts: 2 } });
+      card = toCard(repairedSpec, { limits: { tables: 1, charts: 2 } });
     } catch (error) {
       if (error instanceof CardSpecError) return { posted: false, issues: error.issues };
       throw error;
     }
 
     const bot = await slackBot();
-    // Slack draws no table block for a card here: the message arrives with its title, its subtitle
-    // and nothing else (bug report r_fe6ed27517, 2026-12-13). Rows post as text instead (lib/cards.ts).
-    const { tablesAsText } = await import("../lib/cards.js");
-    const postable = { ...card, children: tablesAsText(card.children) };
-    const message = await bot.thread(threadId).post(postable);
+    // The card posts through the Chat SDK exactly as built: the Slack adapter turns it into native
+    // blocks, Table and Chart included. If Slack refuses the card, the text fallback posts instead.
+    const { cardText, rememberPost } = await import("../lib/slack-outbound.js");
+    const text = cardText(repairedSpec);
+    const result = await postCardWithFallback({
+      postCard: () => bot.thread(threadId).post(card),
+      postText: (text) => bot.thread(threadId).post(text),
+      text,
+    });
+    if (!result.ok) return { posted: false, issues: [result.error] };
     // The card is its own message in the conversation, so the next turn over it has to know what it
     // said. Its words go in the record, not its layout (lib/slack-outbound.ts).
-    const { cardText, rememberPost } = await import("../lib/slack-outbound.js");
-    await rememberPost({ threadId, ts: message.id, text: cardText(spec), source: "a card you posted" });
-    return { posted: true, messageId: message.id };
+    await rememberPost({ threadId, ts: result.id, text: cardText(repairedSpec), source: "a card you posted" });
+    return result.fallback ? { posted: true, messageId: result.id, fallback: true } : { posted: true, messageId: result.id };
   },
 });
