@@ -12,6 +12,7 @@ import { finishReply, markReply, type ReplyClock } from "../lib/performance";
 
 import { ownerSlackId as ownerId, repliesAllowed, slackAuth } from "../lib/owner";
 import { handleBugReaction } from "../lib/bug-reaction";
+import { handleSaveReaction, handleSaveShortcut } from "../lib/save-reaction";
 import { nameSatelliteField } from "../lib/approval-card";
 import { STALE_CARD_NOTE, staleCard } from "../lib/card-age";
 import {
@@ -767,10 +768,16 @@ export default slackChannel({
   // Only allowed people answer approvals and questions, under the same identity as their messages.
   onAnswers: (_ctx, submission) => (repliesAllowed(submission.user.id) ? { auth: slackAuth(submission.user.id) } : null),
   // Raw Events API callbacks no message hook handles. The owner's :bug: reaction on any message
-  // files it through report_issue's path (lib/bug-reaction.ts). eve has already verified the Slack
-  // signature and answered Slack by the time this runs, so a slow report never triggers a retry.
+  // files it through report_issue's path (lib/bug-reaction.ts), and :b-save: sends the message or
+  // thread to b in their DM (lib/save-reaction.ts). eve has already verified the Slack signature and
+  // answered Slack by the time this runs, so a slow handler never triggers a retry.
   async onEvent(ctx, event) {
     await handleBugReaction({ event, slack: ctx.slack });
+    await handleSaveReaction({ event, slack: ctx.slack, send: ctx.send });
+  },
+  // The "Send to b" message shortcut does what :b-save: does. `send` here comes from patches/eve.patch.
+  async onShortcut(shortcut, ctx) {
+    await handleSaveShortcut({ shortcut, slack: ctx.slack, send: ctx.send });
   },
   async onView(event, ctx) {
     if (event.type !== "submit" || event.callbackId !== "b_worker_input" || !ownerId || event.user.id !== ownerId) return;

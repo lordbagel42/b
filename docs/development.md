@@ -61,7 +61,8 @@ Most modules bootstrap their own schema through [db.ts](../agent/lib/db.ts), onc
 | `execution/catalog/catalog-tools.js` | Catalog call schema requires a name and input object, including `{}` for a no-argument tool. |
 | `execution/hitl/intake.js`, `harness/hitl/sign-ins.js` | Steering with another message can withdraw a pending sign-in without treating it as a refusal; a later attempt can prompt again. |
 | `execution/session/{entry,owner-boot,timeout-control,timeout,workflow-host}.js` | Direct personal chats have a three-hour idle limit and 24-hour absolute cap across handoffs. Other sessions retain the normal timeout. See [timer tests](../test/chat-session-timeout.test.ts). |
-| `public/channels/slack/{api,interactions,slackChannel}.js` | Top-level DMs share a conversation while threads stay separate; status updates and interaction routing respect DM context. |
+| `public/channels/slack/{api,interactions,slackChannel}.js` | Top-level DMs share a conversation while threads stay separate, including proactive sends to a DM without a thread; status updates and interaction routing respect DM context. |
+| `public/channels/slack/{interactions,slackChannel}.js`, `slackChannel.d.ts` | `onShortcut` gets the same `send` as `onEvent`, which the "Send to b" shortcut uses ([save-reaction](../agent/lib/save-reaction.ts)). |
 | `public/channels/slack/{connections,defaults,sign-in-cancel}.js` | Deliver sign-ins privately, settle or remove prompts, and distinguish cancellation from failed authorization. |
 
 Before upgrading, compare `rg '^diff --git' patches/eve.patch` with this list. Drop a change only after confirming equivalent upstream behavior. Refresh the patch and lock together, reinstall frozen, then run `pnpm verify`. The install checks applicability; tests still need to cover the behavior.

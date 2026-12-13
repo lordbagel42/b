@@ -103,18 +103,19 @@ export function reportDetails(m: ReactedMessageContent): string {
   return lines.join("\n").slice(0, 8000);
 }
 
-type SlackApi = { request: (operation: string, body: unknown) => Promise<unknown> };
+export type SlackApi = { request: (operation: string, body: unknown) => Promise<unknown> };
 
-type SlackMessagePayload = {
+export type SlackMessagePayload = {
   ts?: string;
   text?: string;
   user?: string;
   username?: string;
   bot_profile?: { name?: string };
   thread_ts?: string;
+  reply_count?: number;
 };
 
-async function call(slack: SlackApi, operation: string, body: unknown) {
+export async function call(slack: SlackApi, operation: string, body: unknown) {
   const response = (await slack.request(operation, body)) as { ok?: boolean; error?: string } & Record<string, unknown>;
   if (response?.ok !== true) throw new Error(`Slack ${operation} failed: ${response?.error ?? "unknown error"}`);
   return response;
@@ -162,7 +163,7 @@ export async function readReactedMessage(slack: SlackApi, channelId: string, ts:
   return { message, threadTs, threadRootText };
 }
 
-async function authorName(slack: SlackApi, message: SlackMessagePayload | undefined) {
+export async function authorName(slack: SlackApi, message: SlackMessagePayload | undefined) {
   const name = message?.username || message?.bot_profile?.name;
   if (name) return name;
   const userId = message?.user;
@@ -178,7 +179,7 @@ async function authorName(slack: SlackApi, message: SlackMessagePayload | undefi
   }
 }
 
-async function permalink(slack: SlackApi, channelId: string, ts: string) {
+export async function permalink(slack: SlackApi, channelId: string, ts: string) {
   try {
     const data = (await call(slack, "chat.getPermalink", { channel: channelId, message_ts: ts })) as { permalink?: string };
     return data.permalink;
