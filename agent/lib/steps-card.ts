@@ -310,6 +310,16 @@ export type StepChunk =
   | { type: "task_update"; id: string; title: string; status: "in_progress" | "complete" | "error"; details?: string; output?: string };
 
 /**
+ * A row's status in a list that is no longer live. Slack sets any task still pending or in_progress to
+ * `error` when a stream stops, and one `error` row reddens the whole plan (the warning triangle on a
+ * message that posted fine), so a stopped stream settles every row that is not a real failure. While
+ * the list is live the rows stay as they are, because that is the work actually in flight.
+ */
+function shownStatus(status: StepStatus, running: boolean): StepStatus {
+  return !running && status !== "error" ? "complete" : status;
+}
+
+/**
  * The live form of the step list: the plan title first, then one task_update per row, which Slack
  * matches to its existing row by id. Chunk rows carry plain strings where blocks carry rich text,
  * and a chunk has no `pending` status, so a queued step shows as in progress.
@@ -321,11 +331,12 @@ export function planChunks(
 ): StepChunk[] {
   const chunks: StepChunk[] = [{ type: "plan_update", title: planTitle(steps, timing, tokens) }];
   for (const step of steps.slice(-MAX_ROWS)) {
+    const status = shownStatus(step.status, timing.running);
     chunks.push({
       type: "task_update",
       id: step.id,
       title: clip(step.title, 150),
-      status: step.status === "pending" ? "in_progress" : step.status,
+      status: status === "pending" ? "in_progress" : status,
       ...(step.details && { details: clip(step.details, 400) }),
       ...(step.output && { output: clip(step.output, 400) }),
     });
@@ -350,7 +361,7 @@ export function planMessage(
       type: "task_card",
       task_id: step.id,
       title: flatten(step.title),
-      status: step.status,
+      status: shownStatus(step.status, timing.running),
     };
     if (step.details) task.details = richText(step.details);
     if (step.output) task.output = richText(step.output);
