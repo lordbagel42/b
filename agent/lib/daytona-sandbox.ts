@@ -1,8 +1,7 @@
 // An eve sandbox provider that runs a session's commands and files on a Daytona sandbox.
 //
-// Picked by B_SANDBOX_PROVIDER=daytona in agent/sandbox.ts; Vercel Sandbox stays the default, so this
-// file is inert unless that variable says otherwise (and eve records the provider it prepared the
-// template with, so the variable has to be set where `eve build` runs as well as on the deployment).
+// b's only sandbox provider (agent/sandbox.ts). It reads DAYTONA_API_KEY, which `eve build` needs as
+// much as the deployment does, since the build is what prepares the template.
 //
 // One Daytona sandbox per eve session, named from the session id. A template snapshot, built once per
 // template key during `eve build`, carries the seeded workspace, the skills, and whatever the authored
@@ -110,8 +109,8 @@ export interface DaytonaSandboxOptions {
   /** Tests, and anything with its own client, pass one; production loads @daytona/sdk on first use. */
   readonly client?: () => Promise<DaytonaClient>;
   /**
-   * Runs inside the template, after the workspace and skills are in place: the same authored hook
-   * `DefaultSandbox.environment({ prepare })` takes, so both providers install Chromium the same way.
+   * Runs inside the template, after the workspace and skills are in place, such as installing
+   * agent-browser and its Chromium.
    */
   readonly prepare?: (session: ShellRunner) => Promise<void> | void;
   /** Goes into the template name, so a changed prepare (a new agent-browser) rebuilds the snapshot. */
