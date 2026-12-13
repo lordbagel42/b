@@ -1,7 +1,7 @@
 import { parseSlackThreadId } from "./slack-thread.js";
 import { getWorker, workerDb, workerEnv, workerRow, type Worker } from "./workers.js";
 
-type Step = { label: string; result: string | null; at: Date };
+type Step = { label: string; result: string | null; at: Date; thinking?: string | null };
 const plain = (text: string) => ({ type: "plain_text", text });
 const section = (text: string) => ({ type: "section", text: plain(text) });
 const context = (text: string) => ({ type: "context", elements: [plain(text)] });
@@ -44,6 +44,10 @@ export function renderWorker(w: Worker, steps: Step[], detail = false, now = Dat
       const when = elapsed(s.at.getTime() - w.startedAt.getTime());
       const result = s.result === "update" ? "" : ` · ${s.result ?? (live ? "In progress" : "No result recorded")}`;
       blocks.push(context(`${when}   ${clip(s.label, 350)}${result}`));
+      // Why it ran that: the reasoning of the model run that asked for the step, under the step it
+      // explains. Every view of the timeline (the card's current step, "See progress", the modal)
+      // walks this same loop, so they never disagree about what a step was for.
+      if (s.thinking) blocks.push(context(clip(s.thinking, 350)));
     }
   } else if (!steps.length && w.status === "working") blocks.push(section("Starting work…"));
   if (w.notice) blocks.push(context(w.notice));
@@ -74,25 +78,36 @@ export function renderWorker(w: Worker, steps: Step[], detail = false, now = Dat
 export async function stepsFor(w: Worker) {
   const { rows } = await (
     await workerDb()
-  ).query<Step>(`select label,result,at from b_worker_step where worker_id=$1 and turn_key=$2 order by at desc limit 20`, [
+  ).query<Step>(`select label,result,at,thinking from b_worker_step where worker_id=$1 and turn_key=$2 order by at desc limit 20`, [
     w.id,
     w.turnKey,
   ]);
   return rows;
 }
 
-export async function step(session: string, key: string, label: string | null, result: string | null) {
+// A step is opened when its call is requested and gains its result and reasoning as the call runs:
+// the reasoning arrives once the run's stream has ended, which is before the call is cleared to run.
+export async function step(
+  session: string,
+  key: string,
+  label: string | null,
+  result: string | null,
+  thinking: string | null = null,
+) {
   const db = await workerDb();
   const { rows } = await db.query(
     `with changed as (
-    insert into b_worker_step (worker_id,turn_key,step_id,label,result)
-    select id,turn_key,$2,coalesce($3,'Tool'),$4 from b_worker where session_id=$1 and turn_key is not null and env=$5
+    insert into b_worker_step (worker_id,turn_key,step_id,label,result,thinking)
+    select id,turn_key,$2,coalesce($3,'Tool'),$4,$6 from b_worker where session_id=$1 and turn_key is not null and env=$5
       and status in ('working','waiting') and ($3::text is not null or exists (
         select 1 from b_worker_step s where s.worker_id=b_worker.id and s.turn_key=b_worker.turn_key and s.step_id=$2))
-    on conflict(worker_id,turn_key,step_id) do update set result=excluded.result where b_worker_step.result is null and excluded.result is not null
+    on conflict(worker_id,turn_key,step_id) do update
+      set result=coalesce(b_worker_step.result,excluded.result), thinking=coalesce(b_worker_step.thinking,excluded.thinking)
+      where (b_worker_step.result is null and excluded.result is not null)
+        or (b_worker_step.thinking is null and excluded.thinking is not null)
     returning worker_id)
     update b_worker set updated_at=now() from changed where id=changed.worker_id returning id,card_thread`,
-    [session, key, label, result, workerEnv],
+    [session, key, label, result, workerEnv, thinking],
   );
   if (rows[0]?.card_thread) await refreshCard(rows[0].id, result === "update");
 }

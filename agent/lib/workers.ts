@@ -33,6 +33,7 @@ const db = () =>
      create table if not exists b_worker_step (
        worker_id text not null references b_worker(id), turn_key text not null, step_id text not null,
        label text not null, result text, at timestamptz not null default now(), primary key(worker_id,turn_key,step_id));
+     alter table b_worker_step add column if not exists thinking text;
      create table if not exists b_worker_input (
        id text primary key, worker_id text not null references b_worker(id), turn_key text not null, guidance text,
        created_at timestamptz not null default now(), completed_at timestamptz);
