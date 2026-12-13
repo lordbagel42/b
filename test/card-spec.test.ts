@@ -186,3 +186,20 @@ test("an empty spec and a spec with one element both survive", () => {
   assert.deepEqual(one.elements.card?.children, []);
   assert.deepEqual(one.elements.card?.props, { title: "Just a title" });
 });
+
+test("body text written as a Card or Section prop renders as a Text block below the title", async () => {
+  const { toCard } = await import("@json-render/chat");
+  const { cardToBlockKit } = await import("@chat-adapter/slack");
+  const spec: CardSpec = {
+    root: "card",
+    elements: {
+      card: { type: "Card", props: { title: "hi niko", text: "this is step two: title plus some text" }, children: ["s"] },
+      s: { type: "Section", props: { content: "inside a section" }, children: [] },
+    },
+  };
+  const blocks = cardToBlockKit(toCard(repairSpec(spec)));
+  assert.deepEqual(
+    blocks.map((block: any) => block.text?.text),
+    ["hi niko", "this is step two: title plus some text", "inside a section"],
+  );
+});
