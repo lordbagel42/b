@@ -8,7 +8,7 @@ import * as repo from "../lib/memory-repo";
 import { rememberPersonName } from "../lib/slack-mentions";
 import { isOwner } from "../lib/owner";
 import { onlyText, saidIn, textOf } from "../lib/said";
-import { guardSql, runReadOnly } from "../lib/sql-guard";
+import { MAX_CHARS, guardSql } from "../lib/sql-guard";
 import * as transcripts from "../lib/transcripts";
 import { mark, markRecallEnd, markRecallStart } from "../lib/turn-clock";
 
@@ -770,7 +770,7 @@ const provider = defineMemoryProvider({
 
       describe_log: defineTool({
         description:
-          "List the tables and columns in the transcript log database, with row estimates, the exact transcript bounds, and two sample transcript rows. Run this before query_log so the SQL names real tables and columns.",
+          "List the transcript log's tables and columns, with row estimates, the exact transcript bounds, and two sample transcript rows. Run this before query_log so the SQL names real columns.",
         inputSchema: z.object({}),
         async execute() {
           return transcripts.describeLog();
@@ -779,7 +779,7 @@ const provider = defineMemoryProvider({
 
       query_log: defineTool({
         description:
-          "Run a read-only SQL query over the transcript log database. Single SELECT or WITH only, no parameters, and runs in a read-only transaction that is always rolled back with a 5 second timeout. Run describe_log first to list the tables and columns.",
+          "Run a read-only SQL query over the transcript log (b_transcript, and b_recall_use for recall usage). Single SELECT or WITH only, no parameters, other tables are refused, and it runs read-only with a 5 second timeout. Run describe_log first to list the columns.",
         inputSchema: z.object({
           sql: z.string().min(1).describe("One SELECT or WITH query, no parameters"),
           limit: z.number().int().min(1).max(200).default(50),
@@ -787,14 +787,10 @@ const provider = defineMemoryProvider({
         async execute(input) {
           const guarded = guardSql(input.sql);
           if (!guarded.ok) return { error: guarded.error };
-          // the transcript schema is owned by lib/transcripts.ts, so this pool name only needs a harmless idempotent schema to obtain the shared pool.
-          const { db } = await import("../lib/db");
           try {
-            const pool = await db("transcript-query", "SELECT 1");
-            const rows = await runReadOnly(pool, guarded.sql, input.limit);
-            const json = JSON.stringify(rows);
-            return json.length > 20_000
-              ? `${json.slice(0, 20_000)}\n... (cut at 20000 characters; narrow the query with filters, aggregates, or a lower limit)`
+            const json = await transcripts.queryLog(guarded.sql, input.limit);
+            return json.length > MAX_CHARS
+              ? `${json.slice(0, MAX_CHARS)}\n... (cut at ${MAX_CHARS} characters; narrow the query with filters, aggregates, or a lower limit)`
               : json;
           } catch (error) {
             return { error: `query failed: ${(error as Error).message}`.slice(0, 300) };
@@ -845,7 +841,12 @@ const provider = defineMemoryProvider({
         },
       }),
     };
-    if (trusted(ctx.session.auth.current)) return tools;
+    const caller = ctx.session.auth.current;
+    // Raw SQL over the log only where the owner typed the turn, or b's own schedules. Delegated turns
+    // (email, webhooks, MCP, voice, SMS, workers) carry text anyone can write, so they don't get it.
+    if (caller && (isScheduleAuth(caller) || (isOwner(caller) && !caller.attributes.via))) return tools;
+    const { describe_log: _describe, query_log: _query, ...rest } = tools;
+    if (trusted(caller)) return rest;
     const { read, search_notes, history } = tools;
     return { read, search_notes, history };
   },

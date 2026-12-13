@@ -3,6 +3,8 @@
 
 import type { Pool } from "pg";
 
+import { LOG_TABLES, runReadOnly } from "./sql-guard.js";
+
 let pool: Promise<Pool> | undefined;
 
 async function db() {
@@ -31,6 +33,7 @@ async function db() {
       );
       CREATE INDEX IF NOT EXISTS b_transcript_search ON b_transcript USING gin (search);
       CREATE INDEX IF NOT EXISTS b_transcript_created ON b_transcript (created_at);
+      CREATE INDEX IF NOT EXISTS b_transcript_session ON b_transcript (session_id, id);
       -- Which app a line came from (slack, imessage, whatsapp, voice, ...), so b can find
       -- "our iMessage conversation". Older rows take it from the session's speaker.
       ALTER TABLE b_transcript ADD COLUMN IF NOT EXISTS app text;
@@ -258,8 +261,9 @@ export async function describeLog() {
      FROM information_schema.columns col
      JOIN pg_class c ON c.relname = col.table_name
      JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE col.table_schema = 'public' AND n.nspname = 'public' AND c.relkind = 'r'
+     WHERE col.table_schema = 'public' AND n.nspname = 'public' AND c.relkind = 'r' AND c.relname = ANY($1)
      ORDER BY c.relname, col.ordinal_position`,
+    [LOG_TABLES],
   );
   const tables = new Map<string, { table: string; rows: number; columns: string[] }>();
   for (const row of columnRows) {
@@ -291,6 +295,11 @@ export async function describeLog() {
 }
 
 // one session read back verbatim by row id, because paging needs stable anchors rather than timestamps that can tie.
+/** query_log: a guardSql-checked query, run read-only over the log tables only (lib/sql-guard.ts). */
+export async function queryLog(sql: string, limit: number) {
+  return runReadOnly(await db(), sql, limit);
+}
+
 export async function logWindow(query: { sessionId: string; from?: number; to?: number; limit: number }) {
   const client = await db();
   const { rows } = await client.query(
