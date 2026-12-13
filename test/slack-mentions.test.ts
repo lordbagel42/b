@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { resolveMentions } from "../agent/lib/slack-mentions.ts";
+import { personId, rememberPersonName, resolveMentions } from "../agent/lib/slack-mentions.ts";
 
 const hna = "U081C6XT885";
 const names: Record<string, string> = { hna, hanabanana: hna, sahana: hna, b: "U0CQQVCHMPG" };
@@ -43,6 +43,15 @@ test("code is never rewritten", () => {
 
 test("prose without an angle bracket is returned untouched", () => {
   assert.equal(resolveMentions("no brackets here, 3 steps", lookup), "no brackets here, 3 steps");
+});
+
+test("the name b's own notes give a person resolves, once a card is read", () => {
+  rememberPersonName("hna", hna);
+  assert.equal(personId("Hna"), hna);
+  assert.equal(personId("nobody"), undefined);
+  const fromNotes = (name: string) => personId(name) ?? lookup(name);
+  assert.equal(resolveMentions("<hna> that id is me", fromNotes), `<@${hna}> that id is me`);
+  assert.equal(resolveMentions("<@hna> you?", fromNotes), `<@${hna}> you?`);
 });
 
 test("a second pass changes nothing", () => {

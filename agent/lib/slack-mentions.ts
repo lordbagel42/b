@@ -29,6 +29,18 @@ function rewriteProse(prose: string, lookup: NameLookup): string {
   });
 }
 
+// Names b's own notes give a person: the title of people/<id>.md is `# hna (U081C6XT885)`, and that
+// is the name b sees in its cards, so it is the name a mention is most likely written with.
+const personIds = new Map<string, string>();
+
+export function rememberPersonName(name: string, userId: string) {
+  const key = name.trim().toLowerCase();
+  if (key) personIds.set(key, userId);
+}
+
+/** The person b's notes call `name`, or undefined when no card is titled that. */
+export const personId = (name: string) => personIds.get(name.toLowerCase());
+
 /** Rewrites a name-shaped mention into the id Slack needs, and leaves code and real controls alone. */
 export function resolveMentions(text: string, lookup: NameLookup): string {
   if (!text.includes("<")) return text;

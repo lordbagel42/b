@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { Phrase } from "../lib/abilities";
 import type { QueryEmbedding, RecallPhases } from "../lib/recall";
 import * as repo from "../lib/memory-repo";
+import { rememberPersonName } from "../lib/slack-mentions";
 import { isOwner } from "../lib/owner";
 import { onlyText, saidIn, textOf } from "../lib/said";
 import * as transcripts from "../lib/transcripts";
@@ -232,6 +233,14 @@ async function peopleCards(said: string, files: { path: string; sha: string }[],
   const people = files.filter((file) => /^people\/[^/]+\.md$/.test(file.path)).slice(0, 60);
   if (!people.length) return null;
   const read = await repo.readListed(people, signal);
+  // A card is titled with the name b knows the person by ("# hna (U081C6XT885)"): that is what a
+  // mention in a reply is written with, so it is what turns one into the id Slack renders.
+  for (const file of read) {
+    const id = file.path.match(/^people\/([UW][A-Z0-9]+)\.md$/)?.[1];
+    if (!id) continue;
+    const title = (file.content.match(/^# (.*)$/m)?.[1] ?? "").replace(/\([^)]*\)/g, "");
+    for (const name of title.split(/\s+[—–-]\s+/)) if (name.trim()) rememberPersonName(name, id);
+  }
   const said_ = said.toLowerCase();
   const matches = await Promise.all(
     read.map(async (file) => {

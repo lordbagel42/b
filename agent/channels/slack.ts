@@ -26,7 +26,7 @@ import { NOTHING_OPEN } from "../lib/call-ends";
 import { db } from "../lib/db";
 import { CONTEXT_LINES, decideReply, replyGateEnabled, type ThreadLine } from "../lib/reply-gate";
 import { hasRealContent } from "../lib/reply-text";
-import { resolveMentions } from "../lib/slack-mentions";
+import { personId, resolveMentions } from "../lib/slack-mentions";
 import { stepsEnabled, turnPlan } from "../lib/steps-card";
 import {
   appendReplyText,
@@ -64,7 +64,7 @@ function rememberName(name: string | undefined, userId: string) {
   if (key) idByName.set(key, userId);
 }
 
-const lookupName = (name: string) => idByName.get(name.toLowerCase());
+const lookupName = (name: string) => personId(name) ?? idByName.get(name.toLowerCase());
 
 // Reply text as Slack has to receive it: code untouched, mentions carrying real ids.
 const mentioned = (text: string) => resolveMentions(text, lookupName);
