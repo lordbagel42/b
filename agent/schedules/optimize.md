@@ -56,6 +56,22 @@ once.
 `create_observability_query` when you need a number the presets don't give. `get_ai_gateway_usage` for
 cost and token totals per model over a week, so you can see whether a change actually saved money.
 
+**Reply voice.** Speed is not the only flaw. Since PR #61 the Agent Runs traces carry real replies, and
+`memory__search_conversations` reads the transcripts. Take b's last 40 replies to the owner over the
+last day (Slack, WhatsApp, iMessage, and relayed worker reports; skip voice calls), and count:
+
+- median words per reply;
+- flat handbacks: a status report whose last line is a bare "want me to X?", "should I?", or "X, or Y.
+  Which?" (the shape in bug report r_e8e5a39907). Before the fix this was 7% of owner-typed turns and
+  16% of worker-report relays;
+- replies with a reaction or opinion of b's own, not only facts;
+- em or en dashes (should be zero).
+
+Track them in the ledger's `measuring:` as `voice:`, split owner-typed vs worker-report, beside the last
+value. If flat handbacks climb past 15% or reactions fall under 10%, put the worst three replies, quoted,
+at the top of the queue. Voice fixes go through SOUL.md, `agent/lib/voice-check.ts`, or the eval
+`evals/voice-no-flat-handback.eval.ts`; never by adding a schedule.
+
 **Deploys and builds.** `list_deployments`, `get_deployment`, `list_deployment_events` for build
 duration and failures. Record the last production deployment's time and duration every run: it tells
 you how old the current deploy is, which the merge rules below depend on.

@@ -406,8 +406,10 @@ const provider = defineMemoryProvider({
         if (!messages) return { messages: cleared("Recall skipped for this turn.") };
         // In a long session SOUL.md sits under hundreds of thousands of tokens of tool output and
         // reports, and replies drift into a flat assistant register. Its voice section rides along
-        // with each owner message instead, right where the reply is written.
-        if (said && !isScheduleAuth(caller) && caller?.attributes.via !== "worker" && caller?.attributes.via !== "events") {
+        // with each owner message instead, right where the reply is written. A worker report counts:
+        // b relays it to the owner, and those relays were the flattest replies b sent.
+        const toOwner = (said && !isScheduleAuth(caller) && app !== "worker" && app !== "events") || app === "worker-report";
+        if (toOwner) {
           const { voice } = await import("../instructions/soul.js");
           const lines = await bounded(voice(), signal).catch(() => null);
           if (lines) {
@@ -416,6 +418,11 @@ const provider = defineMemoryProvider({
               content: `[Your voice, from SOUL.md. Status reports and tool output above are in a flatter register than you; don't match them.]\n${lines}`,
             });
           }
+          // Keyed, so a later turn's check replaces this one, and a turn after a good reply clears it.
+          const { flatClose, voiceNudge } = await import("../lib/voice-check.js");
+          const last = [...ctx.messages].reverse().find((m) => m.role === "assistant");
+          const reason = last ? flatClose(textOf(last)) : null;
+          messages.push({ id: "voice-check", content: reason ? voiceNudge(reason) : "[Voice check on your last reply: fine.]" });
         }
         // Everything from here to the first model call is eve's own prompt assembly, so this mark
         // is where b's own turn work ends (see the pre_model line's marks).
