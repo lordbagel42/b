@@ -82,15 +82,13 @@ export async function drain() {
       pending.push(
         reviewCorrection(job.previous, job.now, job.id).then(async (corrected) => {
           await pool.query(`update b_learn set reviewed = true where id = $1`, [job.id]);
-          if (corrected?.id) {
+          if (corrected?.id && (corrected.retired || corrected.disabled)) {
             const { notifyAbility } = await import("./ability-card.js");
             await notifyAbility(
               corrected.slug,
               corrected.retired
                 ? "I retired this ability after two failures."
-                : corrected.disabled
-                  ? `I turned off “${corrected.phrase}” after your correction.`
-                  : "I recorded your correction. No shortcut changed.",
+                : `I turned off “${corrected.phrase}” after your correction.`,
             );
           }
         }),
@@ -100,7 +98,6 @@ export async function drain() {
       const learn = async () => {
         const lib = await import("./abilities.js");
         let mapping = job.mapping;
-        let slug = mapping?.slug;
         if (mapping) {
           // Don't restore a stale shortcut after the owner changed the ability between attempts.
           const { readFile } = await import("./memory-repo.js");
@@ -110,18 +107,10 @@ export async function drain() {
         } else {
           const learned = await learnFromTurn(job.now);
           mapping = learned?.mapping ?? null;
-          slug = learned?.ability.slug;
           if (mapping) await pool.query(`update b_learn set mapping = $2 where id = $1`, [job.id, JSON.stringify(mapping)]);
         }
-        const saved = mapping && (await lib.recordPhrase(mapping));
+        if (mapping) await lib.recordPhrase(mapping);
         await pool.query(`update b_learn set learned = true, mapping = null where id = $1`, [job.id]);
-        if (slug && (!job.mapping || mapping)) {
-          const { notifyAbility } = await import("./ability-card.js");
-          await notifyAbility(
-            slug,
-            saved ? `I learned to run this when you say “${mapping!.phrase}”.` : "I saved the steps without adding an instant shortcut.",
-          );
-        }
       };
       pending.push(learn());
     }

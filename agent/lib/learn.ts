@@ -93,10 +93,6 @@ export async function rememberPhrase(turn: Turn) {
     args: (out.args ?? {}) as Record<string, unknown>,
     reply: shortReply(turn.replied),
   }).catch((error) => console.error("saving an ability phrase failed", error));
-  if (saved === "new") {
-    const { notifyAbility } = await import("./ability-card.js");
-    await notifyAbility(out.slug, `I learned a shortcut: “${phrase}”.`);
-  }
   return saved ? phrase : null;
 }
 

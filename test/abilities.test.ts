@@ -110,6 +110,7 @@ test("an ability plus another action never teaches a partial phrase", async () =
   assert.equal(await learnFromTurn(mixed), null);
   assert.deepEqual(state.phrases, []);
   assert.equal(await rememberPhrase(previous), previous.said);
+  assert.deepEqual(state.posts, [], "learning a shortcut is silent");
   state.fail = "phrase";
   assert.equal(await rememberPhrase(previous), null);
   state.fail = "";
@@ -161,11 +162,7 @@ for (const fail of ["learn", "review", "phrase"]) {
     assert.deepEqual(state.models.sort(), fail === "phrase" ? ["learn", "review"] : ["learn", "review", fail].sort());
     assert.deepEqual(state.phrases, [said]);
     assert.deepEqual(state.strikes, [fail]);
-    assert.deepEqual(
-      state.posts.map((p) => p.channel),
-      ["UOWNER"],
-    );
-    assert.match(state.posts[0].text, /I learned to run/);
+    assert.deepEqual(state.posts, [], "background learning and retries are silent");
     assert.deepEqual(await drain(), []);
   });
 }
