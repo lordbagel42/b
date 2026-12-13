@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { progressView, renderGroup, renderWorker, stopRequested } from "../agent/lib/worker-card.ts";
+import { cardDue, CARD_HEARTBEAT_MS, progressView, renderGroup, renderWorker, stopRequested } from "../agent/lib/worker-card.ts";
+import { slackCardTarget } from "../agent/lib/slack-bot.ts";
+import { parseSlackThreadId } from "../agent/lib/slack-thread.ts";
 import { workerRow } from "../agent/lib/workers.ts";
 
 const row = (fields: Record<string, unknown>) =>
@@ -210,4 +212,70 @@ test("stop is only read from the ticked box, never from an empty submit", () => 
   assert.equal(stopRequested(submit({ instruction: "check the logs" })), false);
   assert.equal(stopRequested(submit({ stop: "", instruction: "check the logs" }, ["stop"])), true);
   assert.equal(stopRequested(submit({ stop: "stop" })), true);
+});
+
+// A card was only rewritten when a step landed, so one long call left a running job's card frozen at
+// the time of its last step: the swarm card read "Running · 40s" for fifty minutes and looked dead
+// (2026-12-13). A live card now gets a heartbeat rewrite.
+test("a running job's card is rewritten for the clock alone when one long call leaves no new step", () => {
+  const synced = new Date("2026-12-13T02:31:24.000Z");
+  const now = synced.getTime() + CARD_HEARTBEAT_MS;
+  assert.equal(cardDue({ updatedAt: synced, syncedAt: synced, live: true }, now), true);
+  assert.equal(cardDue({ updatedAt: synced, syncedAt: synced, live: true }, synced.getTime() + 30_000), false);
+  // A finished job is not redrawn for the clock: its time no longer moves.
+  assert.equal(cardDue({ updatedAt: synced, syncedAt: synced, live: false }, now), false);
+  // Neither is one that already moved: the step itself makes it due straight away.
+  assert.equal(cardDue({ updatedAt: new Date(synced.getTime() + 1), syncedAt: synced, live: false }, synced.getTime() + 1), true);
+  // And a job with no card at all is always due, so one is posted instead of skipped.
+  assert.equal(cardDue({ updatedAt: synced, syncedAt: null, live: true }, synced.getTime()), true);
+});
+
+// "why's there no worker card in this thread?" (2026-12-13): the card target is what decides there is
+// a card at all, and which message it is.
+test("a job started in a channel thread gets one card in that thread, keyed to the message it answered", async () => {
+  const target = await slackCardTarget({
+    channelId: "C08T6CY7S10",
+    threadTs: "1797126135.813589",
+    triggeringMessageTs: "1797128992.882919",
+  });
+  assert.deepEqual(target, {
+    thread: "slack:C08T6CY7S10:1797126135.813589",
+    group: "slack:C08T6CY7S10:1797126135.813589|1797128992.882919",
+  });
+  // The thread it names is the thread the card is posted into, not the channel's top level.
+  assert.deepEqual(parseSlackThreadId(target!.thread), { channelId: "C08T6CY7S10", threadTs: "1797126135.813589" });
+  // Two jobs started from that one message are one message: one group, so the second edits the first
+  // card instead of posting a second one beside it.
+  const again = await slackCardTarget({
+    channelId: "C08T6CY7S10",
+    threadTs: "1797126135.813589",
+    triggeringMessageTs: "1797128992.882919",
+  });
+  assert.equal(again!.group, target!.group);
+  const one = renderGroup([{ worker: row({ id: "w-a", status: "working", card_thread: target!.thread, card_group: target!.group }), steps }], 60000);
+  assert.equal(one.blocks.filter((b) => (b as { type: string }).type === "header").length, 1);
+  assert.match(one.text, /^Background job · Running/);
+});
+
+// A card that predates its group (started before groups existed, or before its group's row was ever
+// written) must be picked up and edited, not skipped: no job may end up with a card nobody refreshes.
+test("a card that predates its group is due, and a group with one job still renders in place", async () => {
+  const old = new Date("2026-12-13T01:44:15.000Z");
+  const worker = row({
+    id: "w-b81cab30",
+    title: "APK to 500 shards",
+    status: "working",
+    card_ts: "1797126255.876969",
+    card_group: null,
+    turn_started: old,
+    updated_at: old,
+    card_synced: old,
+  });
+  // Legacy card, no group row anywhere: the sweep's own rule still says this message is due.
+  assert.equal(cardDue({ updatedAt: worker.updatedAt, syncedAt: old, live: true }, old.getTime() + CARD_HEARTBEAT_MS), true);
+  // Its message is the one it already has, so the rewrite is an edit of the card people are looking
+  // at rather than a second card.
+  assert.equal(worker.cardTs, "1797126255.876969");
+  const card = renderGroup([{ worker, steps }], old.getTime() + 60_000);
+  assert.match(card.text, /Running · 1m 0s · w-b81cab30/);
 });
