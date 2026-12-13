@@ -79,8 +79,10 @@ export async function prepare(base: string, files: Record<string, string>, id: s
     return { path, type: "blob", mode: entry?.mode ?? "100644", content };
   });
   if (!tree.length) throw Error("empty repair");
-  const next = await git("trees", "POST", { base_tree: revision(source.sha), tree });
-  if (next.sha === source.sha) throw Error("unchanged tree");
+  // GET trees/{commit} echoes the requested commit ID, not the root tree ID.
+  const root = revision((await git(`commits/${base}`)).tree.sha);
+  const next = await git("trees", "POST", { base_tree: root, tree });
+  if (next.sha === root) throw Error("unchanged tree");
   const commit = await git("commits", "POST", {
     message: `${kind === "feature" ? "feat" : "fix"}(reports): ${id}`,
     parents: [base],

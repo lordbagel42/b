@@ -81,10 +81,11 @@ test("downloads only the exact GitHub archive without forwarding app credentials
 
 test("prepare overlays files in one single-parent commit without touching refs", async () => {
   const next = "e".repeat(40);
-  replies.push(tree, { sha: next }, commit);
+  replies.push({ ...tree, sha: base }, { tree: { sha: tree.sha } }, { sha: next }, commit);
   assert.equal(await prepare(base, { run: "updated", "test/new.ts": "new" }, "42"), candidate);
-  assert.equal(calls.length, 3);
-  assert.deepEqual(calls.slice(1), [
+  assert.equal(calls.length, 4);
+  assert.equal(calls[1].route, `GET git/commits/${base}`);
+  assert.deepEqual(calls.slice(2), [
     {
       route: "POST git/trees",
       body: {
