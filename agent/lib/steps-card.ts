@@ -225,6 +225,39 @@ function richText(text: string) {
 
 const MAX_TITLE = 150;
 const MAX_ROWS = 30;
+/**
+ * Slack caps one task_update or plan_update chunk at 256 characters, the chunk's own keys included,
+ * and answers a chunk over that by refusing the whole append. A refused append costs the live list
+ * for the rest of the session (agent/lib/steps-stream.ts hands the failure back and the channel turns
+ * steps off), so a row is fitted to the cap here, before Slack ever sees it.
+ */
+const MAX_CHUNK = 256;
+
+/**
+ * How much of a chunk a title may take. A row whose title is the whole command (the Satellite title
+ * names it) would otherwise fill the chunk on its own and leave the result nothing to show, so a
+ * chunk title stops here and the characters it gives up go to details and output.
+ */
+const MAX_CHUNK_TITLE = 96;
+
+/** Flat text cut at the end, keeping the start: a command's first words are what name it. */
+function fitHead(text: string, max: number): string {
+  if (max <= 0) return "";
+  const flat = flatten(text);
+  if (flat.length <= max) return flat;
+  return `${flat.slice(0, max - 1).trimEnd()}…`;
+}
+
+/** Flat text cut in the middle, keeping both ends: a result's first line and the line that ends it. */
+function fitBoth(text: string, max: number): string {
+  if (max <= 0) return "";
+  const flat = flatten(text);
+  if (flat.length <= max) return flat;
+  if (max < 8) return fitHead(flat, max);
+  const keep = max - 3; // the " … " between the two ends
+  const head = Math.ceil(keep / 2);
+  return `${flat.slice(0, head).trimEnd()} … ${flat.slice(flat.length - (keep - head)).trimStart()}`;
+}
 
 /** A token count short enough for the collapsed row: 812, 12.3k, 140k. */
 function compact(count: number): string {
@@ -320,7 +353,47 @@ function shownStatus(status: StepStatus, running: boolean): StepStatus {
 }
 
 /**
- * The live form of the step list: the plan title first, then one task_update per row, which Slack
+ * One row as Slack takes it in a chunk: fitted to MAX_CHUNK, title first because it names the step,
+ * then details, then output, which keeps both ends so the last line of a long result survives. The
+ * chunk's own keys and id are measured too, and the character or two that JSON escaping adds are
+ * given back from the output last, so what leaves here always fits.
+ */
+function rowChunk(step: Step, status: StepStatus): StepChunk {
+  const shown = status === "pending" ? "in_progress" : status;
+  const build = (title: string, details: string, output: string): StepChunk => ({
+    type: "task_update",
+    id: step.id,
+    title,
+    status: shown,
+    ...(details && { details }),
+    ...(output && { output }),
+  });
+  // The room is what the chunk's own keys and id leave: measured with the fields this row will
+  // actually carry, so a row with no result isn't charged for an output key it never sends.
+  const scaffolding = JSON.stringify({
+    type: "task_update",
+    id: step.id,
+    title: "",
+    status: shown,
+    ...(step.details && { details: "" }),
+    ...(step.output && { output: "" }),
+  }).length;
+  const room = Math.max(0, MAX_CHUNK - scaffolding);
+  const title = fitHead(step.title, Math.min(MAX_CHUNK_TITLE, room));
+  const left = room - title.length;
+  const details = step.details ? fitHead(step.details, step.output ? Math.ceil(left / 2) : left) : "";
+  let fit = { title, details, output: step.output ? fitBoth(step.output, left - details.length) : "" };
+  let chunk = build(fit.title, fit.details, fit.output);
+  while (JSON.stringify(chunk).length > MAX_CHUNK && (fit.title || fit.details || fit.output)) {
+    if (fit.output) fit = { ...fit, output: fitBoth(fit.output, fit.output.length - 1) };
+    else if (fit.details) fit = { ...fit, details: fitHead(fit.details, fit.details.length - 1) };
+    else fit = { ...fit, title: fitHead(fit.title, fit.title.length - 1) };
+    chunk = build(fit.title, fit.details, fit.output);
+  }
+  return chunk;
+}
+
+/** The live form of the step list: the plan title first, then one task_update per row, which Slack
  * matches to its existing row by id. Chunk rows carry plain strings where blocks carry rich text,
  * and a chunk has no `pending` status, so a queued step shows as in progress.
  */
@@ -331,15 +404,7 @@ export function planChunks(
 ): StepChunk[] {
   const chunks: StepChunk[] = [{ type: "plan_update", title: planTitle(steps, timing, tokens) }];
   for (const step of steps.slice(-MAX_ROWS)) {
-    const status = shownStatus(step.status, timing.running);
-    chunks.push({
-      type: "task_update",
-      id: step.id,
-      title: clip(step.title, 150),
-      status: status === "pending" ? "in_progress" : status,
-      ...(step.details && { details: clip(step.details, 400) }),
-      ...(step.output && { output: clip(step.output, 400) }),
-    });
+    chunks.push(rowChunk(step, shownStatus(step.status, timing.running)));
   }
   return chunks;
 }
