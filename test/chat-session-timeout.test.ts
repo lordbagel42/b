@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { DEFAULT_SESSION_TIMEOUT_MS, directChatDeadline } from "../node_modules/eve/dist/src/execution/session/timeout.js";
 import { createSessionTimeoutControl } from "../node_modules/eve/dist/src/execution/session/timeout-control.js";
@@ -48,4 +49,60 @@ test("Eve's parked timer resets at turn end, but not past the original cap after
   t.mock.timers.tick(hour);
   successor.recordActivity();
   assert.equal(await successor.handleTimerElapsed(), "expired");
+});
+
+// The handoff that reboots a session is eve's own code, not this repo's, so the fallback is checked by running the
+// shipped startSuccessor body from the patched dist with stubs for the workflow steps around it.
+const eveEntry = new URL("../node_modules/eve/dist/src/execution/session/entry.js", import.meta.url);
+type Successor = { session: { absoluteDeadline?: number; sessionTimeoutControl: { getDeadline(): Date } } };
+
+function eveStartSuccessor() {
+  const source = readFileSync(eveEntry, "utf8");
+  const signature = "async function startSuccessor(e,t,n){";
+  const from = source.indexOf(signature);
+  const to = source.indexOf("}workflowEntry.workflowId=", from);
+  assert.ok(from > 0 && to > from, "the installed eve has no handoff to boot a successor from; is the eve patch applied?");
+  const deps = {
+    createSessionTimeoutControl,
+    directChatDeadline,
+    sessionAnchorToken: () => "anchor",
+    signalSessionAnchorStep: () => {},
+    storedProjection: () => ({ view: { session: { status: "parked" } } }),
+  };
+  const make = new Function(
+    "deps",
+    `let{createSessionTimeoutControl,directChatDeadline,sessionAnchorToken,signalSessionAnchorStep,storedProjection}=deps;return function(e,t,n){${source.slice(from + signature.length, to)}}`,
+  );
+  return make(deps) as (e: object, t: object, n: object) => Successor;
+}
+
+function checkpointWith(extra: object = {}) {
+  return {
+    admittedDeliveryKeys: [],
+    capabilities: {},
+    history: [],
+    retention: {},
+    sessionState: { snapshot: { session: { state: {} } } },
+    sessionTimeoutMs: DEFAULT_SESSION_TIMEOUT_MS,
+    ...extra,
+  };
+}
+
+test("a direct chat that predates the cap picks one up at its next handoff, and a capped checkpoint keeps its clock", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: hour });
+  const startSuccessor = eveStartSuccessor();
+  const direct = context("slack", dm);
+  const handoff = (serializedContext: object, checkpoint: object) => startSuccessor({ sessionId: "s1" }, {}, { checkpoint, serializedContext });
+
+  const adopted = handoff(direct, checkpointWith());
+  assert.equal(adopted.session.absoluteDeadline, 25 * hour);
+  assert.equal(adopted.session.sessionTimeoutControl.getDeadline().getTime(), 4 * hour);
+
+  const kept = handoff(direct, checkpointWith({ absoluteDeadline: 20 * hour }));
+  assert.equal(kept.session.absoluteDeadline, 20 * hour);
+  assert.equal(kept.session.sessionTimeoutControl.getDeadline().getTime(), 4 * hour);
+
+  const parked = handoff(context("slack", { ...dm, channelId: "C123" }), checkpointWith());
+  assert.equal(parked.session.absoluteDeadline, undefined);
+  assert.equal(parked.session.sessionTimeoutControl.getDeadline().getTime(), hour + 30 * 24 * hour);
 });
