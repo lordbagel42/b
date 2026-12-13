@@ -13,10 +13,11 @@ Actions:
 - start: title (a few words) and task (the full brief). Returns the worker's id.
 - message: id and text. Steers a working worker (it reads the message mid-work) or gives a finished one a follow-up job, with everything it already knows.
 - list: this conversation's workers and what they're doing; all: true for every conversation's.
-- read: id. The full brief and the worker's latest reply.
+- read: id. The brief, recent steps and latest reply. To continue from another device, list all first, then use the same id.
+- follow: id. Move future reports to this conversation when the owner asks. Calls and MCP use the owner's Slack DM. The original activity card stays put.
 - cancel: id. Stops it; you won't get a report.`,
   inputSchema: z.object({
-    action: z.enum(["start", "message", "list", "read", "cancel"]),
+    action: z.enum(["start", "message", "list", "read", "follow", "cancel"]),
     title: z.string().max(80).optional().describe("start: a few words naming the job."),
     task: z.string().optional().describe("start: the full brief."),
     id: z.string().optional().describe("message, read, cancel: the worker's id, like w-3k9x2p."),
@@ -61,6 +62,23 @@ Actions:
       // From the call, so a retried call reuses its worker instead of starting a second one.
       const { createHash } = await import("node:crypto");
       const id = `w-${createHash("sha256").update(`${ctx.session.id}:${ctx.callId}`).digest("hex").slice(0, 8)}`;
+      workerAuth = { ...workerAuth, attributes: { ...workerAuth.attributes, worker_id: id } };
+      const { slackCardTarget } = await import("../lib/slack-bot.js");
+      // One card per Slack turn: every job started from the same message shares a group, so two
+      // jobs are one message with two rows instead of two half screens on a phone.
+      // A card nobody can post is worth saying out loud: the job still starts, but Slack shows
+      // nothing about it, which looks exactly like a job that never ran.
+      let card = await slackCardTarget(ctx.channel?.metadata).catch((error) => {
+        console.error("worker card target failed", input.title?.trim(), error);
+        return null;
+      });
+      if (card) {
+        const { preferences, decision } = await import("../lib/notifications.js");
+        const policy = await preferences()
+          .then((rules) => rules.find((r) => r.source === "worker"))
+          .catch(() => null);
+        if (!policy || !decision(policy.mode, false).deliver) card = null;
+      }
       await lib.createWorker({
         id,
         title: input.title.trim(),
@@ -68,6 +86,8 @@ Actions:
         originSession: ctx.session.id,
         originAuth: caller,
         workerAuth,
+        cardThread: card?.thread ?? null,
+        cardGroup: card?.group ?? null,
       });
       const delivery = await ctx.to(workersChannel, { id }).send(input.task, {
         auth: workerAuth,
@@ -82,29 +102,66 @@ Actions:
     if (!worker) return { error: `No worker ${input.id ?? ""}.` };
 
     if (input.action === "read") {
-      return { id: worker.id, title: worker.title, status: worker.status, task: worker.task, latest: worker.reply };
+      const { stepsFor } = await import("../lib/worker-card.js");
+      return {
+        id: worker.id,
+        title: worker.title,
+        status: worker.status,
+        task: worker.task,
+        latest: worker.reply,
+        // Plain JSON: a Date in a tool result fails the harness's serialization check, so the whole
+        // call fails instead of returning what it read (2026-12-13).
+        recent: (await stepsFor(worker)).map((s) => ({
+          label: s.label,
+          result: s.result,
+          at: s.at instanceof Date ? s.at.toISOString() : String(s.at),
+          thinking: s.thinking ?? null,
+        })),
+      };
+    }
+    if (input.action === "follow") {
+      if (caller.attributes.via === "worker-report") return { error: "Only the owner can move reports." };
+      return (await lib.followWorker(worker.id, ctx.session.id, caller))
+        ? { id: worker.id, following: true }
+        : { error: "This job is no longer active." };
     }
 
     // Always as the worker's own auth, so a message never changes who the worker acts as.
     const auth = worker.workerAuth;
     if (input.action === "cancel") {
-      await lib.setStatus(worker.id, "cancelled");
-      await ctx
-        .to(workersChannel, { id: worker.id, cancel: true })
-        .send("cancel", { auth })
-        .catch(() => undefined); // Already ended: nothing to stop.
-      return { id: worker.id, cancelled: true };
+      if (worker.status === "cancelled") return { id: worker.id, cancelled: true };
+      const token = await lib.beginCommand(worker.id, true);
+      if (!token) return { error: `${worker.id} isn't active or another command is in progress.` };
+      let applied = false;
+      try {
+        const delivery = await ctx.to(workersChannel, { id: worker.id, cancel: true }).send("cancel", { auth });
+        const result = await delivery.result({ signal: ctx.abortSignal });
+        applied = result.outcome === "applied";
+        if (!applied) return { error: `Cancel for ${worker.id} was ${result.outcome}.` };
+        return { id: worker.id, cancelled: true };
+      } catch (error) {
+        return { error: `Couldn't confirm cancellation of ${worker.id}: ${error instanceof Error ? error.message : String(error)}` };
+      } finally {
+        await lib.endCommand(worker.id, token, applied);
+        if (worker.cardThread) await (await import("../lib/worker-card.js")).refreshCard(worker.id);
+      }
     }
 
     if (!input.text?.trim()) return { error: "message needs text." };
     if (worker.status === "cancelled") return { error: `${worker.id} was cancelled; start a new worker.` };
-    const delivery = await ctx.to(workersChannel, { id: worker.id }).send(`Message from b: ${input.text}`, {
-      auth,
-      idempotencyKey: `${ctx.session.id}:${ctx.callId}:message`,
-    });
-    // A worker idle past the session timeout comes back as a new session at the same address.
-    if (delivery.sessionId !== worker.sessionId) await lib.setSession(worker.id, delivery.sessionId);
-    return { id: worker.id, sent: true };
+    const token = await lib.beginCommand(worker.id, false);
+    if (!token) return { error: `${worker.id} was cancelled or another command is in progress.` };
+    try {
+      const delivery = await ctx.to(workersChannel, { id: worker.id }).send(`Message from b: ${input.text}`, {
+        auth,
+        idempotencyKey: `${ctx.session.id}:${ctx.callId}:message`,
+      });
+      // A worker idle past the session timeout comes back as a new session at the same address.
+      if (delivery.sessionId !== worker.sessionId) await lib.setSession(worker.id, delivery.sessionId);
+      return { id: worker.id, sent: true };
+    } finally {
+      await lib.endCommand(worker.id, token, false);
+    }
   },
 });
 

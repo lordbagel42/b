@@ -80,6 +80,36 @@ export function mayMessage(caller: Caller, app: App, target: string): { ok: true
 }
 
 /**
+ * Why a `channel: "current"` send with no recipient would silently leave a Slack channel for a DM,
+ * or null when it would not. In a channel, `to` "" resolves to the sender, so it opens a DM to them
+ * and the reply never reaches the channel. Pure: no I/O and no env reads.
+ */
+export function channelSendProblem(input: {
+  channel: App | "current";
+  to: string;
+  here: { app: App; threadId: string } | null;
+  destination: Destination;
+}): string | null {
+  if (
+    input.channel !== "current" ||
+    input.to.trim() !== "" ||
+    !input.here ||
+    input.here.app !== "slack" ||
+    input.destination.app !== "slack" ||
+    input.destination.threadId === input.here.threadId
+  ) {
+    return null;
+  }
+  const channelId = input.here.threadId.split(":")[1] ?? "";
+  const userId = input.destination.to;
+  return (
+    `You're in a Slack channel, and \`to\` "" would DM <@${userId}> instead of posting here, ` +
+    `which is how a reply gets lost to the channel. Pass \`to\` \`${channelId}\` to post here ` +
+    `(with the thread's root ts as \`thread_ts\` to put it in that thread), or \`${userId}\` as \`to\` to DM them. Nothing was sent.`
+  );
+}
+
+/**
  * Resolves `app` ("current" for the conversation's own) and `to` ("" for the caller, or the owner
  * on another app) to a chat. The owner may reach anyone; anyone else may reach themselves or a
  * handle on B_OUTBOUND_ALLOWLIST, and a scheduled run may reach only the owner.
@@ -156,12 +186,18 @@ export async function currentChat(caller: Caller, metadata: unknown): Promise<{ 
 /**
  * Posts text and files to a chat thread. Where the app refuses attachments, each file goes as a
  * download link b hosts for a week instead, so a file reaches every app. On a Photon chat, a
- * `replyTo` message id sends the text as a quoted reply to that message.
+ * `replyTo` message id sends the text as a quoted reply to that message. `source` names what sent
+ * it in the conversation's own record of b's Slack posts (lib/slack-outbound.ts).
  */
-export async function post(app: App, threadId: string, markdown: string, files: File[] = [], replyTo = "") {
+export async function post(app: App, threadId: string, markdown: string, files: File[] = [], replyTo = "", source = "a message b sent") {
   if (app === "slack") {
     const { slackBot } = await import("./slack-bot.js");
     const sent = await (await slackBot()).thread(threadId).post({ markdown, files });
+    // eve records the reply a turn streams and nothing else, so this one goes into the
+    // conversation's own record itself, after the send: a send that failed records nothing.
+    const { rememberPost } = await import("./slack-outbound.js");
+    const withFiles = [markdown.trim(), ...files.map((file) => `[file: ${file.filename}]`)].filter(Boolean).join("\n");
+    await rememberPost({ threadId, ts: sent.id, text: withFiles, source });
     return { messageId: sent.id, linked: false };
   }
   if (app === "sms") {

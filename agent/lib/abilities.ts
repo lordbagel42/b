@@ -72,6 +72,11 @@ const TABLE = `create table if not exists ability_run (
   ok boolean not null,
   note text
 );
+alter table ability_run add column if not exists correction_id text,
+  add column if not exists kind text not null default 'run',
+  add column if not exists detail jsonb not null default '{}',
+  add column if not exists undone_at timestamptz;
+create unique index if not exists ability_run_correction on ability_run (correction_id) where correction_id is not null;
 create index if not exists ability_run_slug on ability_run (slug, at desc);`;
 
 const db = () => open("abilities", TABLE);
@@ -160,7 +165,9 @@ export function parse(slug: string, text: string): Ability {
     when: field(text, "when") ?? "",
     steps,
     run: list<AbilityCall>("run").filter((call) => call && typeof call.server === "string" && typeof call.tool === "string"),
-    params: list<AbilityParam>("params").filter((p) => p && typeof p.name === "string").map((p) => ({ ...p, enum: p.enum ?? [] })),
+    params: list<AbilityParam>("params")
+      .filter((p) => p && typeof p.name === "string")
+      .map((p) => ({ ...p, enum: p.enum ?? [] })),
     reply: field(text, "reply") ?? "",
     examples: list<AbilityExample>("examples"),
     retired: field(text, "retired") ?? "",
@@ -176,17 +183,21 @@ type Grown = Pick<Ability, "slug" | "when" | "steps" | "check"> &
   Partial<Pick<Ability, "name" | "requires" | "run" | "params" | "reply" | "examples">>;
 
 /** Saves a new ability or replaces one, as one commit in the memory repo. Growing it again un-retires it. */
-export async function grow(input: Grown, why?: string) {
+export async function grow(input: Grown, why?: string, automatic = false) {
   const repo = await import("./memory-repo.js");
   const file = path(input.slug);
   const existing = await repo.readFile(file);
   const now = new Date().toISOString();
   const before = existing ? parse(input.slug, existing.content) : undefined;
+  if (automatic && before?.retired) throw new Error("Automatic learning cannot revive a disabled ability.");
   const run = input.run ?? before?.run ?? [];
   const params = input.params ?? before?.params ?? [];
   const examples = (input.examples ?? before?.examples ?? []).slice(-6);
   const broken = examples.find((example) => !reproduces(run, example));
-  if (broken) throw new Error(`The calls don't reproduce a call that worked before, with ${JSON.stringify(broken.args)}: ${JSON.stringify(broken.calls)}`);
+  if (broken)
+    throw new Error(
+      `The calls don't reproduce a call that worked before, with ${JSON.stringify(broken.args)}: ${JSON.stringify(broken.calls)}`,
+    );
   const entry: Ability = {
     slug: input.slug,
     name: input.name ?? before?.name ?? input.slug,
@@ -265,29 +276,82 @@ export async function all(signal?: AbortSignal) {
   return (await repo.readListed(files, signal)).map((f) => parse(f.path.slice("abilities/".length, -".md".length), f.content));
 }
 
-/**
- * Records one replay attempt, so an ability that stopped working shows up instead of being trusted.
- * Two failures in a row retire it: its do_ tool and phrases stop, and growing it again brings it back.
- */
-export async function recordRun(slug: string, ok: boolean, note?: string) {
-  const pool = await db();
-  await pool.query(`insert into ability_run (slug, ok, note) values ($1, $2, $3)`, [slug, ok, note?.slice(0, 2000) ?? null]);
-  if (ok) return { retired: false };
-  const { rows } = await pool.query(`select ok from ability_run where slug = $1 order by at desc, id desc limit 2`, [slug]);
-  if (rows.length < 2 || rows.some((r) => r.ok)) return { retired: false };
-  await retire(slug, `failed twice in a row, last: ${(note ?? "").slice(0, 200)}`);
-  return { retired: true };
+export type Decision = {
+  reason?: string;
+  phrase?: string | null;
+  args?: Record<string, unknown>;
+  calls?: string[];
+  revision?: string;
+  token?: string;
+};
+
+export async function decision(
+  slug: string,
+  kind: "learned" | "updated" | "dispatch" | "skipped" | "disabled",
+  why: string,
+  detail: Decision = {},
+) {
+  await (
+    await db()
+  ).query(`insert into ability_run (slug, ok, kind, note, detail) values ($1, true, $2, $3, $4)`, [
+    slug,
+    kind,
+    why.slice(0, 400),
+    JSON.stringify(detail),
+  ]);
 }
 
-async function retire(slug: string, why: string) {
-  await disablePhrases({ slug }, why);
+export async function recordRun(slug: string, ok: boolean, note?: string, correctionId?: string, detail: Decision = {}) {
+  const pool = await db();
+  if (correctionId) await phrasesDb();
+  // Only a newly inserted correction may switch off a shortcut. Its unique token binds undo
+  // to this exact disable, even if the same phrase is later learned again with identical args.
+  const {
+    rows: [saved],
+  } = await pool.query(
+    `with saved as (
+    insert into ability_run (slug, ok, note, correction_id, kind, detail)
+    values ($1, $2, $3, $4, $5, $6) on conflict do nothing returning id, detail
+  )${
+    correctionId
+      ? `, stopped as (
+    update ability_phrase p set disabled_at = now(), disabled_why = $3, token = (s.detail->>'token')::uuid
+    from saved s where p.slug = $1 and p.phrase = s.detail->>'phrase' and p.args = s.detail->'args'
+      and p.disabled_at is null returning p.token
+  )`
+      : ""
+  } select id, ${correctionId ? "exists(select from stopped)" : "false"} as disabled from saved`,
+    [
+      slug,
+      ok,
+      note?.slice(0, 2000) ?? null,
+      correctionId ?? null,
+      correctionId ? "correction" : "run",
+      JSON.stringify(correctionId ? { ...detail, token: crypto.randomUUID() } : detail),
+    ],
+  );
+  const result = { disabled: !!saved?.disabled, id: saved?.id as string | undefined };
+  if (ok) return { ...result, retired: false };
+  const { rows } = await pool.query(
+    `select ok from ability_run where slug = $1 and kind in ('run','correction') and undone_at is null order by at desc, id desc limit 2`,
+    [slug],
+  );
+  if (rows.length < 2 || rows.some((r) => r.ok)) return { ...result, retired: false };
+  return { ...result, retired: await retire(slug, "failed twice in a row", detail.revision) };
+}
+
+export async function retire(slug: string, why: string, revision?: string) {
   const repo = await import("./memory-repo.js");
   const file = await repo.readFile(path(slug));
-  if (!file) return;
+  if (!file || (revision && revision !== file.sha)) return false;
   const ability = parse(slug, file.content);
+  if (ability.retired) return false;
   ability.retired = `${new Date().toISOString()} ${why}`;
   ability.confirmed = 0;
   await repo.writeFile(path(slug), render(ability), `Retire ability ${slug}: ${why}`.slice(0, 200), file.sha);
+  await disablePhrases({ slug }, why);
+  await decision(slug, "disabled", why);
+  return true;
 }
 
 // Phrases: exact things the owner said that an ability answered, with the arguments it took. A
@@ -304,15 +368,23 @@ const PHRASES = `create table if not exists ability_phrase (
   disabled_at timestamptz,
   disabled_why text
 );
+alter table ability_phrase add column if not exists token uuid not null default gen_random_uuid();
 create index if not exists ability_phrase_slug on ability_phrase (slug);`;
 const phrasesDb = () => open("ability-phrases", PHRASES);
 
-const FILLER = /^(?:(?:hey|hi|ok|okay|yo|so|um+|uh+|and|alright|all right)\s+)*(?:(?:b|bee)\s+)?(?:(?:can|could|would|will) you\s+)?(?:please\s+)?|\s+(?:please|for me|thanks|thank you)$/g;
+const FILLER =
+  /^(?:(?:hey|hi|ok|okay|yo|so|um+|uh+|and|alright|all right)\s+)*(?:(?:b|bee)\s+)?(?:(?:can|could|would|will) you\s+)?(?:please\s+)?|\s+(?:please|for me|thanks|thank you)$/g;
 const CONTEXTUAL = /\b(it|its|them|they|that|this|those|these|again|back|same|too|also|instead|other|one)\b/;
 
 /** A message as a phrase key: lowercase words, filler and punctuation gone. Null when it can't be one. */
 export function phraseOf(text: string) {
-  let phrase = text.toLowerCase().replace(/[’']/g, "").replace(/[^a-z0-9%#+.\s-]/g, " ").replace(/[.]+(\s|$)/g, " ").replace(/\s+/g, " ").trim();
+  let phrase = text
+    .toLowerCase()
+    .replace(/[’']/g, "")
+    .replace(/[^a-z0-9%#+.\s-]/g, " ")
+    .replace(/[.]+(\s|$)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   for (let i = 0; i < 3; i++) phrase = phrase.replace(FILLER, "").trim();
   const words = phrase.split(" ").filter(Boolean);
   return words.length && words.length <= 10 ? words.join(" ") : null;
@@ -326,10 +398,9 @@ export function selfContained(phrase: string) {
 export type Phrase = { phrase: string; slug: string; args: Record<string, unknown>; reply: string };
 
 export async function findPhrase(phrase: string): Promise<Phrase | null> {
-  const { rows } = await (await phrasesDb()).query(
-    `select phrase, slug, args, reply from ability_phrase where phrase = $1 and disabled_at is null`,
-    [phrase],
-  );
+  const { rows } = await (
+    await phrasesDb()
+  ).query(`select phrase, slug, args, reply from ability_phrase where phrase = $1 and disabled_at is null`, [phrase]);
   return (rows[0] as Phrase | undefined) ?? null;
 }
 
@@ -339,14 +410,26 @@ export async function findPhrase(phrase: string): Promise<Phrase | null> {
  */
 export async function recordPhrase(p: Phrase) {
   if (!selfContained(p.phrase)) return false;
-  const { rowCount } = await (await phrasesDb()).query(
-    `insert into ability_phrase (phrase, slug, args, reply, uses, last_used_at) values ($1, $2, $3, $4, 1, now())
+  await db();
+  const { rowCount, rows } = await (
+    await phrasesDb()
+  ).query(
+    `with mapping as (
+     insert into ability_phrase (phrase, slug, args, reply, uses, last_used_at) values ($1, $2, $3, $4, 1, now())
      on conflict (phrase) do update set slug = $2, args = $3, reply = case when $4 = '' then ability_phrase.reply else $4 end,
+       token = case when ability_phrase.slug = $2 and ability_phrase.args = $3 then ability_phrase.token else gen_random_uuid() end,
        uses = case when ability_phrase.slug = $2 and ability_phrase.args = $3 then ability_phrase.uses + 1 else 1 end, last_used_at = now(),
        disabled_at = null, disabled_why = null
-     where ability_phrase.disabled_at is null or ability_phrase.slug <> $2 or ability_phrase.args <> $3::jsonb`,
+     where ability_phrase.disabled_at is null or (ability_phrase.disabled_why is distinct from 'Disabled by owner'
+       and (ability_phrase.slug <> $2 or ability_phrase.args <> $3::jsonb)) returning *
+    ), logged as (
+      insert into ability_run (slug, ok, kind, note, detail)
+      select slug, true, 'shortcut', 'Saved after a successful action', jsonb_build_object('phrase',phrase,'args',args)
+      from mapping where uses = 1
+    ) select uses from mapping`,
     [p.phrase, p.slug, JSON.stringify(p.args), p.reply.slice(0, 200)],
   );
+  if (rows[0]?.uses === 1) return "new";
   return (rowCount ?? 0) > 0;
 }
 
@@ -356,12 +439,95 @@ export async function forgetPhrases(slug: string) {
 
 export async function disablePhrases(match: { phrase?: string; slug?: string }, why: string) {
   if (!match.phrase && !match.slug) return 0;
-  const { rowCount } = await (await phrasesDb()).query(
-    `update ability_phrase set disabled_at = now(), disabled_why = $3
+  const { rowCount } = await (
+    await phrasesDb()
+  ).query(
+    `update ability_phrase set disabled_at = now(), disabled_why = $3, token = gen_random_uuid()
      where disabled_at is null and ($1::text is null or phrase = $1) and ($2::text is null or slug = $2)`,
     [match.phrase ?? null, match.slug ?? null, why.slice(0, 300)],
   );
   return rowCount ?? 0;
+}
+
+export type Shortcut = Phrase & { token: string; uses: number; disabled_why: string | null };
+export type HistoryEntry = {
+  id: string;
+  at: Date;
+  kind: string;
+  ok: boolean;
+  note: string | null;
+  detail: Decision;
+  undone_at: Date | null;
+};
+
+export async function inspect(slug: string) {
+  const repo = await import("./memory-repo.js");
+  const file = await repo.readFile(path(slug));
+  if (!file) return null;
+  const pool = await db();
+  await phrasesDb();
+  const [shortcuts, history] = await Promise.all([
+    pool.query<Shortcut>(
+      `select phrase, slug, args, reply, token, uses, disabled_why from ability_phrase
+      where slug = $1 order by last_used_at desc nulls last, phrase`,
+      [slug],
+    ),
+    pool.query<HistoryEntry>(
+      `select id::text, at, case when correction_id is not null then 'correction' else kind end as kind,
+      ok, case when kind = 'run' then detail->>'reason' else note end as note, detail, undone_at
+      from ability_run where slug = $1 order by at desc, ability_run.id desc limit 30`,
+      [slug],
+    ),
+  ]);
+  return { ability: parse(slug, file.content), revision: file.sha, shortcuts: shortcuts.rows, history: history.rows };
+}
+
+export type Control = "disable" | "stop" | "rename" | "undo";
+
+/** Cards are snapshots, not authority to mutate a future definition or a replacement mapping. */
+export async function control(slug: string, revision: string, action: Control, token?: string, replacement?: string) {
+  const stale = "Nothing changed. This ability or shortcut changed, is disabled, or was already corrected. Inspect it again.";
+  if (!revision) return stale;
+  if (action === "disable") return (await retire(slug, "Disabled by owner", revision)) ? "Disabled the ability and its shortcuts." : stale;
+  if (!token || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(token)) return stale;
+  const repo = await import("./memory-repo.js");
+  const file = await repo.readFile(path(slug));
+  if (!file || file.sha !== revision || parse(slug, file.content).retired) return stale;
+  const pool = await db();
+  await phrasesDb();
+  if (action === "undo") {
+    const { rowCount } = await pool.query(
+      `with restored as (
+      update ability_phrase p set disabled_at = null, disabled_why = null, token = gen_random_uuid()
+      from ability_run r where p.slug = $1 and p.token = $2::uuid and p.disabled_at is not null
+        and r.slug = p.slug and r.kind = 'correction' and r.undone_at is null and r.detail->>'revision' = $3
+        and r.detail->>'token' = p.token::text and r.detail->>'phrase' = p.phrase and r.detail->'args' = p.args
+        and not exists (select from ability_run later where later.slug = r.slug and later.kind = 'correction'
+          and later.id > r.id and later.detail->>'phrase' = p.phrase)
+      returning r.id
+    ) update ability_run set undone_at = now() where id in (select id from restored)`,
+      [slug, token, revision],
+    );
+    return rowCount ? "Undid that correction and restored the shortcut. Nothing ran." : stale;
+  }
+  const next = action === "rename" ? phraseOf(replacement ?? "") : null;
+  if (action === "rename" && (!next || !selfContained(next))) return "Choose a self-contained command of ten words or fewer.";
+  try {
+    const { rowCount } = await pool.query(
+      `with changed as (
+      update ability_phrase set phrase = coalesce($3, phrase), token = gen_random_uuid(),
+        disabled_at = case when $3::text is null then now() end,
+        disabled_why = case when $3::text is null then 'Disabled by owner' end
+      where slug = $1 and token = $2::uuid and disabled_at is null returning phrase, args
+    ) insert into ability_run (slug, ok, kind, note, detail)
+      select $1, true, 'shortcut', $4, jsonb_build_object('phrase',phrase,'args',args) from changed`,
+      [slug, token, next, next ? "Renamed by owner" : "Disabled by owner"],
+    );
+    return rowCount ? (next ? `Changed the shortcut to “${next}”.` : "Disabled this shortcut. The ability is still available.") : stale;
+  } catch (error) {
+    if ((error as { code?: string }).code === "23505") return "That phrase is already taken. Nothing changed.";
+    throw error;
+  }
 }
 
 export interface AbilityStats {
@@ -382,7 +548,7 @@ export async function stats(slug?: string): Promise<AbilityStats[]> {
             max(at) as last_run_at,
             (array_agg(ok order by at desc))[1] as last_ok
        from ability_run
-      ${slug ? "where slug = $1" : ""}
+      where kind in ('run','correction') and undone_at is null ${slug ? "and slug = $1" : ""}
       group by slug
       order by max(at) desc`,
     slug ? [slug] : [],

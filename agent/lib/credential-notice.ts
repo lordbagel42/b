@@ -34,6 +34,9 @@ async function editNotice(notice: Notice, body: string) {
   if (notice.app === "slack") {
     const { slackBot } = await import("./slack-bot.js");
     await (await slackBot()).getAdapter("slack")!.editMessage(notice.threadId, notice.messageId, { markdown: body });
+    // The notice is one of b's own posts; the record says what it says now (lib/slack-outbound.ts).
+    const { revisePost } = await import("./slack-outbound.js");
+    await revisePost(notice.threadId, notice.messageId, body);
   } else {
     const { bot } = await import("../channels/whatsapp.js");
     await bot.initialize();

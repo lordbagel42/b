@@ -150,7 +150,7 @@ test("the owner's :bug: files one report and DMs it to the owner, not the thread
   const finished: (string | null)[] = [];
   const file = async (r: Record<string, unknown>) => {
     filed.push(r);
-    return "r_abc123";
+    return { id: "r_abc123", delivered: "amp" };
   };
   const result = await handleBugReaction({
     event: reaction(),
@@ -194,7 +194,7 @@ test("a redelivered event, or a second :bug: on the same message, files nothing"
     slack,
     file: (async () => {
       filed += 1;
-      return "r_abc123";
+      return { id: "r_abc123", delivered: "amp" };
     }) as never,
     claim: async () => false, // already claimed by the first delivery
   };
@@ -213,7 +213,7 @@ test("guests, other emoji, and removals never file", async () => {
     slack,
     file: (async () => {
       filed += 1;
-      return "r_x";
+      return { id: "r_x", delivered: "amp" };
     }) as never,
     claim: async () => {
       claimed += 1;
@@ -276,7 +276,7 @@ test("a thread reply reports the root it hangs off", async () => {
     slack: slackWithRoot,
     file: (async (r: Record<string, unknown>) => {
       filed = r;
-      return "r_thread";
+      return { id: "r_thread", delivered: "amp" };
     }) as never,
     claim: async () => true,
     finish: async () => undefined,
@@ -298,7 +298,7 @@ test("when the DM is refused the notice falls back to the thread line, logged no
     const result = await handleBugReaction({
       event: reaction(),
       slack,
-      file: (async () => "r_dmdown") as never,
+      file: (async () => ({ id: "r_dmdown", delivered: "amp" })) as never,
       claim: async () => true,
       finish: async () => undefined,
     });
@@ -324,7 +324,7 @@ test("when Slack refuses both the DM and the thread, the report still stands", a
     const result = await handleBugReaction({
       event: reaction(),
       slack,
-      file: (async () => "r_quiet") as never,
+      file: (async () => ({ id: "r_quiet", delivered: "amp" })) as never,
       claim: async () => true,
       finish: async () => undefined,
     });

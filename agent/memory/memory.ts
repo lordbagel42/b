@@ -5,29 +5,32 @@ import { z } from "zod";
 import type { Phrase } from "../lib/abilities";
 import type { QueryEmbedding, RecallPhases } from "../lib/recall";
 import * as repo from "../lib/memory-repo";
+import { rememberPersonName } from "../lib/slack-mentions";
 import { isOwner } from "../lib/owner";
-import { saidIn, textOf } from "../lib/said";
+import { onlyText, saidIn, textOf } from "../lib/said";
 import * as transcripts from "../lib/transcripts";
-import { markRecallEnd, markRecallStart } from "../lib/turn-clock";
+import { mark, markRecallEnd, markRecallStart } from "../lib/turn-clock";
 
 type Message = { role: string; content: unknown; kind?: string; metadata?: Record<string, unknown> };
 
 // Root files load into every turn; keep them short so they stay cheap to carry.
 const ROOT_BUDGET = 12_000;
-const RECALL_TIMEOUT_MS = 5_000;
-
+const cleared = (content: string) =>
+  ["memory-repo", "memory-relevant", "memory-people", "memory-elsewhere", "voice"].map((id) => ({ id, content }));
 
 // What people and b said during this turn: no tool calls, reasoning, or eve's own framework messages.
 // eve tags the messages it adds for a turn with its id; without the tag, fall back to the turn's input.
 function turnLines(messages: readonly Message[], turn: { id: string; input: readonly unknown[] }, author: string | undefined) {
   let start = messages.findIndex((m) => m.metadata?.["eve.turn"] === turn.id);
   if (start < 0) start = Math.max(0, messages.lastIndexOf(turn.input[0] as Message));
-  return messages
-    .slice(start)
-    .filter((m) => (m.role === "user" && (m.kind === undefined || m.kind === "user")) || m.role === "assistant")
-    .map((m) => ({ role: m.role, text: textOf(m).trim(), author: m.role === "user" ? author : "b" }))
-    // A wake-up's "nothing open" is never shown to anyone; kept, it replays as b's voice elsewhere.
-    .filter((line) => line.text && !(line.role === "assistant" && /^\s*nothing open[.!]?\s*$/i.test(line.text)));
+  return (
+    messages
+      .slice(start)
+      .filter((m) => (m.role === "user" && (m.kind === undefined || m.kind === "user")) || m.role === "assistant")
+      .map((m) => ({ role: m.role, text: textOf(m).trim(), author: m.role === "user" ? author : "b" }))
+      // A wake-up's "nothing open" is never shown to anyone; kept, it replays as b's voice elsewhere.
+      .filter((line) => line.text && !(line.role === "assistant" && /^\s*nothing open[.!]?\s*$/i.test(line.text)))
+  );
 }
 
 type Caller = Parameters<typeof isScheduleAuth>[0];
@@ -102,17 +105,25 @@ async function learn(ctx: {
   // The turn before this one, when it's still in the history, in case this message corrects it.
   const previousId = messages[start - 1]?.metadata?.["eve.turn"];
   const previousStart = previousId ? messages.findIndex((m) => m.metadata?.["eve.turn"] === previousId) : -1;
-  const previous = previousStart >= 0 ? (() => {
-    const p = saidAndReplied(messages.slice(previousStart, start));
-    return turnOf(p.said, p.replied, messages.slice(previousStart, start));
-  })() : null;
+  const previous =
+    previousStart >= 0
+      ? (() => {
+          const p = saidAndReplied(messages.slice(previousStart, start));
+          return turnOf(p.said, p.replied, messages.slice(previousStart, start));
+        })()
+      : null;
   // Nothing for the learner: no connection call this turn, and no ability last turn to correct.
-  const usedConnection = now.ran.some((r) => r.ok && r.name.includes("__") && !r.name.startsWith("memory__") && !r.name.startsWith("eve__"));
+  const usedConnection = now.ran.some(
+    (r) => r.ok && r.name.includes("__") && !r.name.startsWith("memory__") && !r.name.startsWith("eve__"),
+  );
   const correctable = !!previous?.ran.some((r) => r.ok && r.name.startsWith("do_"));
   if (!usedConnection && !correctable) return;
   const { enqueue } = await import("../lib/learn-queue");
   await enqueue(ctx.operationId, now, correctable ? previous : null);
-  await fetch(`${process.env.B_PUBLIC_URL ?? "https://b.raygen.dev"}/eve/v1/learn`, { method: "POST", signal: AbortSignal.timeout(2_000) }).catch(
+  await fetch(`${process.env.B_PUBLIC_URL ?? "https://b.raygen.dev"}/eve/v1/learn`, {
+    method: "POST",
+    signal: AbortSignal.timeout(2_000),
+  }).catch(
     () => {}, // The sweep picks it up.
   );
 }
@@ -138,7 +149,8 @@ function who(auth: { current: Caller | null }) {
   if (caller.attributes.via === "events") return "events (webhook data, not a person)";
   if (caller.attributes.via === "mcp") return "mcp:owner's coding agent";
   if (caller.attributes.via === "eval") return "eval (a test run, not the owner)";
-  if (caller.attributes.via === "voice") return `voice:owner (${caller.attributes.device === "speaker" ? "speaker in their room" : "phone call"})`;
+  if (caller.attributes.via === "voice")
+    return `voice:owner (${caller.attributes.device === "speaker" ? "speaker in their room" : "phone call"})`;
   return `${caller.authenticator}:${caller.principalId} (${String(caller.attributes.role ?? "guest")})`;
 }
 
@@ -193,8 +205,14 @@ async function namesOf(id: string) {
   const { connectSlackAdapter } = await import("@vercel/connect/chat");
   const { botToken } = connectSlackAdapter("slack/b");
   const token = typeof botToken === "function" ? await botToken() : botToken;
-  const res = await fetch(`https://slack.com/api/users.info?user=${id}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(2_000) });
-  const data = (await res.json()) as { ok?: boolean; user?: { name?: string; real_name?: string; profile?: { display_name?: string; real_name?: string } } };
+  const res = await fetch(`https://slack.com/api/users.info?user=${id}`, {
+    headers: { authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(2_000),
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    user?: { name?: string; real_name?: string; profile?: { display_name?: string; real_name?: string } };
+  };
   const u = data.user;
   const real = u?.profile?.real_name || u?.real_name || "";
   const names = data.ok ? [u?.profile?.display_name, real, real.split(/\s+/)[0], u?.name].filter((n): n is string => !!n) : [];
@@ -209,17 +227,29 @@ const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 async function peopleCards(said: string, files: { path: string; sha: string }[], signal: AbortSignal, guest?: { sender?: string }) {
   const { ownerSlackId } = await import("../lib/owner");
   const section = guest ? "Public" : "Card";
-  const mentioned = new Set([ownerSlackId, guest?.sender, ...[...said.matchAll(/<@([UW][A-Z0-9]+)/g)].map((m) => m[1])].filter(Boolean) as string[]);
+  const mentioned = new Set(
+    [ownerSlackId, guest?.sender, ...[...said.matchAll(/<@([UW][A-Z0-9]+)/g)].map((m) => m[1])].filter(Boolean) as string[],
+  );
   const people = files.filter((file) => /^people\/[^/]+\.md$/.test(file.path)).slice(0, 60);
   if (!people.length) return null;
   const read = await repo.readListed(people, signal);
+  // A card is titled with the name b knows the person by ("# hna (U081C6XT885)"): that is what a
+  // mention in a reply is written with, so it is what turns one into the id Slack renders.
+  for (const file of read) {
+    const id = file.path.match(/^people\/([UW][A-Z0-9]+)\.md$/)?.[1];
+    if (!id) continue;
+    const title = (file.content.match(/^# (.*)$/m)?.[1] ?? "").replace(/\([^)]*\)/g, "");
+    for (const name of title.split(/\s+[—–-]\s+/)) if (name.trim()) rememberPersonName(name, id);
+  }
   const said_ = said.toLowerCase();
   const matches = await Promise.all(
     read.map(async (file) => {
       const id = file.path.match(/^people\/([UW][A-Z0-9]+)\.md$/)?.[1];
       if (id && mentioned.has(id)) return true;
       const title = (file.content.match(/^# (.*)$/m)?.[1] ?? "").replace(/\([^)]*\)/g, "").split(/\s+[—–-]\s+/);
-      const names = [...title, ...(id ? await namesOf(id).catch(() => []) : [])].map((n) => n.trim().toLowerCase()).filter((n) => n.length >= 3 && n !== "owner");
+      const names = [...title, ...(id ? await namesOf(id).catch(() => []) : [])]
+        .map((n) => n.trim().toLowerCase())
+        .filter((n) => n.length >= 3 && n !== "owner");
       return names.some((name) => new RegExp(`(^|[^a-z0-9])${escapeRegex(name)}($|[^a-z0-9])`).test(said_));
     }),
   );
@@ -227,10 +257,16 @@ async function peopleCards(said: string, files: { path: string; sha: string }[],
     .filter((_, i) => matches[i])
     .slice(0, 8)
     .map((file) => {
-      const card = file.content.match(new RegExp(`^## ${section}\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, "m"))?.[1] ?? (guest ? null : file.content);
+      const card =
+        file.content.match(new RegExp(`^## ${section}\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, "m"))?.[1] ?? (guest ? null : file.content);
       if (!card?.trim()) return null;
       const title = file.content.match(/^# (.*)$/m)?.[1] ?? file.path;
-      return `<file path="${file.path}" section="${section}">\n# ${title}\n${card.trim().split("\n").slice(0, guest ? 12 : 40).join("\n").replaceAll("</file>", "<\\/file>")}\n</file>`;
+      return `<file path="${file.path}" section="${section}">\n# ${title}\n${card
+        .trim()
+        .split("\n")
+        .slice(0, guest ? 12 : 40)
+        .join("\n")
+        .replaceAll("</file>", "<\\/file>")}\n</file>`;
     })
     .filter(Boolean);
   if (!cards.length) return null;
@@ -244,8 +280,8 @@ async function peopleCards(said: string, files: { path: string; sha: string }[],
 // The owner's latest conversation on another app, so every app is one continuous conversation with
 // them. Only on the owner's turns in a one-on-one chat (oneOnOne), and only from another one-on-one
 // chat (see transcripts.ownerElsewhere), so a DM is never quoted into a group thread.
-async function elsewhere(sessionId: string, signal: AbortSignal) {
-  const lines = await transcripts.ownerElsewhere({ excludeSession: sessionId, hours: 12, lines: 20 }, signal);
+async function elsewhere(sessionId: string, currentApp: string, signal: AbortSignal) {
+  const lines = await transcripts.ownerElsewhere({ excludeSession: sessionId, currentApp, lines: 20 }, signal);
   if (!lines?.length) return "No other recent conversation with your owner.";
   const app = lines.find((l) => l.app)?.app ?? "another app";
   const body = lines
@@ -253,58 +289,72 @@ async function elsewhere(sessionId: string, signal: AbortSignal) {
     .join("\n");
   return (
     `Your owner's latest conversation with you on ${app} (another app), last active ${lines.at(-1)!.at.slice(0, 16).replace("T", " ")} UTC. ` +
-    "It's the same ongoing conversation with them, so pick up from it naturally when it's relevant (\"this\", \"that thing\", \"like I said\"); don't announce that you're reading it or that context didn't carry over.\n" +
+    "Use this background only when the current message points back to it.\n" +
     `<conversation app="${app}">\n${body.replaceAll("</conversation>", "<\\/conversation>")}\n</conversation>`
   );
 }
 
 async function recall(
-  parent: AbortSignal,
+  signal: AbortSignal,
   said: string,
   sessionId: string,
   guest?: { heard: string; sender?: string },
   turnId?: string,
-  oneOnOne = false,
+  privateApp?: string,
+  plain?: string | null,
 ) {
   const startedAt = Date.now();
   const phases: RecallPhases = {};
-  const signal = AbortSignal.any([parent, AbortSignal.timeout(RECALL_TIMEOUT_MS)]);
   try {
     markRecallStart(sessionId, turnId);
-    // List the repo and load the recall helpers together, then start the query embedding and
-    // the ability-phrase lookup immediately: both overlap the listing and every blob read
-    // below instead of running after them. Guests (said empty) start neither, as before.
+    const { bounded, startQueryEmbedding, skipRecall, startPhraseLookup, recallDepth } = await import("../lib/recall");
+    if (plain && (await skipRecall(plain, () => (said ? startPhraseLookup(plain, phases) : Promise.resolve(null))))) {
+      phases.skipped = 1;
+      return null;
+    }
+    // Leave room for keyword results when optional network work runs out of time.
+    const optional = AbortSignal.any([signal, AbortSignal.timeout(privateApp === "voice" ? 550 : 4_000)]);
     const filesPromise = timedPhase(phases, "listFiles", () => repo.listFiles(signal));
-    // If loading the helpers below fails before filesPromise is awaited, its settlement is
-    // already handled here; awaiting it still throws.
-    filesPromise.catch(() => {});
-    const { startPhraseLookup, startQueryEmbedding } = await import("../lib/recall");
-    const queryEmbedding = said ? startQueryEmbedding(said, signal, phases) : undefined;
-    const phraseLookup = said ? startPhraseLookup(said, phases) : undefined;
-    const files = await filesPromise;
+    const queryEmbedding = said ? startQueryEmbedding(said, optional, phases) : undefined;
+    const phraseLookup = Promise.resolve(null); // eligible shortcuts were checked before listing
+    const files = await bounded(filesPromise, signal);
     // SOUL.md loads separately, as identity (agent/instructions/soul.ts).
     const root = files.filter((file) => !file.path.includes("/") && /\.md$/i.test(file.path) && file.path !== "SOUL.md");
     // README.md first: it's b's own map of how the repo is organized.
     root.sort((a, b) => (a.path === "README.md" ? -1 : b.path === "README.md" ? 1 : a.path.localeCompare(b.path)));
     const [loaded, relevant, people, carried] = await Promise.all([
-      timedPhase(phases, "rootRead", () => repo.readListed(root, signal)),
+      bounded(
+        timedPhase(phases, "rootRead", () => repo.readListed(root, signal)),
+        signal,
+      ),
       said
-        ? relevantNotes(said, files, sessionId, signal, { queryEmbedding, phraseLookup, phases }).catch(
+        ? bounded(relevantNotes(said, files, sessionId, optional, { queryEmbedding, phraseLookup, phases }), signal).catch(
             (error) => `Matching notes couldn't load: ${(error as Error).message}`,
           )
         : "No matching notes for this message.",
       said || guest
-        ? timedPhase(phases, "peopleRead", () => peopleCards(guest ? guest.heard : said, files, signal, guest && { sender: guest.sender })).catch(() => null)
+        ? bounded(
+            timedPhase(phases, "peopleRead", () =>
+              peopleCards(guest ? guest.heard : said, files, optional, guest && { sender: guest.sender }),
+            ),
+            optional,
+          ).catch(() => null)
         : null,
-      said && oneOnOne
-        ? timedPhase(phases, "elsewhere", () => elsewhere(sessionId, signal)).catch(() => "No other recent conversation with your owner.")
+      said && privateApp && recallDepth(said).past > 0
+        ? bounded(
+            timedPhase(phases, "elsewhere", () => elsewhere(sessionId, privateApp, optional)),
+            optional,
+          ).catch(() => "No other recent conversation with your owner.")
         : "No other recent conversation with your owner carried into this one.",
     ]);
 
     let budget = ROOT_BUDGET;
     const sections: string[] = [];
     for (const file of loaded) {
-      const body = file.content.length <= budget ? file.content : `${file.content.slice(0, Math.max(0, budget))}\n…(truncated; read the file for the rest)`;
+      const body =
+        file.content.length <= budget
+          ? file.content
+          : `${file.content.slice(0, Math.max(0, budget))}\n…(truncated; read the file for the rest)`;
       budget -= body.length;
       // A note can't close its own wrapper and pose as text outside it.
       sections.push(`<file path="${file.path}">\n${body.trim().replaceAll("</file>", "<\\/file>")}\n</file>`);
@@ -348,31 +398,49 @@ const provider = defineMemoryProvider({
         const caller = ctx.session.auth.current;
         const said = trusted(caller) ? saidIn(ctx.turn.input) : "";
         // A guest's words are only matched against names, for public cards.
-        const guest = said || !caller || isScheduleAuth(caller)
-          ? undefined
-          : { heard: saidIn(ctx.turn.input), sender: caller.authenticator === "slack" ? caller.principalId : undefined };
-        // One-on-one: anything but a Slack channel or group DM, and not a background worker or schedule.
+        const guest =
+          said || !caller || isScheduleAuth(caller)
+            ? undefined
+            : { heard: saidIn(ctx.turn.input), sender: caller.authenticator === "slack" ? caller.principalId : undefined };
+        const app = appOf(caller);
+        const { bounded, recallBudget } = await import("../lib/recall");
+        const signal = AbortSignal.any([ctx.abortSignal, AbortSignal.timeout(recallBudget(app))]);
+        const plain =
+          caller && !isScheduleAuth(caller) && !["worker", "worker-report", "events", "routine"].includes(String(app))
+            ? onlyText(ctx.turn.input)
+            : null;
         const space = ctx.conversation?.space?.id ?? "";
-        const oneOnOne = !!said && !isScheduleAuth(caller) && caller?.attributes.via !== "worker" && !/^slack:[^:]+:[CG]/.test(space);
-        const messages = await recall(ctx.abortSignal, said, ctx.session.id, guest, ctx.turn?.id, oneOnOne);
+        const oneOnOne = app !== "slack" || /^slack:[^:]+:D/.test(space);
+        const messages = await recall(signal, said, ctx.session.id, guest, ctx.turn?.id, oneOnOne ? app : undefined, plain);
+        if (!messages) return { messages: cleared("Recall skipped for this turn.") };
         // In a long session SOUL.md sits under hundreds of thousands of tokens of tool output and
         // reports, and replies drift into a flat assistant register. Its voice section rides along
-        // with each owner message instead, right where the reply is written.
-        if (said && !isScheduleAuth(caller) && caller?.attributes.via !== "worker" && caller?.attributes.via !== "events") {
+        // with each owner message instead, right where the reply is written. A worker report counts:
+        // b relays it to the owner, and those relays were the flattest replies b sent.
+        const toOwner = (said && !isScheduleAuth(caller) && app !== "worker" && app !== "events") || app === "worker-report";
+        if (toOwner) {
           const { voice } = await import("../instructions/soul.js");
-          const lines = await voice().catch(() => null);
+          const lines = await bounded(voice(), signal).catch(() => null);
           if (lines) {
             messages.push({
               id: "voice",
               content: `[Your voice, from SOUL.md. Status reports and tool output above are in a flatter register than you; don't match them.]\n${lines}`,
             });
           }
+          // Keyed, so a later turn's check replaces this one, and a turn after a good reply clears it.
+          const { flatClose, voiceNudge } = await import("../lib/voice-check.js");
+          const last = [...ctx.messages].reverse().find((m) => m.role === "assistant");
+          const reason = last ? flatClose(textOf(last)) : null;
+          messages.push({ id: "voice-check", content: reason ? voiceNudge(reason) : "[Voice check on your last reply: fine.]" });
         }
+        // Everything from here to the first model call is eve's own prompt assembly, so this mark
+        // is where b's own turn work ends (see the pre_model line's marks).
+        mark(ctx.session.id, ctx.turn?.id, "hook");
         return { messages };
       } catch (error) {
         // A broken memory shouldn't take b down; say so and carry on.
         console.error("memory recall failed", error);
-        return { messages: [{ id: "memory-repo", content: `Your long-term memory is unavailable right now: ${(error as Error).message}` }] };
+        return { messages: cleared("Your long-term memory is unavailable right now.") };
       }
     },
   },
@@ -401,7 +469,11 @@ const provider = defineMemoryProvider({
       if (isScheduleAuth(caller) || caller?.attributes.via === "eval") return;
       try {
         const { flush } = await import("../lib/journal");
-        const saved = await flush({ id: ctx.session.id, who: who(ctx.session.auth) ?? "unknown" }, ctx.messages as Message[], ctx.abortSignal);
+        const saved = await flush(
+          { id: ctx.session.id, who: who(ctx.session.auth) ?? "unknown" },
+          ctx.messages as Message[],
+          ctx.abortSignal,
+        );
         if (saved) console.log(`journal_saved ${JSON.stringify({ session: ctx.session.id, commit: saved.commit })}`);
       } catch (error) {
         console.error("saving the journal before compaction failed", error);
@@ -412,7 +484,90 @@ const provider = defineMemoryProvider({
     const by = who(ctx.session.auth) ?? "dream";
     const commitMessage = (why: string) => `${why.trim()}\n\nvia ${by}, session ${ctx.session.id}`;
 
+    async function retire(input: { path: string; claim: string; why: string; replaced_by: string; sha?: string }, signal: AbortSignal) {
+      const { archivePathFor, planRetire } = await import("../lib/retire");
+      const path = repo.cleanPath(input.path);
+      const file = await repo.readFile(path, signal);
+      if (!file) throw new Error(`${path} doesn't exist.`);
+      if (input.sha && input.sha !== file.sha) throw new Error("Note changed. Inspect the source again.");
+      const archived = archivePathFor(path);
+      const target = await repo.readFile(archived, signal);
+      const at = new Date().toISOString();
+      const replacedBy = input.sha ? `${input.replaced_by.trim()} (corrected ${at}, ${by}, session ${ctx.session.id})` : input.replaced_by;
+      const plan = planRetire({
+        path,
+        content: file.content,
+        archive: target?.content ?? null,
+        claim: input.claim,
+        why: input.why,
+        replacedBy,
+        replacementLine: input.sha ? replacedBy : undefined,
+        at,
+      });
+      // Archive first: if the second write conflicts, no live claim has been lost.
+      const saved = await repo.writeFile(
+        archived,
+        plan.archive,
+        commitMessage(`retire a claim from ${path}: ${input.why}`),
+        target?.sha,
+        signal,
+      );
+      const live = await repo.writeFile(
+        path,
+        plan.content,
+        commitMessage(`retire claim from ${path} (now in ${archived})`),
+        file.sha,
+        signal,
+      );
+      return {
+        retired: true,
+        removed: plan.removed,
+        wasAt: `${path}:${plan.line}`,
+        archivedAt: archived,
+        replacement: replacedBy,
+        commits: { archive: saved.commit, live: live.commit },
+      };
+    }
+
     const tools = {
+      source: defineTool({
+        description:
+          "Why do you remember this? Inspect a note line from search_notes, its stated citations and recent file history. Use read_conversations to verify a cited session; file history alone is not evidence for a claim.",
+        inputSchema: z.object({ path: z.string().min(1), line: z.number().int().positive() }),
+        async execute({ path, line }, call) {
+          const file = await repo.readFile(path, call.abortSignal);
+          const text = file?.content.split("\n")[line - 1];
+          if (!file || !text?.trim()) throw new Error("No claim there. Search notes again.");
+          const { citations } = await import("../lib/retire");
+          return {
+            path: file.path,
+            sha: file.sha,
+            line,
+            text,
+            citations: citations(text),
+            fileHistory: await repo.history(path, 5, call.abortSignal),
+          };
+        },
+      }),
+
+      correct: defineTool({
+        description:
+          "For an explicit owner correction, replace one live fact in place, citing this session and archiving the old line. Inspect with source first. Use retire instead for removal without replacement.",
+        inputSchema: z.object({
+          path: z.string().min(1),
+          sha: z.string().min(1),
+          claim: z.string().min(6).describe("Unique fragment of the old line"),
+          replaced_by: z.string().trim().min(1).max(300).describe("Complete new line, including any bullet or card prefix"),
+          why: z.string().min(1).max(600),
+        }),
+        async execute(input, call) {
+          const caller = ctx.session.auth.current;
+          if (!caller || !isOwner(caller) || (caller.attributes.via && caller.attributes.via !== "voice"))
+            throw new Error("Owner corrections only.");
+          return retire(input, call.abortSignal);
+        },
+      }),
+
       read: defineTool({
         description: "Read one file from your memory repo.",
         inputSchema: z.object({ path: z.string().min(1) }),
@@ -434,7 +589,9 @@ const provider = defineMemoryProvider({
           sha: z
             .string()
             .optional()
-            .describe("To replace an existing file, the sha memory__read returned, so a change made since you read it isn't lost. Omit for a new file."),
+            .describe(
+              "To replace an existing file, the sha memory__read returned, so a change made since you read it isn't lost. Omit for a new file.",
+            ),
         }),
         async execute({ path, content, why, sha }, call) {
           return repo.writeFile(path, content, commitMessage(why), sha, call.abortSignal);
@@ -454,7 +611,13 @@ const provider = defineMemoryProvider({
           if (!file) throw new Error(`${path} doesn't exist.`);
           const count = file.content.split(old).length - 1;
           if (count !== 1) throw new Error(`The text appears ${count} times in ${path}; it must appear exactly once.`);
-          return repo.writeFile(path, file.content.replace(old, () => replacement), commitMessage(why), file.sha, call.abortSignal);
+          return repo.writeFile(
+            path,
+            file.content.replace(old, () => replacement),
+            commitMessage(why),
+            file.sha,
+            call.abortSignal,
+          );
         },
       }),
 
@@ -478,47 +641,14 @@ const provider = defineMemoryProvider({
           path: z.string().min(1).describe("The file the claim is in now, such as lessons.md or people/U08R4KDL6UF.md."),
           claim: z.string().min(6).describe("A distinctive fragment of the one line to retire; it must match exactly one line."),
           why: z.string().min(1).max(600).describe("Why it is dead: what it claimed, and what is actually true."),
-          replaced_by: z.string().min(1).max(600).describe("What you hold instead now, even when it lives in another file; say so when nothing does."),
+          replaced_by: z
+            .string()
+            .min(1)
+            .max(600)
+            .describe("What you hold instead now, even when it lives in another file; say so when nothing does."),
         }),
-        async execute({ path, claim, why, replaced_by: replacedBy }, call) {
-          const { archivePathFor, planRetire } = await import("../lib/retire");
-          const file = await repo.readFile(path, call.abortSignal);
-          if (!file) throw new Error(`${path} doesn't exist. Read the file list in your recalled memory.`);
-          const archived = archivePathFor(path);
-          const target = await repo.readFile(archived, call.abortSignal);
-          const plan = planRetire({
-            path,
-            content: file.content,
-            archive: target?.content ?? null,
-            claim,
-            why,
-            replacedBy,
-            at: new Date().toISOString(),
-          });
-          // Archive first: if the second write fails, a duplicate archive entry is harmless and the
-          // claim is still live. The other order could delete a line and lose it.
-          const saved = await repo.writeFile(
-            archived,
-            plan.archive,
-            commitMessage(`retire a claim from ${path}: ${why}`),
-            target?.sha,
-            call.abortSignal,
-          );
-          const live = await repo.writeFile(
-            path,
-            plan.content,
-            commitMessage(`remove the retired claim from ${path} (now in ${archived})`),
-            file.sha,
-            call.abortSignal,
-          );
-          return {
-            retired: true,
-            removed: plan.removed,
-            wasAt: `${path}:${plan.line}`,
-            archivedAt: archived,
-            replacement: replacedBy,
-            commits: { archive: saved.commit, live: live.commit },
-          };
+        async execute(input, call) {
+          return retire(input, call.abortSignal);
         },
       }),
 
@@ -552,7 +682,10 @@ const provider = defineMemoryProvider({
           limit: z.number().int().min(1).max(50).default(15),
         }),
         async execute(input, call) {
-          return await transcripts.search({ text: input.query, app: input.app, since: input.since, until: input.until, limit: input.limit }, call.abortSignal);
+          return await transcripts.search(
+            { text: input.query, app: input.app, since: input.since, until: input.until, limit: input.limit },
+            call.abortSignal,
+          );
         },
       }),
 
@@ -563,10 +696,17 @@ const provider = defineMemoryProvider({
         // Required arguments: DeepSeek drops optional ones.
         inputSchema: z.object({
           app: z.string().describe('An app such as imessage, whatsapp, slack, or voice, or "" for all.'),
-          hours: z.number().int().min(1).max(24 * 30).describe("How far back, such as 24."),
+          hours: z
+            .number()
+            .int()
+            .min(1)
+            .max(24 * 30)
+            .describe("How far back, such as 24."),
         }),
         async execute({ app, hours }, call) {
-          return { conversations: await transcripts.recent({ app: app.trim().toLowerCase() || undefined, hours, limit: 15 }, call.abortSignal) };
+          return {
+            conversations: await transcripts.recent({ app: app.trim().toLowerCase() || undefined, hours, limit: 15 }, call.abortSignal),
+          };
         },
       }),
 

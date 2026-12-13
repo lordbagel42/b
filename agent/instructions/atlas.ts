@@ -1,10 +1,14 @@
 import { defineDynamic, defineInstructions } from "eve/instructions";
 
+import { mark } from "../lib/turn-clock.js";
+
 // Tells b what its atlas holds, in the owner's sessions only.
 export default defineDynamic(async (ctx) => {
   if (ctx.session.auth.current?.attributes.role !== "owner") return null;
   const { runs, summary } = await import("../lib/atlas.js");
   const [rows, sources] = await Promise.all([summary(), runs()]);
+  // Two SQL reads on every owner turn; the pre_model line's marks show what they cost.
+  mark(ctx.session.id, ctx.turn?.id, "atlas");
   if (!sources.length) return null;
   const lines = sources.map((r) => {
     const kinds = rows

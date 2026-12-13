@@ -15,8 +15,15 @@
 // share one Map in the same process. Do not "simplify" this back to a module-level Map.
 
 const MAX_TRACKED_TURNS = 200;
+// Bounded so the pre_model line stays one short line even if a turn marks a dozen things.
+const MAX_MARKS_PER_TURN = 6;
 
-type TurnClock = { startedAt: number; recallStart?: number; recallEnd?: number };
+type TurnClock = {
+  startedAt: number;
+  recallStart?: number;
+  recallEnd?: number;
+  marks?: Record<string, number>;
+};
 
 const turnClockByTurn: Map<string, TurnClock> =
   (globalThis as { __b_turn_clock__?: Map<string, TurnClock> }).__b_turn_clock__ ??= new Map();
@@ -60,6 +67,34 @@ export function markRecallEnd(sessionId: string, turnId: string | undefined): vo
     if (entry && entry.recallEnd === undefined) entry.recallEnd = Date.now();
   } catch {
     // Nothing to do: the turn matters more than the timing.
+  }
+}
+
+// Names one step of the turn's own work ("soulCold", "atlas"), so the pre_model line can split
+// the stretch between recall ending and the first model call instead of leaving it one gap.
+// First mark wins for a name; later repeats (tool loops, retries) are noise.
+export function mark(sessionId: string | undefined, turnId: string | undefined, name: string): void {
+  try {
+    if (!sessionId || !turnId) return;
+    const entry = turnClockByTurn.get(keyOf(sessionId, turnId));
+    if (!entry) return;
+    const marks = (entry.marks ??= {});
+    if (marks[name] !== undefined) return;
+    if (Object.keys(marks).length >= MAX_MARKS_PER_TURN) return;
+    marks[name] = Date.now() - entry.startedAt;
+  } catch {
+    // Nothing to do: the turn matters more than the timing.
+  }
+}
+
+export function turnMarks(sessionId: string, turnId: string | undefined): Record<string, number> | undefined {
+  try {
+    if (!turnId) return undefined;
+    const marks = turnClockByTurn.get(keyOf(sessionId, turnId))?.marks;
+    // A copy, so a caller cannot rewrite the turn's marks by holding the returned object.
+    return marks && Object.keys(marks).length ? { ...marks } : undefined;
+  } catch {
+    return undefined;
   }
 }
 

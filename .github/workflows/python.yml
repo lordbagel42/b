@@ -1,0 +1,24 @@
+name: python
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Check syntax without importing device code
+        run: python -m compileall -q phone speaker missioncontrol
+      - run: python -m pip install ty==0.0.16
+      - name: Check types without the hardware and GUI packages
+        run: ty check --ignore unresolved-import phone speaker missioncontrol

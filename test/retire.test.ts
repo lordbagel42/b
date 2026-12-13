@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { recallable } from "../agent/lib/recall.ts";
-import { ARCHIVE_HEADER, archivePathFor, isArchived, planRetire } from "../agent/lib/retire.ts";
+import { ARCHIVE_HEADER, archivePathFor, citations, isArchived, planRetire } from "../agent/lib/retire.ts";
 
 const at = "2026-12-11T07:41:00.000Z";
 
@@ -15,6 +15,17 @@ const base = {
   why: "the connector was created once on 2026-12-09 and never re-created; the churn was a per-principal grant",
   replacedBy: "grants are per principal; the connector itself persists across deploys",
 };
+
+test("a correction replaces the live line in place, with source and archived original", () => {
+  const replacementLine = `- corrected fact (corrected ${at}, voice:owner (phone call), session sess_2)`;
+  const input = { ...base, content: "# Facts\n- old fact\n- another", archive: null, claim: "old fact", replacementLine };
+  const plan = planRetire(input);
+  assert.equal(plan.content, `# Facts\n${replacementLine}\n- another`);
+  assert.match(plan.archive, /old fact/);
+  assert.deepEqual(citations(replacementLine), [{ kind: "corrected", date: "2026-12-11", sessionId: "sess_2" }]);
+  assert.deepEqual(citations("unsourced"), []);
+  assert.throws(() => planRetire({ ...input, replacementLine: "one\ntwo" }));
+});
 
 test("a retired line leaves the live file and lands in the archive, dated, with why and what replaced it", () => {
   const content = "# Lessons\n\n- Vercel Connect grants don't persist across deploys.\n- Ask for the sha before writing.\n";
@@ -60,7 +71,10 @@ test("a heading is never retired, and nothing retires without a reason or a repl
   assert.throws(() => planRetire({ ...base, content, archive: null, claim: "Shipped 2026-12-09" }), /is a heading/);
   assert.throws(() => planRetire({ ...base, content, archive: null, claim: "a bullet", why: "" }), /why the claim is dead/);
   assert.throws(() => planRetire({ ...base, content, archive: null, claim: "a bullet", replacedBy: "" }), /what replaces it/);
-  assert.throws(() => planRetire({ ...base, path: "archive/lessons.md", content, archive: null, claim: "a bullet" }), /not an archive entry/);
+  assert.throws(
+    () => planRetire({ ...base, path: "archive/lessons.md", content, archive: null, claim: "a bullet" }),
+    /not an archive entry/,
+  );
 });
 
 test("archive material is never recallable, and top-level and dream/audit bookkeeping stay out too", () => {

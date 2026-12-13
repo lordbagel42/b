@@ -40,6 +40,15 @@ export function isArchived(path: string) {
   return path === ARCHIVE_DIR.slice(0, -1) || path.startsWith(ARCHIVE_DIR);
 }
 
+/** Report only references present on the line, never infer a source from a nearby commit. */
+export function citations(text: string) {
+  return [...text.matchAll(/\b(said|corrected)\s+(\d{4}-\d{2}-\d{2})[^\n]*?\bsession\s+([\w:.-]+)/gi)].map(([, kind, date, sessionId]) => ({
+    kind,
+    date,
+    sessionId,
+  }));
+}
+
 export type RetireInput = {
   /** The file the claim currently lives in, such as "lessons.md" or "people/U08R4KDL6UF.md". */
   path: string;
@@ -53,6 +62,8 @@ export type RetireInput = {
   why: string;
   /** What b now holds instead, so the correction is named even when it lives in another file. */
   replacedBy: string;
+  /** When correcting in place, swap the live line in the same write that removes it. */
+  replacementLine?: string;
   /** ISO timestamp, so the archive is dated the same everywhere. */
   at: string;
 };
@@ -97,8 +108,15 @@ export function planRetire(input: RetireInput): RetirePlan {
 
   // Drop the line, and the blank line after it when that would leave a double gap (bullets sit in
   // blocks; a removed middle bullet should not leave a hole).
-  const kept = lines.filter((_, i) => i !== hit.i);
-  if (kept[hit.i] === "" && kept[hit.i - 1] === "") kept.splice(hit.i, 1);
+  const kept = lines.slice();
+  if (input.replacementLine !== undefined) {
+    const line = input.replacementLine.trim();
+    if (!line || /[\r\n]/.test(line) || line.startsWith("#")) throw new Error("Give one replacement fact, not a section.");
+    kept[hit.i] = line;
+  } else {
+    kept.splice(hit.i, 1);
+    if (kept[hit.i] === "" && kept[hit.i - 1] === "") kept.splice(hit.i, 1);
+  }
 
   const entry = [
     `## ${HOUR(input.at)} · retired from ${path}:${hit.i + 1}`,

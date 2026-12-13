@@ -31,15 +31,17 @@ export async function runSatelliteJob(input: z.infer<typeof jobInput>): Promise<
   const done = createWebhook();
   const job = await startJob(input, done.url);
   if ("error" in job) return job;
+  let notified = false;
   for (;;) {
-    // The callback normally ends the wait; the timer covers a callback that never arrived.
-    await Promise.race([done, sleep("15m")]);
-    const status = await jobStatus(input.satellite, job.id);
+    // Once the webhook resolves, racing it again would spin if the status request failed.
+    if (notified) await sleep("15m");
+    else notified = await Promise.race([done.then(() => true), sleep("15m").then(() => false)]);
+    const status = await jobStatus(job.satelliteId, job.id);
     if ("error" in status || !status.running) return status;
   }
 }
 
-async function startJob(input: z.infer<typeof jobInput>, callback: string) {
+async function startJob(input: z.infer<typeof jobInput>, callback: string): Promise<{ error: string } | { id: string; satelliteId: string }> {
   "use step";
   const { callSatellite, getSatellite } = await import("./satellites.js");
   const sat = await getSatellite(input.satellite);
@@ -49,7 +51,8 @@ async function startJob(input: z.infer<typeof jobInput>, callback: string) {
     signal: AbortSignal.timeout(20_000),
   });
   if (!res.ok) return { error: `Satellite ${sat.name} couldn't start the job (${res.status}): ${(await res.text()).slice(0, 300)}` };
-  return (await res.json()) as { id: string; dir: string };
+  const { id } = (await res.json()) as { id: string };
+  return { id, satelliteId: sat.id };
 }
 
 async function jobStatus(satellite: string, id: string): Promise<JobResult & { running?: boolean }> {
@@ -57,11 +60,22 @@ async function jobStatus(satellite: string, id: string): Promise<JobResult & { r
   const { callSatellite, getSatellite } = await import("./satellites.js");
   const sat = await getSatellite(satellite);
   if (!sat || sat.status !== "paired") return { error: `Satellite ${satellite} is no longer paired.` };
-  const res = await callSatellite(sat, "/v1/jobs/status", { body: { id }, signal: AbortSignal.timeout(20_000) }).catch(
-    () => null,
-  );
+  const res = await callSatellite(sat, "/v1/jobs/status", { body: { id }, signal: AbortSignal.timeout(20_000) }).catch(() => null);
   // A Satellite that's briefly offline shouldn't end the wait; the next check tries again.
-  if (!res?.ok) return { satellite, id, dir: "", exitCode: null, startedAt: null, endedAt: null, stdout: "", stderr: "", stdoutBytes: 0, stderrBytes: 0, running: true };
+  if (!res?.ok)
+    return {
+      satellite,
+      id,
+      dir: "",
+      exitCode: null,
+      startedAt: null,
+      endedAt: null,
+      stdout: "",
+      stderr: "",
+      stdoutBytes: 0,
+      stderrBytes: 0,
+      running: true,
+    };
   const { running, ...status } = (await res.json()) as any;
-  return { satellite, ...status, running };
+  return { ...status, satellite: sat.name, running };
 }

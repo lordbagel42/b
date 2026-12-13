@@ -1,6 +1,6 @@
 import { defineChannel, GET, POST } from "eve/channels";
 
-import { closePage, getPage, isOpen, recordTap, type Page, type PageElement } from "../lib/pages.js";
+import { closePage, getPage, isExpired, isOpen, recordTap, type Page, type PageElement } from "../lib/pages.js";
 
 // Serves the mini pages b publishes with publish_page, sending each tap back to the conversation
 // that made the page, and the files b hosts for apps without attachments.
@@ -28,8 +28,8 @@ function field(e: PageElement): string {
         .map((o) => {
           const label = typeof o === "string" ? o : o.label;
           const radio = `<input type="radio" name="f_${esc(e.id)}" value="${esc(label)}">`;
-          if (typeof o === "string" || !/^https:\/\//.test(o.image)) return `<label class="opt">${radio} ${esc(label)}</label>`;
-          return `<label class="pic">${radio}<img src="${esc(o.image)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('i'),{className:'ph'}))"><span><b>${esc(label)}</b>${
+          if (typeof o === "string" || !o.image.startsWith("https://")) return `<label class="opt">${radio} ${esc(label)}</label>`;
+          return `<label class="pic">${radio}<img src="${esc(o.image)}" alt="" loading="lazy" onerror="this.remove()"><span><b>${esc(label)}</b>${
             o.description ? `<span class="muted">${esc(o.description)}</span>` : ""
           }</span></label>`;
         })
@@ -58,48 +58,77 @@ function html({ title, auth }: { title: string; auth: unknown }, body: string, s
   return new Response(
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex"><title>${esc(title)}</title><style>
-:root{color-scheme:dark;--bg:#000;--card:#0a0a0a;--line:#1f1f1f;--line2:#2e2e2e;--fg:#ededed;--mute:#8f8f8f;--ok:#3ecf8e}
-*{box-sizing:border-box}body{margin:0;min-height:100dvh;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased;display:flex;justify-content:center;align-items:flex-start;padding:32px 16px}
-main{width:100%;max-width:400px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:24px}
-h1{font-size:16px;font-weight:600;letter-spacing:-.01em;margin:0 0 16px}p{margin:0 0 16px}.muted{color:var(--mute);font-size:13px}.bold{font-weight:500}
-.field{display:flex;justify-content:space-between;align-items:baseline;gap:16px;padding:10px 0;border-bottom:1px solid var(--line)}:not(.field)+.field,h1+.field{border-top:1px solid var(--line)}.field+:not(.field){margin-top:16px}
-.field span{color:var(--mute);white-space:nowrap}.field b{font-weight:500;text-align:right;overflow-wrap:anywhere}
-label{display:block;margin:0 0 16px;font-size:13px;font-weight:500}
-input:not([type=radio]),textarea{display:block;width:100%;margin-top:8px;height:40px;padding:0 12px;border-radius:6px;border:1px solid var(--line2);background:var(--bg);color:var(--fg);font:inherit;font-size:16px;font-weight:400}
-textarea{height:auto;padding:10px 12px;resize:vertical}::placeholder{color:#5c5c5c}
-input:focus,textarea:focus{outline:none;border-color:var(--mute);box-shadow:0 0 0 3px rgba(255,255,255,.1)}
-fieldset{border:0;padding:0;margin:0 0 16px}legend{font-size:13px;font-weight:500;padding:0;margin-bottom:8px}
-.pics{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}.pics legend{float:left;width:100%;grid-column:1/-1}
-.pic{position:relative;display:flex;flex-direction:column;margin:0;border:1px solid var(--line2);border-radius:8px;overflow:hidden;cursor:pointer;font-size:14px;font-weight:400}
-.pic input{position:absolute;opacity:0}.pic img,.pic .ph{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;background:#151515}
-.pic>span{padding:10px 12px}.pic b{display:block;font-weight:500}.pic .muted{display:block;margin-top:2px;line-height:1.4}
-.pic:has(:checked){border-color:var(--fg);box-shadow:0 0 0 1px var(--fg)}.pic:has(:focus-visible){outline:2px solid var(--mute);outline-offset:2px}
-.pic:has(:checked)::after{content:"";position:absolute;top:8px;right:8px;width:20px;height:20px;border-radius:50%;background:var(--fg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 8.2l2.3 2.3 4.7-4.9' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/100% no-repeat}
-.opt{display:flex;align-items:center;gap:10px;margin:0 0 8px;padding:10px 12px;border:1px solid var(--line2);border-radius:6px;font-size:14px;font-weight:400}.opt:has(:checked){border-color:var(--fg)}.opt input{margin:0;accent-color:var(--fg)}
-button{display:flex;align-items:center;justify-content:center;width:100%;height:40px;margin:8px 0 0;padding:0 16px;border-radius:6px;border:1px solid var(--line2);background:transparent;color:var(--fg);font:inherit;font-weight:500;cursor:pointer;transition:background .15s,border-color .15s}
-button:hover{background:#1a1a1a}button:disabled{opacity:.5;cursor:default}
-button.primary{background:var(--fg);color:#0a0a0a;border-color:var(--fg)}button.primary:hover{background:#cfcfcf;border-color:#cfcfcf}
-button.danger{color:#ff6166;border-color:#4d1f22}button.danger:hover{background:#1f0d0e}
-button.back{margin-top:0}.hint{text-align:center;margin:12px 0 0}
-.sent{display:flex;gap:10px;align-items:flex-start;padding:12px;border:1px solid var(--line2);border-radius:8px;margin:0 0 16px}
-.sent::before{content:"";flex:none;width:16px;height:16px;margin-top:2px;border-radius:50%;background:var(--ok) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 8.2l2.3 2.3 4.7-4.9' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/100% no-repeat}
-.sent b{display:block;font-weight:600}
-.brand{display:flex;align-items:center;gap:8px;margin:0 0 20px;font-size:13px}.brand svg{width:18px;height:auto}.brand b{font-weight:600}.brand .muted::before{content:"·";margin-right:8px}
-.actions{margin-top:8px}.actions>button:first-child{margin-top:0}
-/* On a phone the page is a full-screen sheet: no card, and the closing buttons stay pinned to the bottom. */
-@media (max-width:520px){body{display:block;padding:0}
-main{display:flex;flex-direction:column;max-width:none;min-height:100dvh;border:0;border-radius:0;background:var(--bg);padding:calc(24px + env(safe-area-inset-top)) 20px 0}
-h1{font-size:20px;margin-bottom:20px}form,.done{flex:1;display:flex;flex-direction:column}
-.actions{position:sticky;bottom:0;margin:auto -20px 0;padding:12px 20px calc(12px + env(safe-area-inset-bottom));background:var(--bg);border-top:1px solid var(--line)}
-button{height:44px}.hint{margin:8px 0 0}}
-a.link{display:inline-block;margin:8px 0 0;color:var(--fg);text-decoration:underline;text-decoration-color:var(--line2);text-underline-offset:3px}hr{border:0;border-top:1px solid var(--line);margin:16px 0}
+:root{color-scheme:dark;--bg:#08090a;--surface:#151619;--line:#303236;--fg:#f2f3f5;--mute:#adb1b8;--accent:#d6ff3f;
+  --check:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 12l4 4 8-8' fill='none' stroke='%2308090a' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background:var(--bg);color:var(--fg);accent-color:var(--accent);scroll-padding-bottom:96px}
+*{box-sizing:border-box}
+::selection{background:var(--accent);color:var(--bg)}
+body{margin:0;font:16px/1.5 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+main{width:min(540px,100% - 36px);margin:auto;padding:calc(24px + env(safe-area-inset-top)) 0 24px;overflow-wrap:anywhere}
+main:has(.pics){max-width:880px;width:calc(100% - 36px)}
+.brand{display:flex;align-items:center;gap:7px;margin-bottom:32px;font-size:22px;line-height:1}
+.brand svg{width:26px;color:var(--accent)}.brand .muted{margin-left:auto}
+h1{font-size:clamp(36px,7vw,56px);font-weight:600;line-height:1.04;letter-spacing:-.04em;text-wrap:balance;margin:0 0 24px}
+p{margin:0 0 22px;text-wrap:pretty;max-width:66ch}.muted{color:var(--mute);font-size:14px}.bold{font-weight:650}
+form>.plain:first-child{margin-top:-10px;color:#c5c8ce;margin-bottom:30px}
+.field{display:flex;justify-content:space-between;gap:18px;padding:12px 0;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+.field span{color:var(--mute)}.field b{text-align:right;font-weight:550}.field+:not(.field){margin-top:24px}
+label,legend{display:block;font-weight:600}form>label,fieldset{margin:0 0 24px}
+input:not([type=radio]),textarea,button,.opt{font:inherit;color:inherit;border-radius:12px;background:var(--surface);border:1px solid var(--line);padding:12px 15px;width:100%;min-height:48px}
+input:not([type=radio]),textarea{display:block;font-weight:400;margin-top:8px;caret-color:var(--accent);border-color:#60646a}
+input[type=radio]{font:inherit}
+textarea{resize:vertical}::placeholder{color:var(--mute)}
+:focus-visible,.pic:has(:focus-visible){outline:2px solid var(--accent);outline-offset:3px}
+fieldset{border:0;padding:0;min-width:0;display:grid;gap:10px}
+legend{padding:0;margin-bottom:12px;font-size:18px;letter-spacing:-.02em}
+.opt{display:flex;align-items:center;gap:12px;cursor:pointer}.opt input{margin:0;width:20px;height:20px;flex:none}
+.opt:has(:checked){border-color:var(--accent);background:#1c2013}
+.pics{gap:14px}.pic{position:relative;isolation:isolate;display:flex;align-items:end;overflow:hidden;border-radius:16px;background:var(--surface);cursor:pointer}
+.pic img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-1}
+.pic>span{display:block;width:100%;padding:18px 54px 18px 18px}
+.pic:has(img){min-height:clamp(232px,62vw,304px);padding-top:48px}
+.pic img+span{padding:80px 18px 18px;background:linear-gradient(transparent,rgba(0,0,0,.76) 80px,rgba(0,0,0,.94))}
+.pic b{display:block;font-size:22px;line-height:1.15;letter-spacing:-.025em;font-weight:650}
+.pic .muted{display:block;color:#dddfe3;font-weight:400;margin-top:6px;line-height:1.4;max-width:60ch}
+.pic input,.sent::before{appearance:none;flex:none;margin:0;width:26px;height:26px;border-radius:50%;border:2px solid #fff;background:#08090a70}
+.pic input{position:absolute;top:14px;right:14px;cursor:pointer;outline:none}
+.pic input:checked,.sent::before{border-color:var(--accent);background:var(--accent) var(--check) center/cover}
+.pic:has(:checked)::after{content:"";position:absolute;inset:0;border:3px solid var(--accent);border-radius:inherit;pointer-events:none}
+.pic:has(:checked) b{color:var(--accent)}
+@media(min-width:720px){main{padding-top:48px}.brand{margin-bottom:48px}.pics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .pics label:first-of-type:nth-last-of-type(odd){grid-column:1/-1}.pic>span,.pic img+span{padding-left:24px;padding-bottom:24px}}
+hr{border:0;border-top:1px solid var(--line);margin:24px 0 12px}
+.link{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 0;color:inherit;text-decoration:none}
+.link::after{content:"";width:18px;height:18px;flex:none;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M4 16 16 4M5 4h11v11' fill='none' stroke='%23d6ff3f' stroke-width='1.8'/%3E%3C/svg%3E")}
+.link+.muted{margin-top:16px}
+button{font-weight:600;cursor:pointer;margin-bottom:10px}button.primary{color:var(--bg);background:var(--accent);border-color:transparent}
+button.danger{color:#ff9095;border-color:#713238;background:#281216}button:disabled{opacity:.55;cursor:wait}
+.sent{display:flex;gap:12px;padding:18px 0;border-block:1px solid var(--line)}.sent::before{content:""}.sent b{display:block}
+.hint{text-align:center;margin:0 auto 24px}
+.actions{display:flex;flex-wrap:wrap;gap:10px;padding:14px 0 calc(14px + env(safe-area-inset-bottom));background:var(--bg);border-top:1px solid var(--line)}
+.actions button{flex:1 1 130px;margin:0}.actions .hint{width:100%;margin:0 auto}
+@media(min-height:480px){.actions:has(button):not(:has(button:nth-of-type(3))){position:sticky;bottom:0}}
+@media(max-width:719px){main{display:flex;flex-direction:column;min-height:100dvh}main:has(.actions){padding-bottom:0}
+  form,.done{flex:1;display:flex;flex-direction:column}.actions{margin-top:auto}form>hr{width:100%}}
+@media(hover:hover){button:enabled:hover{filter:brightness(1.18)}.link:hover{color:var(--accent)}.opt:hover{border-color:var(--mute)}.pic:hover img{transform:scale(1.045)}}
+@media(prefers-reduced-motion:no-preference){.pic img{transition:transform .45s cubic-bezier(.2,.8,.2,1)}.pic input:checked,.sent::before{animation:pop .28s ease-out}
+  @keyframes pop{from{transform:scale(.75)}60%{transform:scale(1.12)}}}
 </style></head><body><main>${header(auth)}<h1>${esc(title)}</h1>${body}</main>${SCRIPT}</body></html>`,
     { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } },
   );
 }
 
+// A page takes no more taps once its deadline passes, or when something closed it. The two read
+// differently on an old link, so say which one happened.
+const stoppedReason = (page: Page) =>
+  isExpired(page) ? "This page expired, so its buttons do nothing now. Ask b for a fresh one." : "This page is closed.";
+
 const closedPage = (page: Page | null) =>
-  html(page ?? { title: "Page not found", auth: null }, `<p class="muted">${page ? "This page is closed." : "There's nothing here."}</p>`, page ? 410 : 404);
+  html(
+    page ?? { title: "Page not found", auth: null },
+    `<p class="muted">${page ? stoppedReason(page) : "There's nothing here."}</p>`,
+    page ? 410 : 404,
+  );
 
 // Taps submit in the background and swap the result in, so they add no history entry: Back leaves
 // the page for the chat instead of landing on a stale form. Without JavaScript the form posts normally.
@@ -131,7 +160,7 @@ function pageBody(page: Page, justSent?: string) {
   if (!isOpen(page)) {
     return sent
       ? `<div class="done"><p class="sent"><span><b>${esc(sent)}</b><span class="muted">Sent · this page is closed now</span></span></p><div class="actions">${BACK}</div></div>`
-      : `<p class="muted">This page is closed.</p>`;
+      : `<p class="muted">${stoppedReason(page)}</p>`;
   }
   const banner = sent
     ? `<p class="sent"><span><b>${esc(sent)}</b><span class="muted">Sent · ${justSent ? "just now" : ago(page.tappedAt!)}</span></span></p>${justSent ? BACK : ""}`
@@ -153,7 +182,17 @@ export default defineChannel({
       const file = await hostedFile(params.id!);
       if (!file) return new Response("This link has expired.", { status: 404 });
       const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
-      const type = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", pdf: "application/pdf", txt: "text/plain; charset=utf-8", log: "text/plain; charset=utf-8" }[ext] ?? "application/octet-stream";
+      const type =
+        {
+          png: "image/png",
+          jpg: "image/jpeg",
+          jpeg: "image/jpeg",
+          gif: "image/gif",
+          webp: "image/webp",
+          pdf: "application/pdf",
+          txt: "text/plain; charset=utf-8",
+          log: "text/plain; charset=utf-8",
+        }[ext] ?? "application/octet-stream";
       return new Response(new Uint8Array(file.bytes), {
         headers: {
           "content-type": type,
@@ -183,7 +222,9 @@ export default defineChannel({
         if (!(await closePage(page.id))) return html(page, pageBody((await getPage(page.id)) ?? page));
         const { ownerSlackId, slackAuth } = await import("../lib/owner.js");
         try {
-          await attachSession(page.sessionId).respond([{ interactionId: answer.interactionId, optionId: button.id }], { auth: slackAuth(ownerSlackId) });
+          await attachSession(page.sessionId).respond([{ interactionId: answer.interactionId, optionId: button.id }], {
+            auth: slackAuth(ownerSlackId),
+          });
         } catch (error) {
           console.error("call handoff answer failed", error);
           return html(page, `<p class="muted">That request already closed, so nothing changed.</p>`, 410);
@@ -227,7 +268,10 @@ export default defineChannel({
         if (saved.length) {
           const { resolveNotice } = await import("../lib/credential-notice.js");
           await resolveNotice(page.id, "saved");
-          return html(page, `<p class="muted">Saved. That conversation has ended, so b will see it next time it needs ${saved.join(", ")}.</p>`);
+          return html(
+            page,
+            `<p class="muted">Saved. That conversation has ended, so b will see it next time it needs ${saved.join(", ")}.</p>`,
+          );
         }
         return html(page, `<p class="muted">That conversation has ended, so nobody got this.</p>`, 410);
       }

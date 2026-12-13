@@ -28,6 +28,10 @@ export default defineTool({
     const current = await slackThreadId({ channelId, codeChannel, triggeringMessageTs: root });
     const threadId = current && !current.endsWith(":") ? current : `slack:${channelId}:${root}`;
     const sent = await (await slackBot()).thread(threadId).post({ markdown: text });
+    // It is the turn's reply, but posted here rather than streamed by eve, so nothing else records
+    // it: without this the thread's next turn answers blind (lib/slack-outbound.ts).
+    const { rememberPost } = await import("../lib/slack-outbound.js");
+    await rememberPost({ threadId, ts: sent.id, text, source: "a reply you put in the thread" });
     return { posted: true, threadTs: threadId.split(":")[2], messageId: sent.id };
   },
 });

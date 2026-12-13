@@ -45,16 +45,34 @@ async function handle(request: Request) {
       },
     });
   }
-  if (!same(decodeURIComponent(cookie(request)))) return new Response("not found", { status: 404 });
+  let credential: string;
+  try {
+    credential = decodeURIComponent(cookie(request));
+  } catch {
+    return new Response("not found", { status: 404 });
+  }
+  if (!same(credential)) return new Response("not found", { status: 404 });
+  if (url.pathname === `${BASE}/performance`) {
+    if (request.method !== "GET") return new Response(null, { status: 405, headers: { allow: "GET" } });
+    const { performanceSummary } = await import("../lib/performance.js");
+    const { performancePage } = await import("../lib/performance-page.js");
+    const summary = await performanceSummary().catch(() => null);
+    return new Response(performancePage(summary), {
+      status: summary ? 200 : 503,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "private, no-store",
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      },
+    });
+  }
   inspect ??= inspector({ board: team, basePath: BASE });
   return inspect(request);
 }
 
 // eve matches whole segments only, so declare the inspector's paths at every depth it uses: the
 // page, its bundle, its client-side views, and the board API it proxies under /board/*.
-const paths = Array.from({ length: 9 }, (_, depth) =>
-  [BASE, ...Array.from({ length: depth }, (_, i) => `:p${i}`)].join("/"),
-);
+const paths = Array.from({ length: 9 }, (_, depth) => [BASE, ...Array.from({ length: depth }, (_, i) => `:p${i}`)].join("/"));
 
 export default defineChannel({
   routes: paths.flatMap((path) => [GET, POST, PATCH, PUT, DELETE].map((method) => method(path, handle))),

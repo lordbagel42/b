@@ -15,7 +15,7 @@ const SERVERS = Object.keys(mcpServers) as McpServerName[];
 const paramSchema = z.object({
   name: z.string().regex(/^\w+$/),
   type: z.enum(["string", "number", "boolean"]),
-  enum: z.array(z.string()).describe("For strings, the only values allowed, such as [\"On\", \"Off\"]; [] for any."),
+  enum: z.array(z.string()).describe('For strings, the only values allowed, such as ["On", "Off"]; [] for any.'),
   description: z.string(),
 });
 
@@ -28,6 +28,10 @@ growing a duplicate.
 
   - action "list": every ability you have, with run counts and whether it's retired.
   - action "show": one ability in full, including its saved calls, parameters, and the check that proved it.
+  - action "inspect" in the owner's Slack DM: show plus shortcuts, recent runs, why they ran and corrections.
+    For explicit owner requests only, pass revision from inspect to "disable" the ability, or include the
+    shortcut token to "stop" just that shortcut, "rename" it with replacement words, or "undo" a correction.
+    Never invent a token, repeat a stale change, or share history outside that DM.
   - action "grow": save a new ability, or replace one that's wrong. Give the steps, what each one checks,
     and the call that proved it works. When the whole job is one or more MCP calls (such as executor's
     \`call\` with an exact path and input, or a home-assistant tool), put them in \`run\`, copied exactly from
@@ -39,7 +43,10 @@ growing a duplicate.
   - action "prune": delete an ability that is wrong or no longer needed.`,
   inputSchema: z
     .object({
-      action: z.enum(["list", "show", "grow", "run", "prune"]),
+      action: z.enum(["list", "show", "grow", "run", "prune", "inspect", "disable", "stop", "rename", "undo"]),
+      revision: z.string().optional(),
+      token: z.string().optional(),
+      replacement: z.string().max(200).optional(),
       slug: z.string().optional().describe("Lowercase letters, digits and dashes, e.g. strip-light."),
       name: z.string().optional().describe('Short human name, e.g. "Switch the strip light in raygen\'s room".'),
       when: z.string().optional().describe("One line: the requests this answers, in the words people use."),
@@ -76,8 +83,11 @@ growing a duplicate.
       message: "grow needs when, at least one step, and the check that proved it",
     }),
   availableInSubagents: false,
-  label: { start: ({ action, name, slug }) => `${action === "list" ? "Checking" : action === "grow" ? "Saving" : action === "run" ? "Recording" : action === "prune" ? "Removing" : "Reading"} ${name ?? slug ?? ""}`.trim() },
-  async execute(input) {
+  label: {
+    start: ({ action, name, slug }) =>
+      `${action === "list" ? "Checking" : action === "grow" ? "Saving" : action === "run" ? "Recording" : action === "prune" ? "Removing" : "Reading"} ${name ?? slug ?? ""}`.trim(),
+  },
+  async execute(input, ctx) {
     const lib = await import("../lib/abilities.js");
     const repo = await import("../lib/memory-repo.js");
 
@@ -101,6 +111,22 @@ growing a duplicate.
 
     const slug = input.slug!;
     const path = lib.path(slug);
+
+    if (
+      input.action === "inspect" ||
+      input.action === "disable" ||
+      input.action === "stop" ||
+      input.action === "rename" ||
+      input.action === "undo"
+    ) {
+      const caller = ctx.session.auth.current;
+      const channel = (ctx.channel?.metadata as { channelId?: string } | undefined)?.channelId;
+      if (!isOwner(caller) || caller?.authenticator !== "slack" || caller.attributes.via || !channel?.startsWith("D")) {
+        return { error: "Inspect and change shortcuts only in the owner's Slack DM." };
+      }
+      if (input.action === "inspect") return (await lib.inspect(slug)) ?? { error: "No such ability." };
+      return { message: await lib.control(slug, input.revision ?? "", input.action, input.token, input.replacement) };
+    }
 
     if (input.action === "show") {
       const file = await repo.readFile(path);
@@ -183,12 +209,16 @@ async function send(call: AbilityCall, ctx: ToolContext): Promise<CallResult> {
 
 async function replay(listed: Ability, args: Record<string, unknown>, ctx: ToolContext) {
   const lib = await import("../lib/abilities.js");
-  // The tool list is built once per turn, so an ability grown since then would replay its old calls.
-  // Read the file now and run what it says.
+  // The model chose the listed definition and supplied arguments for its schema.
+  // Neither the cached calls nor a replacement are safe if that definition changed.
   const { readFile } = await import("../lib/memory-repo.js");
   const file = await readFile(lib.path(listed.slug), ctx.abortSignal).catch(() => null);
-  const a = file ? lib.parse(listed.slug, file.content) : listed;
-  if (a.retired || !a.run.length) return { ok: false, slug: a.slug, next: `${a.slug} has no calls to replay any more. Do the job by hand.` };
+  const a = file && lib.parse(listed.slug, file.content);
+  if (!a || lib.canonical(a) !== lib.canonical(listed)) {
+    return { ok: false, slug: listed.slug, next: "The ability changed or couldn't be verified. Do the job by hand." };
+  }
+  if (a.retired || !a.run.length)
+    return { ok: false, slug: a.slug, next: `${a.slug} has no calls to replay any more. Do the job by hand.` };
   const calls = lib.fill(a.run, args);
   const reply = lib.fill(a.reply, args) || undefined;
   // Evals check that b picks the ability, without touching their house.
@@ -204,25 +234,40 @@ async function replay(listed: Ability, args: Record<string, unknown>, ctx: ToolC
       if (result && !failed(result)) sent = shortcut;
       else result = null;
     }
-    result ??= await send(call, ctx);
+    try {
+      result ??= await send(call, ctx);
+    } catch {
+      results.push({ call: `${call.server}__${call.tool}`, ok: false, result: "Connection failed. Outcome unknown." });
+      break;
+    }
     const ok = !failed(result);
     results.push({ call: `${sent.server}__${sent.tool}`, ok, result: brief(result.structuredContent ?? result.content) });
     if (!ok) break;
   }
   const ok = results.length === calls.length && results.every((r) => r.ok);
-  const recorded = await lib.recordRun(a.slug, ok, ok ? undefined : results.at(-1)?.result).catch((error) => {
-    console.error("recording an ability run failed", error);
-    return { retired: false };
-  });
-  if (ok) return { ok, slug: a.slug, args, results, reply };
+  const recorded = await lib
+    .recordRun(a.slug, ok, ok ? undefined : results.at(-1)?.result, undefined, {
+      args,
+      calls: results.map((r) => r.call),
+      revision: file!.sha,
+      reason: ctx.session.auth.current?.attributes.via === "routine" ? "Scheduled routine" : `Saved for: ${a.when.slice(0, 180)}`,
+    })
+    .catch((error) => {
+      console.error("recording an ability run failed", error);
+      return { retired: false };
+    });
+  if (ok) return { ok, slug: a.slug, args, results, reply, revision: file!.sha };
   return {
     ok,
     slug: a.slug,
     args,
     results,
-    next: recorded.retired
-      ? `It failed twice in a row, so it's retired. Do the job by hand, then grow ${a.slug} again with calls that work.`
-      : `It failed. Do the job by hand, then fix the ability with ability grow (slug ${a.slug}) or prune it.`,
+    next:
+      results.at(-1)?.result === "Connection failed. Outcome unknown."
+        ? "Check what actually happened before retrying. Do not repeat a potentially completed action."
+        : recorded.retired
+          ? `It failed twice in a row, so it's retired. Do the job by hand, then grow ${a.slug} again with calls that work.`
+          : `It failed. Do the job by hand, then fix the ability with ability grow (slug ${a.slug}) or prune it.`,
   };
 }
 

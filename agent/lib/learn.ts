@@ -35,7 +35,13 @@ export function toolCalls(messages: readonly Message[]): Ran[] {
         !/"isError":true|"ok":false|"status":"(failed|approval-required|input-required|unavailable)"/.test(text);
       const name = wrapped?.name ?? p.toolName ?? "";
       // Only a do_ tool's own output is read again (its slug and args); the rest stays small.
-      return { name, input: wrapped?.input ?? p.input, ok, result: text.slice(0, 1_500), output: name.startsWith("do_") ? output?.value : undefined };
+      return {
+        name,
+        input: wrapped?.input ?? p.input,
+        ok,
+        result: text.slice(0, 1_500),
+        output: name.startsWith("do_") ? output?.value : undefined,
+      };
     });
 }
 
@@ -64,17 +70,29 @@ export function turnOf(said: string, replied: string, messages: readonly Message
   return { said, replied, ran: toolCalls(messages) };
 }
 
+// Tool discovery does no work on the owner's behalf. Treat everything else, even
+// an unknown or failed call, as part of the request that a shortcut must cover.
+function actionsOf(turn: Turn) {
+  return turn.ran.map((r, i) => ({ r, i })).filter(({ r }) => r.name !== "eve__search");
+}
+
 /** Records the phrase when a do_ tool answered a self-contained command. */
 export async function rememberPhrase(turn: Turn) {
-  const ran = turn.ran;
-  const used = ran.filter((r) => r.name.startsWith("do_"));
-  if (used.length !== 1 || ran.length > 2 || !used[0]!.ok) return null;
-  const out = used[0]!.output as { slug?: unknown; args?: unknown; dryRun?: unknown };
+  const actions = actionsOf(turn);
+  const used = actions[0]?.r;
+  if (actions.length !== 1 || !used?.name.startsWith("do_") || !used.ok) return null;
+  const out = used.output as { slug?: unknown; args?: unknown; dryRun?: unknown };
   if (typeof out?.slug !== "string" || out.dryRun) return null;
   const { phraseOf, recordPhrase } = await import("./abilities.js");
   const phrase = phraseOf(turn.said);
   if (!phrase) return null;
-  const saved = await recordPhrase({ phrase, slug: out.slug, args: (out.args ?? {}) as Record<string, unknown>, reply: shortReply(turn.replied) });
+  // A failed fast-path write must not prevent capture from queueing a correction.
+  const saved = await recordPhrase({
+    phrase,
+    slug: out.slug,
+    args: (out.args ?? {}) as Record<string, unknown>,
+    reply: shortReply(turn.replied),
+  }).catch((error) => console.error("saving an ability phrase failed", error));
   return saved ? phrase : null;
 }
 
@@ -97,12 +115,14 @@ function schemaFor(z: typeof import("zod").z) {
       .describe("Values that change between uses; [] when the calls are always the same"),
     template: z
       .string()
-      .describe("JSON array of {server, tool, input} calls, server and tool copied exactly as listed, with {{param}} slots; must reproduce the chosen calls"),
+      .describe(
+        "JSON array of {server, tool, input} calls, server and tool copied exactly as listed, with {{param}} slots; must reproduce the chosen calls",
+      ),
     args: z.string().describe("JSON object of this turn's param values; {} when there are no params"),
     exampleArgs: z
       .string()
       .describe("When widening: JSON array with the param values for each of the ability's existing examples, in order; [] otherwise"),
-    reply: z.string().describe("A few words b says after it works, with {{param}} slots, such as \"Lights {{state}}.\""),
+    reply: z.string().describe('A few words b says after it works, with {{param}} slots, such as "Lights {{state}}."'),
     selfContained: z.boolean().describe("Whether the owner's words would mean exactly this action whenever they say them"),
     reason: z.string(),
   });
@@ -112,10 +132,10 @@ const SYSTEM = `You review one finished turn of b, a personal assistant, and dec
 
 Save only when all of these hold:
 - The owner asked for an action they will plausibly ask for again (switch a light, start a device, run a routine), not a one-off question, research, a lookup, or a fix.
-- Some of the successful calls did exactly what was asked, with arguments that don't depend on this moment (no timestamps, one-time IDs, or free text).
+- Every call except eve__search directly performed the requested action, with arguments that don't depend on this moment (no timestamps, one-time IDs, or free text).
 - Those calls did no more than asked. If they asked for one light and a call hit every light, don't save it.
 
-Pick only the calls that perform the action, not the searches and reads that found the way.
+List all calls except eve__search in order. If any other call was a search or a read to find the way, leave save false.
 
 When an existing ability does a sibling of this action (it turns the strip on, this turned it off), widen it: same slug, a param for what differs (such as state with enum ["On","Off"] filled into a tool name like intent__HassTurn{{state}}), and a template that reproduces this turn's calls and every example the ability already has. When an existing ability already does exactly this, don't save.
 
@@ -127,8 +147,8 @@ export async function learnFromTurn(turn: Turn, signal?: AbortSignal) {
   // Already an ability: the phrase is what's left to learn.
   if (ran.some((r) => r.name.startsWith("do_") || r.name === "ability") || !turn.said.trim()) return null;
   const known = await servers();
-  const actions = ran.map((r, i) => ({ i, call: asCall(r, known), r })).filter((a) => a.call && a.r.ok);
-  if (!actions.length) return null;
+  const actions = actionsOf(turn).map(({ r, i }) => ({ i, call: asCall(r, known), r }));
+  if (!actions.length || actions.some(({ r, call }) => !r.ok || !call)) return null;
 
   const lib = await import("./abilities.js");
   const existing = await lib.all(signal);
@@ -159,15 +179,17 @@ export async function learnFromTurn(turn: Turn, signal?: AbortSignal) {
     ].join("\n"),
   });
 
-  if (!output?.save || !lib.SLUG.test(output.slug)) {
-    console.log(`ability_learn_skipped ${JSON.stringify({ said: turn.said.slice(0, 80), reason: output?.reason.slice(0, 200) })}`);
+  if (!output || !lib.SLUG.test(output.slug)) return null;
+  const skip = async (why: string) => {
+    await lib.decision(output.slug, "skipped", why, { calls: actions.map(({ r }) => r.name) });
     return null;
-  }
+  };
+  if (!output.save) return skip(output.reason);
   const before = existing.find((a) => a.slug === output.slug);
   // Never overwrite a procedure b wrote by hand.
-  if (before && !before.run.length) return null;
-  const picked = output.calls.map((i) => actions.find((a) => a.i === i));
-  if (!picked.length || picked.some((a) => !a)) return null;
+  if (before && (!before.run.length || before.retired)) return skip("Kept an existing manual or disabled ability unchanged");
+  if (output.calls.length !== actions.length || actions.some(({ i }, index) => output.calls[index] !== i))
+    return skip("The shortcut did not cover every action in order");
   let run: AbilityCall[];
   let args: Record<string, unknown>;
   let earlier: Record<string, unknown>[];
@@ -179,7 +201,7 @@ export async function learnFromTurn(turn: Turn, signal?: AbortSignal) {
     return null;
   }
   if (!Array.isArray(run) || !args || typeof args !== "object" || !Array.isArray(earlier)) return null;
-  const example = { args, calls: picked.map((a) => a!.call!) };
+  const example = { args, calls: actions.map((a) => a.call!) };
   // Without parameters there's nothing to template: save exactly what ran.
   if (!before && !output.params.some((p) => JSON.stringify(run).includes(`{{${p.name}}}`))) {
     run = example.calls;
@@ -187,11 +209,10 @@ export async function learnFromTurn(turn: Turn, signal?: AbortSignal) {
     example.args = {};
   }
   // Earlier examples keep the calls that really ran; only their arguments are restated for new params.
-  const examples = [...(before?.examples ?? []).map((e, i) => ({ ...e, args: { ...e.args, ...(earlier[i] ?? {}) } })), example];
+  const examples = [...(before?.examples ?? []).map((e, i) => ({ ...e, args: { ...e.args, ...earlier[i] } })), example];
   // The template has to give back exactly what ran, this time and every time before.
   if (!examples.every((e) => lib.reproduces(run, e))) {
-    console.log(`ability_learn_rejected ${JSON.stringify({ slug: output.slug, reason: "template doesn't reproduce the calls", template: output.template.slice(0, 600), args: output.args })}`);
-    return null;
+    return skip("The shortcut did not reproduce every verified call");
   }
   const params = output.params.filter((p) => JSON.stringify(run).includes(`{{${p.name}}}`));
   const grown = await lib.grow(
@@ -205,22 +226,26 @@ export async function learnFromTurn(turn: Turn, signal?: AbortSignal) {
       reply: output.reply,
       examples,
       requires: [...new Set(run.map((call) => call.server))],
-      check: `Learned on its own from turns where these calls succeeded; latest ${new Date().toISOString()}: ${picked.map((a) => a!.r.result.slice(0, 300)).join(" | ")}`,
+      check: `Learned on its own from turns where these calls succeeded; latest ${new Date().toISOString()}: ${actions.map((a) => a.r.result.slice(0, 300)).join(" | ")}`,
     },
     `${before ? "Widen" : "Learn"} ability: ${output.name} (${output.reason.slice(0, 120)})`,
+    true,
   );
+  await lib.decision(output.slug, before ? "updated" : "learned", output.reason, { calls: actions.map(({ r }) => r.name), args });
   const phrase = output.selfContained ? lib.phraseOf(turn.said) : null;
-  if (phrase) await lib.recordPhrase({ phrase, slug: output.slug, args, reply: lib.fill(output.reply, args) || shortReply(turn.replied) });
-  return { ...grown, phrase };
+  const mapping = phrase
+    ? { phrase, slug: output.slug, args, reply: lib.fill(output.reply, args) || shortReply(turn.replied), updated: grown.ability.updated }
+    : null;
+  return { ...grown, mapping };
 }
 
 /**
  * The turn before ran an ability; if the owner is now saying it did the wrong thing, stop its phrase
  * and count a failure. Returns what it did, or null when it wasn't a correction.
  */
-export async function reviewCorrection(previous: Turn, now: Turn, signal?: AbortSignal) {
+export async function reviewCorrection(previous: Turn, now: Turn, jobId: string, signal?: AbortSignal) {
   const used = previous.ran.filter((r) => r.name.startsWith("do_") && r.ok);
-  const out = used.at(-1)?.output as { slug?: unknown; args?: unknown; dryRun?: unknown } | undefined;
+  const out = used.at(-1)?.output as { slug?: unknown; args?: Record<string, unknown>; revision?: string; dryRun?: unknown } | undefined;
   if (typeof out?.slug !== "string" || out.dryRun || !now.said.trim()) return null;
   const { generateText, Output } = await import("ai");
   const { z } = await import("zod");
@@ -239,8 +264,18 @@ export async function reviewCorrection(previous: Turn, now: Turn, signal?: Abort
   if (!output?.correction) return null;
   const lib = await import("./abilities.js");
   const phrase = lib.phraseOf(previous.said);
-  const disabled = phrase ? await lib.disablePhrases({ phrase }, `owner corrected it: ${output.why}`) : 0;
-  const { retired } = await lib.recordRun(out.slug, false, `owner corrected it: ${now.said.slice(0, 300)}`);
-  return { slug: out.slug, phrase, disabled, retired, why: output.why };
+  if (out.revision) {
+    const { readFile } = await import("./memory-repo.js");
+    const file = await readFile(lib.path(out.slug));
+    if (file?.sha !== out.revision) {
+      await lib.decision(out.slug, "skipped", "Correction referred to a previous version", { phrase });
+      return null;
+    }
+  }
+  const result = await lib.recordRun(out.slug, false, `Owner correction: ${output.why.slice(0, 300)}`, jobId, {
+    phrase,
+    args: out.args ?? {},
+    revision: out.revision,
+  });
+  return { slug: out.slug, phrase, ...result, why: output.why };
 }
-

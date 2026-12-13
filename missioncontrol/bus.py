@@ -36,8 +36,8 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     # -- plumbing --------------------------------------------------------
-    def log_message(self,fmt, *args):  # keep default request log to journal too
-        sys.stdout.write("%s - %s\n" % (self.address_string(), fmt % args))
+    def log_message(self, format: str, *args) -> None:  # keep default request log to journal too
+        sys.stdout.write("%s - %s\n" % (self.address_string(), format % args))
         sys.stdout.flush()
 
     def _reply(self, code, body=b"ok\n", ctype="text/plain; charset=utf-8"):

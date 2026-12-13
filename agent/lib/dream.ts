@@ -42,10 +42,10 @@ export type TranscriptWindow = {
 };
 
 /** One transcript row as a single readable line, keeping who said it and where. */
-function asLine(hit: TranscriptHit) {
-  const who = hit.role === "user" ? hit.author ?? "someone" : "b";
+export function asLine(hit: TranscriptHit) {
+  const who = hit.role === "user" ? (hit.author ?? "someone") : "b";
   const app = hit.app ? `${hit.app} ` : "";
-  return `[${hit.at}] ${app}${who}: ${hit.text.replace(/\s+/g, " ").trim()}`;
+  return `[${hit.at}] ${app}[place ${hit.place ?? "unknown"}, session ${hit.sessionId}] ${who}: ${hit.text.replace(/\s+/g, " ").trim()}`;
 }
 
 /**
@@ -54,11 +54,7 @@ function asLine(hit: TranscriptHit) {
  * `between` is inclusive at `since`, so consecutive pages overlap on their boundary row; rows are
  * deduped rather than stepped past, which would drop a line that shares a timestamp with another.
  */
-export async function readWindow(opts: {
-  since: string;
-  until?: string | null;
-  maxChars?: number;
-}): Promise<TranscriptWindow> {
+export async function readWindow(opts: { since: string; until?: string | null; maxChars?: number }): Promise<TranscriptWindow> {
   const requested = opts.maxChars && opts.maxChars > 0 ? opts.maxChars : DEFAULT_MAX_CHARS;
   const maxChars = Math.min(Math.max(requested, 20_000), DEEP_MAX_CHARS);
   const until = opts.until && opts.until.trim() ? opts.until : new Date().toISOString();
@@ -75,10 +71,9 @@ export async function readWindow(opts: {
 
     let tookAny = false;
     for (const hit of hits) {
-      const key = `${hit.at}|${hit.sessionId}|${hit.role}|${hit.text.length}|${hit.text.slice(0, 40)}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
       const line = asLine(hit);
+      if (seen.has(line)) continue;
+      seen.add(line);
       if (chars + line.length > maxChars) {
         truncated = true;
         break;
@@ -90,8 +85,11 @@ export async function readWindow(opts: {
     if (truncated) break;
 
     const last = hits[hits.length - 1]!;
-    // No forward progress, or the table simply ran out: either way the window is done.
-    if (!tookAny || last.at <= cursor || hits.length < PAGE || last.at >= until) break;
+    if (hits.length < PAGE || last.at >= until) break;
+    if (!tookAny || last.at <= cursor || page === MAX_PAGES - 1) {
+      truncated = true;
+      break;
+    }
     cursor = last.at;
   }
 

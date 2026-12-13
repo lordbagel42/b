@@ -1,6 +1,7 @@
 import { defineInstrumentation } from "eve/instrumentation";
 
-import { beginTurn, endTurn, offsetMs, recallOffsets } from "../lib/turn-clock.js";
+import { prefetchFiles } from "../lib/memory-repo.js";
+import { beginTurn, endTurn, offsetMs, recallOffsets, turnMarks } from "../lib/turn-clock.js";
 
 // One log line per turn, between the turn starting and its first model call: the gap b's own
 // code (dispatch, memory recall, prompt assembly) adds before the model even starts. Measured
@@ -16,6 +17,10 @@ export default defineInstrumentation({
     "turn.started"(event) {
       try {
         beginTurn(event.sessionId, event.turnId);
+        // The tree listing every turn begins by waiting on, started now rather than ~270 ms later
+        // when recall asks for it (memory_recall's `listFiles` is 160-390 ms on its own). Never
+        // throws, never awaited, and one per turn: lib/memory-repo.ts does the bookkeeping.
+        prefetchFiles(event.turnId);
       } catch {
         // Nothing to do: the turn matters more than the timing line.
       }
@@ -29,12 +34,14 @@ export default defineInstrumentation({
         if (ms === undefined) return;
         const recall = recallOffsets(sessionId, turnId);
         // Only the first model call of a turn logs; later steps are tool loops, not pre-model time.
+        const marks = turnMarks(sessionId, turnId);
         endTurn(sessionId, turnId);
         console.log(
           "pre_model " +
             JSON.stringify({
               ms,
               ...(recall ? { at: recall.at, end: recall.end, after: ms - recall.end } : {}),
+              ...(marks ? { marks } : {}),
               session: sessionId,
               turn: turnId,
             }),

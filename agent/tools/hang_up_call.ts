@@ -22,10 +22,14 @@ const hang_up_call = defineTool({
     }
     const call = await pbx<Call>("DELETE", `/v1/calls/${encodeURIComponent(call_id.trim())}`, undefined, ctx.abortSignal);
     if ("needsConfirmation" in call) return { error: "Unexpected reply from the PBX." };
-    return "error" in call ? call : { ...call, target: describeTarget(call.target) };
+    if ("error" in call) return call;
+    if (call.flow === "b-voice") {
+      await import("../lib/call-ends.js")
+        .then(({ discardOpening }) => discardOpening(call_id.trim()))
+        .catch(() => console.error("Failed to discard canceled call greeting"));
+    }
+    return { ...call, target: describeTarget(call.target) };
   },
 });
 
-export default defineDynamic((ctx) =>
-  pbxConfigured() && ctx.session.auth.current?.attributes.role === "owner" ? hang_up_call : null,
-);
+export default defineDynamic((ctx) => (pbxConfigured() && ctx.session.auth.current?.attributes.role === "owner" ? hang_up_call : null));

@@ -8,7 +8,8 @@ export const ownerSlackId = process.env.B_OWNER_SLACK_ID;
 // The reply gate is OFF (owner request, 2026-12-10): any Slack user who messages b gets a session.
 // B_REPLY_ALLOWLIST (comma- or space-separated user IDs) used to decide that, and everyone else got
 // one canned line straight from the channel layer and never a session, because guests poking b cost
-// model tokens (owner request, 2026-12-09). Cost control is per-user quotas now. Being a guest is
+// model tokens (owner request, 2026-12-09). Cost control is a per-user daily
+// spend cap now (lib/quota.ts). Being a guest is
 // unchanged either way: slackAuth marks only the owner as "owner", ownerApproval refuses everything
 // else, and the channel's owner-only commands still check the ID.
 export const replyAllowlist = (process.env.B_REPLY_ALLOWLIST ?? "")

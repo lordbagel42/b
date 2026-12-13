@@ -5,6 +5,7 @@ import { db as open } from "./db.js";
 import { BoardAccessError, listTasks, recentTasks, type Task } from "./board.js";
 import { listSatellites, type Satellite } from "./satellites.js";
 import { listReports } from "./reports.js";
+import { workerDb, workerEnv } from "./workers.js";
 
 export type FleetMember = {
   name: string;
@@ -151,7 +152,7 @@ async function recentEvents(since: string | null, boardOk: boolean, limit = 60):
      ) e order by ts desc limit $2`,
     [after, limit],
   );
-  const tasks = boardOk ? await recentTasks(after).catch(() => []) : [];
+  const [tasks, workers] = await Promise.all([boardOk ? recentTasks(after).catch(() => []) : [], workerEvents(after, limit)]);
   const taskEvents: McEvent[] = tasks.map((t) => ({
     key: `t:${t.id}:${t.updatedAt}`,
     ts: t.updatedAt,
@@ -160,13 +161,33 @@ async function recentEvents(since: string | null, boardOk: boolean, limit = 60):
     level: "info",
   }));
   const dbEvents: McEvent[] = rows.map((r: any) => ({
-      key: r.key,
-      ts: r.ts instanceof Date ? r.ts.toISOString() : String(r.ts),
-      tag: r.tag as McEvent["tag"],
-      msg: r.msg,
-      level: (r.exit_code !== null && r.exit_code !== 0 ? "warn" : "info") as McEvent["level"],
+    key: r.key,
+    ts: r.ts instanceof Date ? r.ts.toISOString() : String(r.ts),
+    tag: r.tag as McEvent["tag"],
+    msg: r.msg,
+    level: (r.exit_code !== null && r.exit_code !== 0 ? "warn" : "info") as McEvent["level"],
   }));
-  return [...dbEvents, ...taskEvents].sort((a, b) => a.ts.localeCompare(b.ts)).slice(-limit);
+  return [...dbEvents, ...taskEvents, ...workers].sort((a, b) => a.ts.localeCompare(b.ts)).slice(-limit);
+}
+
+// Reuse the card's public activity labels and outcomes, never the worker's task or reply.
+export async function workerEvents(after: string, limit: number): Promise<McEvent[]> {
+  const { rows } = await (
+    await workerDb()
+  ).query(
+    `select w.id, w.status, w.updated_at, s.label, s.result from b_worker w
+     left join lateral (select label,result from b_worker_step where worker_id=w.id and turn_key=w.turn_key
+       and result is distinct from 'update' order by at desc limit 1) s on true
+     where w.env=$1 and w.updated_at>$2 order by w.updated_at desc limit $3`,
+    [workerEnv, after, limit],
+  );
+  return rows.map(({ id, status, updated_at, label, result }) => ({
+    key: `worker:${id}:${updated_at.toISOString()}`,
+    ts: updated_at.toISOString(),
+    tag: "TASK",
+    msg: [id, status, label, result].filter(Boolean).join(" · "),
+    level: status === "failed" ? "warn" : "info",
+  }));
 }
 
 export async function snapshot(since: string | null = null): Promise<Snapshot> {

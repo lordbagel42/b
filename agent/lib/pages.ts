@@ -66,12 +66,29 @@ const row = (r: any): Page => ({
   tappedAt: r.tapped_at,
 });
 
-export async function createPage(p: { sessionId: string; auth: unknown; title: string; elements: PageElement[]; once: boolean; hours: number }) {
+/**
+ * How long a page takes taps unless publish_page asks for longer. A page whose answer is already in
+ * the conversation is worse than useless: a tap days later starts a turn about a question nobody
+ * remembers asking, so the default is half an hour.
+ */
+export const DEFAULT_PAGE_HOURS = 0.5;
+
+export async function createPage(p: {
+  sessionId: string;
+  auth: unknown;
+  title: string;
+  elements: PageElement[];
+  once: boolean;
+  hours?: number;
+}) {
   // The id is the page's only secret: whoever has the link can tap its buttons.
   const id = randomBytes(12).toString("base64url");
+  // The deadline is computed here rather than in SQL so a fractional default (0.5) is exact:
+  // make_interval's hours field is whole hours, which would round half an hour down to none.
+  const expiresAt = new Date(Date.now() + Math.round((p.hours ?? DEFAULT_PAGE_HOURS) * 3600_000));
   await (await db()).query(
-    `insert into b_page (id, session_id, auth, title, elements, once, expires_at) values ($1, $2, $3, $4, $5, $6, now() + make_interval(hours => $7))`,
-    [id, p.sessionId, JSON.stringify(p.auth ?? null), p.title, JSON.stringify(p.elements), p.once, p.hours],
+    `insert into b_page (id, session_id, auth, title, elements, once, expires_at) values ($1, $2, $3, $4, $5, $6, $7)`,
+    [id, p.sessionId, JSON.stringify(p.auth ?? null), p.title, JSON.stringify(p.elements), p.once, expiresAt],
   );
   return id;
 }
@@ -81,7 +98,14 @@ export async function getPage(id: string) {
   return r.rows[0] ? row(r.rows[0]) : null;
 }
 
-export const isOpen = (page: Page) => !page.closedAt && page.expiresAt.getTime() > Date.now();
+/** A page's deadline and whether something closed it: all a tap decision needs from a row. */
+type Deadline = Pick<Page, "expiresAt" | "closedAt">;
+
+/** Past its deadline: the page takes no more taps, whether or not anything closed it. */
+export const isExpired = (page: Pick<Page, "expiresAt">, now = Date.now()) => page.expiresAt.getTime() <= now;
+
+/** What the tap route gates on: open means a click still becomes a message to the conversation. */
+export const isOpen = (page: Deadline, now = Date.now()) => !page.closedAt && !isExpired(page, now);
 
 /** Closes a page if it's still open. Returns false when someone else closed it first. */
 export async function closePage(id: string, sessionId?: string) {
@@ -90,6 +114,12 @@ export async function closePage(id: string, sessionId?: string) {
     sessionId ? [id, sessionId] : [id],
   );
   return (r.rowCount ?? 0) > 0;
+}
+
+/** Stamps closed_at on pages past their deadline, so a stale row says why it stopped taking taps. */
+export async function closeExpiredPages() {
+  const r = await (await db()).query(`update b_page set closed_at = expires_at where closed_at is null and expires_at <= now()`);
+  return r.rowCount ?? 0;
 }
 
 export async function recordTap(id: string, label: string) {
