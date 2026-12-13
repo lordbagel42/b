@@ -38,11 +38,9 @@ test("a code job says what it was asked to build", () => {
 });
 
 test("an argument that looks like a credential never reaches the row", () => {
-  assert.equal(
-    titleFor({ name: "satellite_exec", input: { command: "curl -H 'authorization: Bearer abc123' https://x.dev" } }),
-    "Running a command on a Satellite",
-  );
-  assert.equal(detailFor({ command: "psql "$API_KEY"" }), "");
+  const authHeader = 'curl -H "authorization: Bearer abc123" https://x.dev';
+  assert.equal(titleFor({ name: "satellite_exec", input: { command: authHeader } }), "Running a command on a Satellite");
+  assert.equal(detailFor({ command: "API_KEY=abc psql -c 'select 1'" }), "");
   assert.equal(detailFor({ command: "echo password: hunter2" }), "");
 });
 
