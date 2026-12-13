@@ -174,7 +174,7 @@ async function flushFill() {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-const noteChunk = (i: number) => ({ path: `notes/note-${i}.md`, heading: "Lanterns", text: `lanterns note ${i}` });
+const noteChunk = (i: number) => ({ path: `notes/note-${i}.md`, heading: "Lanterns", text: `lanterns note ${i}`, line: i + 1 });
 test("routine commands omit past conversations; contextual questions expand the actual keyword selection", async () => {
   const all = Array.from({ length: 15 }, (_, i) => noteChunk(i));
   const opts = { vectors: false, signal: new AbortController().signal };
@@ -187,7 +187,7 @@ test("routine commands omit past conversations; contextual questions expand the 
   assert.equal((await matchNotes(historical, all, opts)).picked.length, 12);
 });
 
-const asEmbedText = (chunk: { path: string; heading: string; text: string }) =>
+const asEmbedText = (chunk: { path: string; heading: string; text: string; line: number }) =>
   `${chunk.path}${chunk.heading ? ` › ${chunk.heading}` : ""}: ${chunk.text}`;
 test("a stuck embedding cannot block keyword recall past cancellation", async () => {
   const controller = new AbortController();

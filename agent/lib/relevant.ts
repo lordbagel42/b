@@ -7,7 +7,7 @@
 // conversations. A chunk is one line of a note (b writes notes as bullets) carrying its file and
 // nearest heading, so a snippet makes sense on its own; a very long line splits at sentences.
 
-export type Chunk = { path: string; heading: string; text: string };
+export type Chunk = { path: string; heading: string; text: string; line: number };
 
 const STOP = new Set(
   "a about an and any are as at be but by can do does for from get got had has have he her his how i i'm if in is it it's its just know let like me my no not of on or our she so some tell that the their them then there they this to too um uh up us was we what when where which who why will with would you your yeah okay ok please hey b can you could".split(
@@ -31,8 +31,9 @@ const LONG = 500;
 const PIECE = 400;
 
 // A long line becomes pieces of whole sentences, each under PIECE characters where it can be.
-function pieces(line: string) {
-  if (line.length <= LONG) return [line];
+// the line number rides along so every piece of one long line points at the same real file line.
+function pieces(line: string, lineNumber: number): { text: string; line: number }[] {
+  if (line.length <= LONG) return [{ text: line, line: lineNumber }];
   // Split after sentence punctuation followed by a space, so ".200" and "1.2" stay whole.
   const sentences = line.split(/(?<=[.;!?])\s+/);
   const out: string[] = [];
@@ -45,13 +46,13 @@ function pieces(line: string) {
     current = current ? `${current} ${sentence}` : sentence;
   }
   if (current) out.push(current);
-  return out;
+  return out.map((text) => ({ text, line: lineNumber }));
 }
 
 export function chunks(path: string, content: string): Chunk[] {
   const out: Chunk[] = [];
   let heading = "";
-  for (const raw of content.split("\n")) {
+  for (const [index, raw] of content.split("\n").entries()) {
     const line = raw.trim();
     if (!line || line === "---") continue;
     const h = line.match(/^#{1,6}\s+(.*)$/);
@@ -59,7 +60,7 @@ export function chunks(path: string, content: string): Chunk[] {
       heading = h[1]!.trim();
       continue;
     }
-    for (const text of pieces(line)) out.push({ path, heading, text });
+    for (const piece of pieces(line, index + 1)) out.push({ path, heading, text: piece.text, line: piece.line });
   }
   return out;
 }
