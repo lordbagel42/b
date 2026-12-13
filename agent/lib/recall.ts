@@ -347,6 +347,9 @@ export async function matchNotes(
   return { picked: pick(all, scores, { limit, budget, min: MIN_SCORE }), hybrid: true };
 }
 
+// when the dream findings are stable, relevantFor could inject an entry from a curated index (path:line
+// pointers plus a one-line claim) instead of the note text itself, because b_recall_use is the data that
+// will say which pointers deserve a place in that index.
 /**
  * The message's matches from notes and past conversations, as one recall message.
  * opts.phraseLookup / opts.queryEmbedding are the turn-start pre-started promises (see
