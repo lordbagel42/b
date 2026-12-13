@@ -101,9 +101,7 @@ export default defineChannel<undefined, void, Target>({
       const { thinkingFor } = await import("../lib/worker-thinking.js");
       const result = activityResult(data.outcome, data.output);
       const thinking = thinkingFor(ctx.view, calls(ctx.view).find((c) => c.callId === data.callId)?.runId);
-      await step(ctx.session.id, data.callId, null, result.output, thinking).catch((error) =>
-        console.error("worker activity", error),
-      );
+      await step(ctx.session.id, data.callId, null, result.output, thinking).catch((error) => console.error("worker activity", error));
     },
     async "content.completed"({ data }, ctx) {
       if (data.kind !== "text" || data.phase !== "reply" || typeof data.value !== "string" || !data.value.trim()) return;
@@ -143,7 +141,11 @@ export default defineChannel<undefined, void, Target>({
       // `cancelled` is kept for b's own cancel (see finishTurn); any other cancel just stopped it.
       const status = data.outcome === "completed" ? "done" : data.outcome === "cancelled" ? "stopped" : "failed";
       const text = [worker.reply ?? "", data.error ? `Error: ${data.error.message}` : ""].filter(Boolean).join("\n\n");
-      if (await finishTurn(worker.id, data.turnId, status, text)) ctx.waitUntil(wakeWorkers());
+      if (await finishTurn(worker.id, data.turnId, status, text)) {
+        // The card says how the job ended, and for a group every job's final state lands on one message.
+        ctx.waitUntil(import("../lib/worker-card.js").then((cards) => cards.refreshCard(worker.id)));
+        ctx.waitUntil(wakeWorkers());
+      }
     },
   },
 

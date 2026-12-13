@@ -29,7 +29,10 @@ const db = () =>
        add column if not exists turn_key text, add column if not exists turn_started timestamptz,
        add column if not exists card_thread text, add column if not exists card_ts text,
        add column if not exists card_lease timestamptz, add column if not exists card_synced timestamptz,
-       add column if not exists card_notice text;
+       add column if not exists card_notice text, add column if not exists card_group text;
+     create table if not exists b_worker_card (
+       group_key text not null, env text not null, thread text not null, ts text,
+       lease timestamptz, synced timestamptz, primary key (group_key, env));
      create table if not exists b_worker_step (
        worker_id text not null references b_worker(id), turn_key text not null, step_id text not null,
        label text not null, result text, at timestamptz not null default now(), primary key(worker_id,turn_key,step_id));
@@ -70,6 +73,8 @@ export type Worker = {
   turnKey: string | null;
   startedAt: Date;
   cardThread: string | null;
+  /** The jobs one Slack turn started, which share one card. Null keeps the card this worker alone owns. */
+  cardGroup: string | null;
   cardTs: string | null;
   notice: string | null;
 };
@@ -89,6 +94,7 @@ export const workerRow = (r: Record<string, unknown>): Worker => ({
   turnKey: r.turn_key as string | null,
   startedAt: (r.turn_started ?? r.created_at) as Date,
   cardThread: r.card_thread as string | null,
+  cardGroup: r.card_group as string | null,
   cardTs: r.card_ts as string | null,
   notice: r.card_notice as string | null,
 });
@@ -101,13 +107,15 @@ export async function createWorker(w: {
   originAuth: Auth;
   workerAuth: Auth;
   cardThread?: string | null;
+  cardGroup?: string | null;
 }) {
   await (
     await db()
   ).query(
-    `insert into b_worker (id, env, title, task, origin_session, origin_auth, worker_auth, card_thread) values ($1, $2, $3, $4, $5, $6, $7, $8)
+    `insert into b_worker (id, env, title, task, origin_session, origin_auth, worker_auth, card_thread, card_group)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
      on conflict (id) do nothing`,
-    [w.id, ENV, w.title, w.task, w.originSession, w.originAuth, w.workerAuth, w.cardThread ?? null],
+    [w.id, ENV, w.title, w.task, w.originSession, w.originAuth, w.workerAuth, w.cardThread ?? null, w.cardGroup ?? null],
   );
 }
 

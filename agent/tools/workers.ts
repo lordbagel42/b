@@ -63,14 +63,16 @@ Actions:
       const { createHash } = await import("node:crypto");
       const id = `w-${createHash("sha256").update(`${ctx.session.id}:${ctx.callId}`).digest("hex").slice(0, 8)}`;
       workerAuth = { ...workerAuth, attributes: { ...workerAuth.attributes, worker_id: id } };
-      const { slackThreadId } = await import("../lib/slack-bot.js");
-      let cardThread = await slackThreadId(ctx.channel?.metadata).catch(() => null);
-      if (cardThread) {
+      const { slackCardTarget } = await import("../lib/slack-bot.js");
+      // One card per Slack turn: every job started from the same message shares a group, so two
+      // jobs are one message with two rows instead of two half screens on a phone.
+      let card = await slackCardTarget(ctx.channel?.metadata).catch(() => null);
+      if (card) {
         const { preferences, decision } = await import("../lib/notifications.js");
         const policy = await preferences()
           .then((rules) => rules.find((r) => r.source === "worker"))
           .catch(() => null);
-        if (!policy || !decision(policy.mode, false).deliver) cardThread = null;
+        if (!policy || !decision(policy.mode, false).deliver) card = null;
       }
       await lib.createWorker({
         id,
@@ -79,7 +81,8 @@ Actions:
         originSession: ctx.session.id,
         originAuth: caller,
         workerAuth,
-        cardThread,
+        cardThread: card?.thread ?? null,
+        cardGroup: card?.group ?? null,
       });
       const delivery = await ctx.to(workersChannel, { id }).send(input.task, {
         auth: workerAuth,

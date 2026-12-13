@@ -311,7 +311,7 @@ async function updateLiveSteps(ctx: StepsContext, turnId: string | undefined, fo
   // remembers wins, so a lost stream object is pointed back at it instead of opening a second one.
   const carrying = open?.ts && open.partId ? open : undefined;
   const ts = carrying?.ts ?? known?.ts ?? open?.ts ?? "";
-  const chunks = carrying ? carrying.chunks === true : ((known?.chunks ?? open?.chunks) === true);
+  const chunks = carrying ? carrying.chunks === true : (known?.chunks ?? open?.chunks) === true;
 
   // No reply text yet, and this is a thread: open the message on the step list so the work shows
   // while it happens, and the reply's first text lands under it. A top-level DM waits for the text,
@@ -555,8 +555,22 @@ export const nativeStreaming = defineSlackRenderer({
       const turn = state.bTurn && state.bTurn.turnId === turnId && !state.bTurn.closed && state.bTurn.ts ? state.bTurn : undefined;
       // The reply belongs in the turn's message even when no delta for it adopted the stream (a short
       // reply, or a part that never streamed): one turn, one message, and it is the one already here.
-      if (event.data.kind === "text" && event.data.phase === "reply" && turn && (!state.bStream?.ts || state.bStream.partId !== event.data.partId)) {
-        state.bStream = { partId: event.data.partId, text: "", ts: turn.ts, sent: 0, lastAt: 0, native: true, chunks: turn.chunks, pending: false };
+      if (
+        event.data.kind === "text" &&
+        event.data.phase === "reply" &&
+        turn &&
+        (!state.bStream?.ts || state.bStream.partId !== event.data.partId)
+      ) {
+        state.bStream = {
+          partId: event.data.partId,
+          text: "",
+          ts: turn.ts,
+          sent: 0,
+          lastAt: 0,
+          native: true,
+          chunks: turn.chunks,
+          pending: false,
+        };
       }
       const stream = state.bStream;
       const turnMessage = turn !== undefined && stream?.ts === turn.ts;
@@ -686,12 +700,19 @@ export default slackChannel({
   },
   async onView(event, ctx) {
     if (event.type !== "submit" || event.callbackId !== "b_worker_input" || !ownerId || event.user.id !== ownerId) return;
-    const { cardWorker, queueInput } = await import("../lib/worker-card.js");
+    const { cardWorker, queueInput, stopRequested } = await import("../lib/worker-card.js");
     const worker = await cardWorker(event.privateMetadata ?? "");
     const text = event.values.instruction?.trim();
     if (!worker || !["working", "waiting"].includes(worker.status))
       return { action: "errors", errors: { guidance: "That run ended. Open the current job to follow up." } };
-    if (!text) return { action: "errors", errors: { guidance: "Enter a message for the worker." } };
+    // The progress modal's controls submit with the view, since a button inside a modal never reaches
+    // onInteraction (see progressView). Stop wins over a message typed in the same form.
+    if (stopRequested(event)) {
+      await queueInput(worker, event.viewId, null);
+      ctx.waitUntil(wakeWorkers());
+      return;
+    }
+    if (!text) return { action: "errors", errors: { guidance: "Enter a message for the worker, or tick Stop." } };
     await queueInput(worker, event.viewId, text);
     ctx.waitUntil(wakeWorkers());
   },
@@ -714,20 +735,19 @@ export default slackChannel({
       if (!ownerId || action.user.id !== ownerId || !action.value || !action.triggerId) return;
       const cards = await import("../lib/worker-card.js");
       const worker = await cards.cardWorker(action.value);
-      if (!worker || worker.cardTs !== action.messageTs || worker.cardThread?.split(":")[1] !== ctx.slack.channelId) return;
+      if (!worker || worker.cardThread?.split(":")[1] !== ctx.slack.channelId) return;
+      // A click on a card has to come from that card's own message, which for a job is its group's
+      // message. One from inside the progress modal carries no message at all; the worker id and
+      // turn key in its value are what prove it, and the owner check above still holds.
+      if (action.messageTs && (await cards.cardMessageTs(worker)) !== action.messageTs) return;
       if (action.actionId === "b_worker_stop") {
+        if (!["working", "waiting"].includes(worker.status)) return;
         await cards.queueInput(worker, action.triggerId, null);
         await wakeWorkers();
         return;
       }
       const view =
-        action.actionId === "b_worker_input"
-          ? cards.inputView(action.value)
-          : {
-              type: "modal",
-              title: { type: "plain_text", text: "Job progress" },
-              blocks: cards.renderWorker(worker, await cards.stepsFor(worker), true).blocks,
-            };
+        action.actionId === "b_worker_input" ? cards.inputView(action.value) : cards.progressView(worker, await cards.stepsFor(worker));
       await ctx.slack.request("views.open", { trigger_id: action.triggerId, view });
       return;
     }

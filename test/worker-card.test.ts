@@ -1,35 +1,36 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { renderWorker } from "../agent/lib/worker-card.ts";
+import { progressView, renderGroup, renderWorker, stopRequested } from "../agent/lib/worker-card.ts";
 import { workerRow } from "../agent/lib/workers.ts";
 
-const worker = workerRow({
-  id: "w-1",
-  title: "Repair deployment",
-  task: "private brief",
-  status: "working",
-  turn_key: "v2",
-  card_thread: "slack:D1:",
-  turn_started: new Date(0),
-  updated_at: new Date(63700),
-  reply: "final result",
-});
+const row = (fields: Record<string, unknown>) =>
+  workerRow({
+    task: "private brief",
+    turn_key: "v2",
+    card_thread: "slack:D1:",
+    turn_started: new Date(0),
+    updated_at: new Date(63700),
+    reply: null,
+    ...fields,
+  });
+
+const worker = row({ id: "w-1", title: "Repair deployment", status: "working", reply: "final result" });
 const steps = [
   { label: "Checking lockfile", result: "update", at: new Date(3000) },
   { label: "Build", result: null, at: new Date(1000) },
 ];
 
-test("worker card binds controls to the displayed turn and hides unfinished replies", () => {
+test("worker card binds the one control it has to the displayed turn and hides unfinished replies", () => {
   const card = renderWorker(worker, steps, false, 512000);
   assert.match(card.text, /Running · 8m 32s/);
   assert.match(JSON.stringify(card.blocks), /Checking lockfile/);
   assert.doesNotMatch(JSON.stringify(card), /private brief|final result/);
-  const actions = card.blocks.at(-1) as { elements: { value: string; confirm?: object }[] };
+  const actions = card.blocks.at(-1) as { elements: { action_id: string; value: string }[] };
+  assert.equal(actions.type, "actions");
   assert.deepEqual(
-    actions.elements.map((b) => JSON.parse(b.value)),
-    Array(3).fill(["w-1", "v2"]),
+    actions.elements.map((b) => [b.action_id, JSON.parse(b.value)]),
+    [["b_worker_progress", ["w-1", "v2"]]],
   );
-  assert.ok(actions.elements[2].confirm);
 });
 
 test("one tool stays visible while parallel calls finish; progress retains history", () => {
@@ -46,7 +47,7 @@ test("one tool stays visible while parallel calls finish; progress retains histo
   assert.match(JSON.stringify(renderWorker({ ...worker, status: "done" }, parallel)), /Read log · Done/);
 });
 
-test("completed card freezes elapsed time, drops destructive controls and shows missing evidence honestly", () => {
+test("completed card freezes elapsed time, drops every destructive control and shows missing evidence honestly", () => {
   const card = renderWorker({ ...worker, status: "done" }, steps, false, 512000);
   assert.match(card.text, /Finished · 1m 3s/);
   assert.match(JSON.stringify(card), /final result/);
@@ -54,16 +55,21 @@ test("completed card freezes elapsed time, drops destructive controls and shows 
   assert.doesNotMatch(JSON.stringify(card), /b_worker_stop|b_worker_input|In progress/);
 });
 
-test("shared channels get status only; private progress modal has milestones and no buttons", () => {
+test("shared channels get status only; the private progress modal has milestones", () => {
   const shared = { ...worker, cardThread: "slack:C1:10.55" };
   assert.doesNotMatch(JSON.stringify(renderWorker(shared, steps)), /Repair deployment|Checking lockfile|Build|private brief|final result/);
   const modal = JSON.stringify(renderWorker(shared, steps, true));
   assert.match(modal, /Checking lockfile/);
-  assert.doesNotMatch(modal, /b_worker_stop|b_worker_input|private brief/);
+  assert.doesNotMatch(modal, /private brief/);
 });
 
 const explained = [
-  { label: "Vercel get runtime logs", result: "Done", at: new Date(2000), thinking: "The deploy is green but the route 500s, so read the logs for this deployment." },
+  {
+    label: "Vercel get runtime logs",
+    result: "Done",
+    at: new Date(2000),
+    thinking: "The deploy is green but the route 500s, so read the logs for this deployment.",
+  },
   { label: "Read file", result: "Done", at: new Date(1000), thinking: null },
 ];
 
@@ -84,12 +90,124 @@ test("a step says why it ran, in the current step and in the progress modal alik
 test("reasoning is clipped to one short line under its step", () => {
   const long = "Checked the lockfile ".repeat(60);
   const card = JSON.stringify(renderWorker(worker, [{ label: "Build", result: null, at: new Date(1000), thinking: long }], true));
-  const thinking = (renderWorker(worker, [{ label: "Build", result: null, at: new Date(1000), thinking: long }], true).blocks as {
-    elements?: { text: string }[];
-  }[]).find((b) => b.elements?.[0]?.text?.startsWith("Checked the lockfile"));
+  const thinking = (
+    renderWorker(worker, [{ label: "Build", result: null, at: new Date(1000), thinking: long }], true).blocks as {
+      elements?: { text: string }[];
+    }[]
+  ).find((b) => b.elements?.[0]?.text?.startsWith("Checked the lockfile"));
   assert.ok(thinking, "the reasoning should be on the card");
   const text = thinking!.elements![0].text;
   assert.equal(text.length, 350);
   assert.match(text, /…$/);
   assert.match(card, /Build · In progress/);
+});
+
+// Two jobs started from one Slack message, with ids that don't sort like the start order.
+const older = row({ id: "w-z9", title: "Repair deployment", status: "working", turn_started: new Date(0) });
+const newer = row({ id: "w-a1", title: "Read the worker logs", status: "working", turn_started: new Date(30000) });
+const group = [
+  { worker: older, steps },
+  { worker: newer, steps: [] },
+];
+const rows = (card: { blocks: object[] }) =>
+  card.blocks.filter((b) => b.type === "section" && (b as { accessory?: object }).accessory) as {
+    text: { text: string };
+    accessory: { action_id: string; value: string };
+  }[];
+
+test("two jobs in one group render one message with one row each, in start order", () => {
+  const card = renderGroup(group, 512000);
+  // One message, not two: one header, one context line, one row per job.
+  assert.equal(card.blocks.filter((b) => b.type === "header").length, 1);
+  assert.deepEqual((card.blocks[0] as { text: { text: string } }).text.text, "Background jobs");
+  assert.deepEqual((card.blocks[1] as { elements: { text: string }[] }).elements[0].text, "2 running · 8m 32s");
+  assert.equal(card.text, "Background jobs · 2 running");
+  const jobRows = rows(card);
+  assert.deepEqual(
+    jobRows.map((r) => r.text.text),
+    ["*Repair deployment*\nRunning · 8m 32s", "*Read the worker logs*\nRunning · 8m 2s"],
+  );
+  // Exactly one accessory per row, and nothing else clickable on the card.
+  assert.deepEqual(
+    jobRows.map((r) => [r.accessory.action_id, JSON.parse(r.accessory.value)]),
+    [
+      ["b_worker_progress", ["w-z9", "v2"]],
+      ["b_worker_progress", ["w-a1", "v2"]],
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(card), /b_worker_stop|b_worker_input|"actions"/);
+});
+
+test("a shared channel group leaks no title, task, step or reply, and still tells the jobs apart", () => {
+  const shared = [
+    { worker: { ...older, cardThread: "slack:C1:10.55", reply: "final result" }, steps },
+    { worker: { ...newer, cardThread: "slack:C1:10.55" }, steps: [] },
+  ];
+  const card = renderGroup(shared, 512000);
+  assert.doesNotMatch(JSON.stringify(card), /Repair deployment|Read the worker logs|Checking lockfile|Build|private brief|final result/);
+  assert.deepEqual(
+    rows(card).map((r) => r.text.text),
+    ["*Job 1*\nRunning · 8m 32s", "*Job 2*\nRunning · 8m 2s"],
+  );
+});
+
+test("a finished group is one message with every job's final state, and the replies where the thread is private", () => {
+  const finished = [
+    { worker: { ...older, status: "done", reply: "Deploy is green again." }, steps },
+    { worker: { ...newer, status: "failed", updatedAt: new Date(94000) }, steps: [] },
+  ];
+  const card = renderGroup(finished, 512000);
+  assert.equal(card.text, "Background jobs · 1/2 finished");
+  assert.equal((card.blocks[1] as { elements: { text: string }[] }).elements[0].text, "1/2 finished · 1m 4s");
+  assert.deepEqual(
+    rows(card).map((r) => r.text.text),
+    ["*Repair deployment*\nFinished · 1m 3s", "*Read the worker logs*\nFailed · 1m 4s"],
+  );
+  assert.match(JSON.stringify(card), /Deploy is green again\./);
+  // The same finished group in a shared channel keeps the states and drops the answer.
+  const shared = renderGroup(
+    finished.map((j) => ({ ...j, worker: { ...j.worker, cardThread: "slack:C1:10.55" } })),
+    512000,
+  );
+  assert.doesNotMatch(JSON.stringify(shared), /Deploy is green again|Repair deployment|Read the worker logs/);
+  assert.deepEqual(
+    rows(shared).map((r) => r.text.text),
+    ["*Job 1*\nFinished · 1m 3s", "*Job 2*\nFailed · 1m 4s"],
+  );
+});
+
+test("a worker with no group still gets the card it got before, on its own message", () => {
+  const card = renderGroup([{ worker, steps }], 512000);
+  assert.equal((card.blocks[0] as { text: { text: string } }).text.text, "Repair deployment");
+  assert.equal((card.blocks[1] as { elements: { text: string }[] }).elements[0].text, "Running · 8m 32s · w-1");
+  assert.equal(card.text, "Repair deployment · Running · 8m 32s · w-1");
+  assert.equal(rows(card).length, 0);
+  assert.deepEqual(
+    (card.blocks.at(-1) as { elements: { action_id: string }[] }).elements.map((b) => b.action_id),
+    ["b_worker_progress"],
+  );
+});
+
+test("the progress modal carries both controls for a live job, and none once it has ended", () => {
+  const live = progressView(worker, steps);
+  assert.equal(live.callback_id, "b_worker_input");
+  assert.deepEqual(JSON.parse(live.private_metadata), ["w-1", "v2"]);
+  assert.deepEqual(live.submit, { type: "plain_text", text: "Send" });
+  assert.match(JSON.stringify(live.blocks), /Stop this job\. Work already completed won’t be undone\./);
+  assert.match(JSON.stringify(live.blocks), /"block_id":"guidance"/);
+  // Still the whole timeline, still nothing private in it.
+  assert.match(JSON.stringify(live.blocks), /Checking lockfile/);
+  const ended = progressView({ ...worker, status: "done" }, steps);
+  assert.equal(ended.submit, undefined);
+  assert.doesNotMatch(JSON.stringify(ended.blocks), /"block_id":"stop"|"block_id":"guidance"/);
+});
+
+test("stop is only read from the ticked box, never from an empty submit", () => {
+  const submit = (values: Record<string, string>, selected: string[] = []) => ({
+    values,
+    raw: { view: { state: { values: { stop: { stop: { selected_options: selected.map((value) => ({ value })) } } } } } },
+  });
+  assert.equal(stopRequested(submit({ instruction: "check the logs" })), false);
+  assert.equal(stopRequested(submit({ stop: "", instruction: "check the logs" }, ["stop"])), true);
+  assert.equal(stopRequested(submit({ stop: "stop" })), true);
 });

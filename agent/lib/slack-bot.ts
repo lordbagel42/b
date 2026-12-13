@@ -49,3 +49,14 @@ export async function slackThreadId(metadata: unknown): Promise<string | null> {
   const message = data.messages?.find((m) => m.ts === triggeringMessageTs) ?? data.messages?.[0];
   return `slack:${channelId}:${message?.thread_ts ?? ""}`;
 }
+
+/**
+ * Where a Slack message's activity goes, and which card it belongs to: the thread, plus the exact
+ * message b answered, so the jobs started for one turn share one card instead of one each.
+ */
+export async function slackCardTarget(metadata: unknown): Promise<{ thread: string; group: string } | null> {
+  const thread = await slackThreadId(metadata);
+  if (!thread) return null;
+  const { triggeringMessageTs } = (metadata ?? {}) as { triggeringMessageTs?: string | null };
+  return { thread, group: `${thread}|${triggeringMessageTs ?? ""}` };
+}
