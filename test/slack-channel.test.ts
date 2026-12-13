@@ -60,3 +60,37 @@ test("leave survives the bot's own departure post and only a fresh mention resum
   assert.match(posts[1], /fresh session.*saved memories/);
   assert.equal((await send("new question", "mention"))!.context, undefined);
 });
+
+test("guests over the daily spend cap get a refusal; the owner is exempt and can see today's spend", async (t) => {
+  process.env.B_SLACK_DAILY_CAP_USD = "0.5";
+  const spent: Record<string, number> = { U1: 9, U2: 0.6, U3: 0.1 };
+  t.mock.method(pg.Pool.prototype, "query", async (sql: string, params: string[] = []) => {
+    if (sql.startsWith("select usd from b_slack_spend")) return { rows: [{ usd: spent[params[1]] ?? 0 }] };
+    if (sql.startsWith("select user_id")) return { rows: Object.entries(spent).map(([user_id, usd]) => ({ user_id, usd, turns: 2 })) };
+    return { rows: [] };
+  });
+  const posts: string[] = [];
+  const send = (userId: string, text: string) => {
+    const ctx = {
+      edit: false,
+      isSubscribed: async () => false,
+      isBotMentioned: () => false,
+      thread: { post: async (text: string) => posts.push(text) },
+      slack: { request: async () => ({ messages: [] }) },
+    } as unknown as SlackInboundMessageContext;
+    return accept(ctx, { channelId: "D1", author: { userId }, text, ts: "5" } as SlackMessage, "dm");
+  };
+  assert.equal(await send("U2", "hi"), null);
+  assert.match(posts.pop()!, /today's limit/);
+  assert.ok(await send("U3", "hi"));
+  assert.ok(await send("U1", "hi"));
+  assert.ok(await send("U2_never_seen", "hi"));
+  assert.equal(posts.length, 0);
+  assert.equal(await send("U1", "spend"), null);
+  const report = posts.pop()!;
+  assert.match(report, /cap \$0\.50/);
+  assert.match(report, /<@U2>: \$0\.6000 .*\(capped\)/);
+  assert.match(report, /<@U1>: .*\(owner, no cap\)/);
+  assert.doesNotMatch(report, /<@U3>.*capped/);
+  delete process.env.B_SLACK_DAILY_CAP_USD;
+});

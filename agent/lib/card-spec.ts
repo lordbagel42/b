@@ -24,6 +24,9 @@ export type CardSpec = {
   state?: Record<string, unknown>;
 };
 
+/** Props a model uses for body text that toCard does not read on a Card or Section. */
+const LOOSE_TEXT_PROPS = ["text", "content", "body", "description", "markdown"] as const;
+
 const cellText = (value: unknown): string => {
   if (value === undefined || value === null) return "";
   return typeof value === "string" ? value : String(value);
@@ -113,6 +116,31 @@ export function repairSpec(spec: CardSpec): CardSpec {
       props: raw?.type === "Table" ? normaliseTableProps(props) : props,
       children,
     };
+  }
+
+  // Body text the model wrote as a prop on a container (Card { text } or Section { content }) is not
+  // a prop toCard knows, so it was dropped without an error and Slack showed only the title
+  // ("hi niko", 2026-12-13). Each such prop becomes a Text child placed first, and a Text written
+  // with `text` instead of `content` gets its content.
+  for (const [id, element] of Object.entries(elements)) {
+    if (element.type === "Text" && typeof element.props.content !== "string") {
+      const loose = LOOSE_TEXT_PROPS.map((key) => element.props[key]).find((value) => typeof value === "string" && value.trim());
+      if (loose) element.props = { ...element.props, content: loose };
+      continue;
+    }
+    if (element.type !== "Card" && element.type !== "Section") continue;
+    const lifted: string[] = [];
+    for (const key of LOOSE_TEXT_PROPS) {
+      const value = element.props[key];
+      if (typeof value !== "string" || !value.trim()) continue;
+      let textId = `${id}-${key}`;
+      while (Object.prototype.hasOwnProperty.call(elements, textId)) textId += "_";
+      elements[textId] = { type: "Text", props: { content: value }, children: [] };
+      lifted.push(textId);
+      const { [key]: _dropped, ...rest } = element.props;
+      element.props = rest;
+    }
+    if (lifted.length) element.children = [...lifted, ...(element.children ?? [])];
   }
 
   const repaired: CardSpec = {

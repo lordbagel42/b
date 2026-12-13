@@ -103,18 +103,19 @@ export function reportDetails(m: ReactedMessageContent): string {
   return lines.join("\n").slice(0, 8000);
 }
 
-type SlackApi = { request: (operation: string, body: unknown) => Promise<unknown> };
+export type SlackApi = { request: (operation: string, body: unknown) => Promise<unknown> };
 
-type SlackMessagePayload = {
+export type SlackMessagePayload = {
   ts?: string;
   text?: string;
   user?: string;
   username?: string;
   bot_profile?: { name?: string };
   thread_ts?: string;
+  reply_count?: number;
 };
 
-async function call(slack: SlackApi, operation: string, body: unknown) {
+export async function call(slack: SlackApi, operation: string, body: unknown) {
   const response = (await slack.request(operation, body)) as { ok?: boolean; error?: string } & Record<string, unknown>;
   if (response?.ok !== true) throw new Error(`Slack ${operation} failed: ${response?.error ?? "unknown error"}`);
   return response;
@@ -162,7 +163,33 @@ export async function readReactedMessage(slack: SlackApi, channelId: string, ts:
   return { message, threadTs, threadRootText };
 }
 
-async function authorName(slack: SlackApi, message: SlackMessagePayload | undefined) {
+/** The owner's Slack account as a reader, or undefined before they sign in (lib/slack-user.ts). */
+export async function ownerReader(): Promise<SlackApi | undefined> {
+  const { ownerSlackToken, slackApiWithToken } = await import("./slack-user.js");
+  const token = await ownerSlackToken();
+  return token ? slackApiWithToken(token) : undefined;
+}
+
+/**
+ * readReactedMessage as b's bot, then as the owner when the bot can't see the message: the owner's
+ * reactions reach b from every conversation they're in, including channels b was never added to.
+ * `reader` is whichever account read it, for the follow-up reads in the same conversation.
+ */
+export async function readAsBotOrOwner(
+  slack: SlackApi,
+  channelId: string,
+  ts: string,
+  owner: () => Promise<SlackApi | undefined> = ownerReader,
+) {
+  const asBot = await readReactedMessage(slack, channelId, ts);
+  if (asBot.message) return { ...asBot, reader: slack };
+  const asOwner = await owner();
+  if (!asOwner) return { ...asBot, reader: slack };
+  const read = await readReactedMessage(asOwner, channelId, ts);
+  return read.message ? { ...read, reader: asOwner } : { ...asBot, reader: slack };
+}
+
+export async function authorName(slack: SlackApi, message: SlackMessagePayload | undefined) {
   const name = message?.username || message?.bot_profile?.name;
   if (name) return name;
   const userId = message?.user;
@@ -178,7 +205,7 @@ async function authorName(slack: SlackApi, message: SlackMessagePayload | undefi
   }
 }
 
-async function permalink(slack: SlackApi, channelId: string, ts: string) {
+export async function permalink(slack: SlackApi, channelId: string, ts: string) {
   try {
     const data = (await call(slack, "chat.getPermalink", { channel: channelId, message_ts: ts })) as { permalink?: string };
     return data.permalink;
@@ -248,6 +275,7 @@ export async function handleBugReaction(input: {
   claim?: (channelId: string, ts: string) => Promise<boolean>;
   finish?: (channelId: string, ts: string, reportId: string | null) => Promise<void>;
   file?: typeof submitReport;
+  owner?: () => Promise<SlackApi | undefined>;
 }): Promise<BugReactionResult> {
   const owner = input.ownerId ?? ownerSlackId;
   const target = bugReactionTarget(input.event, owner);
@@ -263,14 +291,14 @@ export async function handleBugReaction(input: {
   let text = "";
   let link: string | undefined;
   try {
-    const { message, threadTs, threadRootText } = await readReactedMessage(input.slack, target.channelId, target.ts);
+    const { message, threadTs, threadRootText, reader } = await readAsBotOrOwner(input.slack, target.channelId, target.ts, input.owner);
     const content = {
       channelId: target.channelId,
       ts: target.ts,
       text: message?.text ?? "",
       authorId: message?.user,
       authorName: await authorName(input.slack, message),
-      permalink: await permalink(input.slack, target.channelId, target.ts),
+      permalink: await permalink(reader, target.channelId, target.ts),
       threadTs,
       threadRootText,
     };

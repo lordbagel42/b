@@ -65,14 +65,19 @@ export function level(pcm: Uint8Array): number {
   return Math.sqrt(sum / samples);
 }
 
+/** A transcript as text a turn can read: Fish labels its own, as in "<|speaker:0|> [composed] hi". */
+export function cleanTranscript(text: string): string {
+  return text
+    .replace(/<\|[^|]*\|>/g, "")
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /** One utterance of PCM as text. Empty when the model hears nothing. */
 export async function transcribePcm(pcm: Uint8Array, sampleRate = SAMPLE_RATE, signal?: AbortSignal): Promise<string> {
   const result = await transcribe({ model: STT_MODEL, audio: wavFromPcm(pcm, sampleRate), abortSignal: signal });
-  // Fish labels its transcripts, as in "<|speaker:0|> [composed] Ringing your desk phone."
-  return (result.text ?? "")
-    .replace(/<\|[^|]*\|>/g, "")
-    .replace(/\[[^\]]*\]/g, "")
-    .trim();
+  return cleanTranscript(result.text ?? "");
 }
 
 /** Bare 16-bit samples and their rate from a PCM WAV file, wherever its data chunk sits. */

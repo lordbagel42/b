@@ -1,5 +1,6 @@
 import { defineInstrumentation } from "eve/instrumentation";
 
+import { prefetchFiles } from "../lib/memory-repo.js";
 import { beginTurn, endTurn, offsetMs, recallOffsets, turnMarks } from "../lib/turn-clock.js";
 
 // One log line per turn, between the turn starting and its first model call: the gap b's own
@@ -16,6 +17,10 @@ export default defineInstrumentation({
     "turn.started"(event) {
       try {
         beginTurn(event.sessionId, event.turnId);
+        // The tree listing every turn begins by waiting on, started now rather than ~270 ms later
+        // when recall asks for it (memory_recall's `listFiles` is 160-390 ms on its own). Never
+        // throws, never awaited, and one per turn: lib/memory-repo.ts does the bookkeeping.
+        prefetchFiles(event.turnId);
       } catch {
         // Nothing to do: the turn matters more than the timing line.
       }

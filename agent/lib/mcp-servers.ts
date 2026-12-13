@@ -7,7 +7,7 @@ import { connect } from "@vercel/connect/eve";
 // handle), so they had to sign in to Executor again on every app, which felt like every few hours.
 // These connections are owner-only (see agent/connections/), so whoever reaches them is the owner;
 // the subject is their Slack identity, which already holds the existing grants.
-const ownerSubject = () => ({ type: "user" as const, id: process.env.B_OWNER_SLACK_ID ?? "", issuer: "slack" });
+export const ownerSubject = () => ({ type: "user" as const, id: process.env.B_OWNER_SLACK_ID ?? "", issuer: "slack" });
 
 const envToken = (name: string, service: string) => ({
   getToken: async () => {
