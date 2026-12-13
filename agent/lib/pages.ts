@@ -6,7 +6,15 @@ import { db as open } from "./db.js";
 /** A choice shown as a card with a photo, such as a restaurant; picking it sends its label. */
 export type PictureOption = { label: string; image: string; description: string };
 
+export type PageApp = {
+  type: "app";
+  html: string;
+  actions: { id: string; request: string }[];
+  preview?: { description: string; image?: string };
+};
+
 export type PageElement =
+  | PageApp
   | { type: "text"; text: string; style?: "plain" | "bold" | "muted" }
   | { type: "field"; label: string; value: string }
   | { type: "input"; id: string; label: string; placeholder?: string; multiline?: boolean }
@@ -50,7 +58,15 @@ const db = () =>
     create index if not exists b_page_session on b_page (session_id);
     alter table b_page add column if not exists tapped_label text;
     alter table b_page add column if not exists tapped_at timestamptz;
-    alter table b_page add column if not exists notice jsonb;`,
+    alter table b_page add column if not exists notice jsonb;
+    create table if not exists b_page_request (
+      page_id text references b_page(id) on delete cascade,
+      action text not null,
+      ticket text unique not null,
+      started_at timestamptz not null default now(),
+      result text,
+      primary key (page_id, action)
+    );`,
   );
 
 const row = (r: any): Page => ({
@@ -86,11 +102,23 @@ export async function createPage(p: {
   // The deadline is computed here rather than in SQL so a fractional default (0.5) is exact:
   // make_interval's hours field is whole hours, which would round half an hour down to none.
   const expiresAt = new Date(Date.now() + Math.round((p.hours ?? DEFAULT_PAGE_HOURS) * 3600_000));
-  await (await db()).query(
-    `insert into b_page (id, session_id, auth, title, elements, once, expires_at) values ($1, $2, $3, $4, $5, $6, $7)`,
-    [id, p.sessionId, JSON.stringify(p.auth ?? null), p.title, JSON.stringify(p.elements), p.once, expiresAt],
-  );
+  await (
+    await db()
+  ).query(`insert into b_page (id, session_id, auth, title, elements, once, expires_at) values ($1, $2, $3, $4, $5, $6, $7)`, [
+    id,
+    p.sessionId,
+    JSON.stringify(p.auth ?? null),
+    p.title,
+    JSON.stringify(p.elements),
+    p.once,
+    expiresAt,
+  ]);
   return id;
+}
+
+export async function publishApp(sessionId: string, auth: unknown, title: string, app: PageApp, hours: number) {
+  const id = await createPage({ sessionId, auth, title, elements: [app], once: false, hours });
+  return { id, url: `${process.env.B_PUBLIC_URL ?? "https://b.raygen.dev"}/eve/v1/p/${id}` };
 }
 
 export async function getPage(id: string) {
@@ -107,9 +135,48 @@ export const isExpired = (page: Pick<Page, "expiresAt">, now = Date.now()) => pa
 /** What the tap route gates on: open means a click still becomes a message to the conversation. */
 export const isOpen = (page: Deadline, now = Date.now()) => !page.closedAt && !isExpired(page, now);
 
+// Everyone opening the same link shares a lookup. A late answer cannot overwrite a newer one.
+export async function startLookup(id: string, action: string) {
+  const ticket = randomBytes(12).toString("base64url");
+  const r = await (
+    await db()
+  ).query(
+    `insert into b_page_request (page_id, action, ticket)
+     select id, $2, $3 from b_page where id = $1 and closed_at is null and expires_at > now()
+     on conflict (page_id, action) do update set ticket = excluded.ticket, started_at = now(), result = null
+     where b_page_request.started_at < now() - interval '5 minutes' returning ticket`,
+    [id, action, ticket],
+  );
+  return r.rows.length ? ticket : null;
+}
+
+export async function lookupResult(id: string, action: string) {
+  const r = await (
+    await db()
+  ).query(
+    `select result from b_page_request join b_page on page_id = id
+     where id = $1 and action = $2 and closed_at is null and expires_at > now()`,
+    [id, action],
+  );
+  return r.rows[0] as { result: string | null } | undefined;
+}
+
+export async function finishLookup(ticket: string, result: string) {
+  const r = await (
+    await db()
+  ).query(
+    `update b_page_request set result = $2 from b_page where page_id = id and ticket = $1
+     and result is null and closed_at is null and expires_at > now()`,
+    [ticket, result],
+  );
+  return r.rowCount === 1;
+}
+
 /** Closes a page if it's still open. Returns false when someone else closed it first. */
 export async function closePage(id: string, sessionId?: string) {
-  const r = await (await db()).query(
+  const r = await (
+    await db()
+  ).query(
     `update b_page set closed_at = now() where id = $1 and closed_at is null ${sessionId ? "and session_id = $2" : ""}`,
     sessionId ? [id, sessionId] : [id],
   );
@@ -136,7 +203,9 @@ export async function setNotice(id: string, notice: Notice) {
 
 /** Marks a page's notice done; false when it already was, so each end state is shown once. */
 export async function finishNotice(id: string) {
-  const r = await (await db()).query(
+  const r = await (
+    await db()
+  ).query(
     `update b_page set notice = notice || '{"done":true}' where id = $1 and notice is not null and not coalesce((notice->>'done')::boolean, false)`,
     [id],
   );
@@ -145,16 +214,19 @@ export async function finishNotice(id: string) {
 
 /** Open pages asking for this credential, to close when a newer request replaces them. */
 export async function openCredentialPages(name: string) {
-  const r = await (await db()).query(
-    `select * from b_page where closed_at is null and expires_at > now() and elements @> $1::jsonb`,
-    [JSON.stringify([{ type: "secret", credential: name }])],
-  );
+  const r = await (
+    await db()
+  ).query(`select * from b_page where closed_at is null and expires_at > now() and elements @> $1::jsonb`, [
+    JSON.stringify([{ type: "secret", credential: name }]),
+  ]);
   return r.rows.map((x: any) => ({ ...row(x), notice: x.notice as Notice | null }));
 }
 
 /** Expired, unsaved pages whose posted notice still says pending. */
 export async function expiredNotices() {
-  const r = await (await db()).query(
+  const r = await (
+    await db()
+  ).query(
     `select id, notice from b_page where expires_at <= now() and notice is not null and not coalesce((notice->>'done')::boolean, false) limit 50`,
   );
   return r.rows.map((x: any) => ({ id: x.id as string, notice: x.notice as Notice }));

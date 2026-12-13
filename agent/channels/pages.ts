@@ -1,14 +1,29 @@
 import { defineChannel, GET, POST } from "eve/channels";
 
-import { closePage, getPage, isExpired, isOpen, recordTap, type Page, type PageElement } from "../lib/pages.js";
+import { appResponse } from "../lib/page-app.js";
+import {
+  closePage,
+  finishLookup,
+  getPage,
+  isExpired,
+  isOpen,
+  lookupResult,
+  recordTap,
+  startLookup,
+  type Page,
+  type PageElement,
+} from "../lib/pages.js";
 
-// Serves the mini pages b publishes with publish_page, sending each tap back to the conversation
-// that made the page, and the files b hosts for apps without attachments.
+async function lookupResponse(id: string, action: string) {
+  const lookup = await lookupResult(id, action);
+  return Response.json(lookup ?? null, { status: lookup ? 200 : 410, headers: { "cache-control": "no-store" } });
+}
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 function field(e: PageElement): string {
   switch (e.type) {
+    case "app":
     case "answer":
       return "";
     case "text":
@@ -206,8 +221,34 @@ export default defineChannel({
     GET("/eve/v1/p/:id", async (_request, { params }) => {
       const page = await getPage(params.id!);
       if (!page || (!isOpen(page) && !page.tappedLabel)) return closedPage(page);
+      const app = page.elements[0];
+      if (app?.type === "app") return isOpen(page) ? appResponse(page.title, app) : closedPage(page);
       return html(page, pageBody(page));
     }),
+
+    POST("/eve/v1/p/:id/lookup/:action", async (request, { params, from }) => {
+      if (request.headers.get("X-Page-App") !== "1") return new Response(null, { status: 400 });
+      const page = await getPage(params.id!);
+      if (!page || !isOpen(page)) return new Response(null, { status: 410 });
+      const app = page.elements[0];
+      const action = app?.type === "app" && app.actions.find((a) => a.id === params.action);
+      if (!action) return new Response(null, { status: 404 });
+      const ticket = await startLookup(page.id, action.id);
+      if (ticket) {
+        // A public link never speaks as its publisher or joins their conversation.
+        try {
+          await from(ticket).send(
+            `Public Pages lookup. Research only public information. No private context, account access or side effects. Return the answer with answer_page, even if unavailable. Question: ${JSON.stringify(action.request)}`,
+            { auth: { authenticator: "page-lookup", principalType: "user", principalId: ticket, attributes: { role: "guest" } } },
+          );
+        } catch {
+          await finishLookup(ticket, "Could not reach b. Try again in five minutes.");
+        }
+      }
+      return lookupResponse(page.id, action.id);
+    }),
+
+    GET("/eve/v1/p/:id/lookup/:action", (_request, { params }) => lookupResponse(params.id!, params.action!)),
 
     POST("/eve/v1/p/:id", async (request, { params, attachSession }) => {
       const page = await getPage(params.id!);

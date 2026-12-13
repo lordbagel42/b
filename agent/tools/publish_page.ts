@@ -4,7 +4,13 @@ import { z } from "zod";
 const element = z.discriminatedUnion("type", [
   z.object({ type: z.literal("text"), text: z.string(), style: z.enum(["plain", "bold", "muted"]).optional() }),
   z.object({ type: z.literal("field"), label: z.string(), value: z.string() }),
-  z.object({ type: z.literal("input"), id: z.string(), label: z.string(), placeholder: z.string().optional(), multiline: z.boolean().optional() }),
+  z.object({
+    type: z.literal("input"),
+    id: z.string(),
+    label: z.string(),
+    placeholder: z.string().optional(),
+    multiline: z.boolean().optional(),
+  }),
   z.object({
     type: z.literal("choice"),
     id: z.string(),
@@ -13,12 +19,18 @@ const element = z.discriminatedUnion("type", [
       .array(
         z.union([
           z.string(),
-          z.object({ label: z.string(), image: z.string().url().describe("An https photo URL."), description: z.string().describe('One short line, or "".') }),
+          z.object({
+            label: z.string(),
+            image: z.string().url().describe("An https photo URL."),
+            description: z.string().describe('One short line, or "".'),
+          }),
         ]),
       )
       .min(2)
       .max(20)
-      .describe("Plain labels, or objects with a photo to show the options as picture cards, such as places or products. Use one kind per choice."),
+      .describe(
+        "Plain labels, or objects with a photo to show the options as picture cards, such as places or products. Use one kind per choice.",
+      ),
   }),
   z.object({ type: z.literal("button"), id: z.string(), label: z.string(), style: z.enum(["default", "primary", "danger"]).optional() }),
   z.object({ type: z.literal("link"), label: z.string(), url: z.string().url() }),
@@ -28,7 +40,7 @@ const element = z.discriminatedUnion("type", [
 // Every argument that holds data is required: DeepSeek leaves optional object and array fields out.
 export default defineTool({
   description:
-    "Publish a small web page with buttons, text inputs, and choices, and get its link to send. This is the default for a list of four or more things, " +
+    "Publish a simple form or pick list and get its link to send. Use publish_shortlist for researched recommendations and publish_app for custom tasks. For a simple list of four or more things, " +
     "or anything with more than two fields per item: give each option a photo and a link when people pick by looking, then post the link in your reply with one short line saying what is on it. " +
     "Use it too where you can't show buttons, such as WhatsApp or SMS, " +
     "or for a short form. When someone taps a button, you get a message in this conversation naming the button, with whatever they typed or picked. " +
@@ -43,7 +55,9 @@ export default defineTool({
       .positive()
       .max(24 * 30)
       .default(0.5)
-      .describe("How long the page takes taps, in hours. The default is 0.5 (30 minutes) and a tap after that does nothing, so pass more when the answer may come later, such as 24 for something they will open tomorrow."),
+      .describe(
+        "How long the page takes taps, in hours. The default is 0.5 (30 minutes) and a tap after that does nothing, so pass more when the answer may come later, such as 24 for something they will open tomorrow.",
+      ),
   }),
   availableInSubagents: false,
   label: { start: () => "Making a page" },

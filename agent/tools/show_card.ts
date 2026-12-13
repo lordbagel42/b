@@ -7,20 +7,7 @@ import { isOwner } from "../lib/owner";
 
 const element = z.object({
   id: z.string().min(1).optional().describe("Unique id; required on any element a parent lists as a child."),
-  type: z.enum([
-    "Card",
-    "Section",
-    "Text",
-    "Fields",
-    "Field",
-    "Table",
-    "Chart",
-    "Divider",
-    "Image",
-    "Actions",
-    "Button",
-    "LinkButton",
-  ]),
+  type: z.enum(["Card", "Section", "Text", "Fields", "Field", "Table", "Chart", "Divider", "Image", "Actions", "Button", "LinkButton"]),
   props: z.looseObject({}).describe("Props for this type, as listed in the tool description."),
   children: z.array(z.string()).optional().describe("Ids of child elements, in order."),
 });
@@ -28,7 +15,7 @@ const element = z.object({
 export default defineTool({
   description: `Post a rich card into the current chat thread, for the small things that read better as UI than as text: a status or overview of two or three rows, one chart of data you already have, a couple of buttons, a short table where a glance is the whole answer.
 
-A list of four or more things, or anything with more than two fields per item, goes on a \`publish_page\` page instead: post that link with one short line.
+For a longer list or more than two fields per item, use \`publish_page\` for a simple pick or \`publish_app\` for interactive exploration. Post the link with one short line.
 
 Give a flat list of elements. The first element must be the root Card; children reference other elements by id.
 Every element you list is drawn, even if you do not name it as a child of the Card.
@@ -54,7 +41,9 @@ Text and Field content takes Slack markdown, so name a channel as <#C08T6CY7S10>
     elements: z.array(element).min(1),
     channel: z
       .string()
-      .describe('Post somewhere else on Slack: a channel ID like C08T6CY7S10, or a user ID like U08R4KDL6UF for their DM. "" for this thread. Only your owner can send cards elsewhere.'),
+      .describe(
+        'Post somewhere else on Slack: a channel ID like C08T6CY7S10, or a user ID like U08R4KDL6UF for their DM. "" for this thread. Only your owner can send cards elsewhere.',
+      ),
     thread_ts: z.string().describe('With channel: the ts of a thread to reply in. "" to post top-level.'),
   }),
   availableInSubagents: false,
@@ -62,7 +51,8 @@ Text and Field content takes Slack markdown, so name a channel as <#C08T6CY7S10>
   async execute({ elements, channel, thread_ts }, ctx) {
     const { slackBot, slackThreadId } = await import("../lib/slack-bot.js");
     const target = channel.trim();
-    if (target && !isOwner(ctx.session.auth.current)) return { posted: false, issues: ["Only your owner can have you post cards elsewhere."] };
+    if (target && !isOwner(ctx.session.auth.current))
+      return { posted: false, issues: ["Only your owner can have you post cards elsewhere."] };
     if (target && !/^[CDGUW][A-Z0-9]+$/.test(target)) return { posted: false, issues: [`${target} isn't a Slack channel or user ID.`] };
     if (thread_ts.trim() && !/^\d+\.\d+$/.test(thread_ts.trim())) return { posted: false, issues: [`${thread_ts} isn't a message ts.`] };
     const threadId = !target
