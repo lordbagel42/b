@@ -27,6 +27,18 @@ test("the page shows a request worked out once, then replayed with no model call
   assert.match(HOME_HTML, /<a href="mailto:me@raygen\.dev">me@raygen\.dev<\/a>/);
 });
 
+test("the page carries five feature scenes and shows the replay scene without scripts", () => {
+  const scenes = [...HOME_HTML.matchAll(/<div class="scene" data-scene="(\w+)"( hidden)?>/g)];
+  assert.deepEqual(
+    scenes.map((m) => m[1]),
+    ["replay", "machines", "voice", "context", "background"],
+  );
+  assert.deepEqual(
+    scenes.map((m) => Boolean(m[2])),
+    [false, true, true, true, true],
+  );
+});
+
 test("the page previews properly: title, one-line description, og and twitter tags", () => {
   assert.match(HOME_HTML, /<title>[^<]+<\/title>/);
   assert.ok(HOME_DESCRIPTION.length <= 90, `description is ${HOME_DESCRIPTION.length} chars`);
