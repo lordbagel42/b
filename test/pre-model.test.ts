@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import provider from "../agent/instrumentation/pre-model.ts";
-import { markRecallEnd, markRecallStart } from "../agent/lib/turn-clock.ts";
+import { mark, markRecallEnd, markRecallStart } from "../agent/lib/turn-clock.ts";
 
 const ctx = { state: { get: () => undefined, set: () => {} } };
 
@@ -99,6 +99,23 @@ test("a turn with a recall window logs at/end/after splitting ms, and a turn wit
   assert.ok(!("end" in withoutRecall), "no end without a recall window");
   assert.ok(!("after" in withoutRecall), "no after without a recall window");
   assert.deepEqual(Object.keys(withoutRecall).sort(), ["ms", "session", "turn"]);
+});
+
+test("named steps log as marks, as offsets from the turn start, and never as extra lines", () => {
+  const { started, modelStarted: model } = handlers();
+  const lines = captureLogs(() => {
+    started(turnStarted("session-marks", "turn-marks"), ctx);
+    mark("session-marks", "turn-marks", "soulCold");
+    mark("session-marks", "turn-marks", "atlas");
+    model(modelStarted("session-marks", "turn-marks"), ctx);
+  });
+  assert.equal(lines.length, 1);
+  const parsed = JSON.parse(lines[0]!.slice("pre_model ".length)) as Record<string, unknown>;
+  const marks = parsed.marks as Record<string, number>;
+  assert.deepEqual(Object.keys(marks).sort(), ["atlas", "soulCold"]);
+  assert.ok(marks.soulCold! >= 0);
+  assert.ok(marks.atlas! >= marks.soulCold!);
+  assert.ok(marks.atlas! <= (parsed.ms as number), "a mark cannot land after the first model call");
 });
 
 test("a model call with no recorded turn start logs nothing", () => {

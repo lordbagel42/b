@@ -1,10 +1,14 @@
 import { defineDynamic, defineInstructions } from "eve/instructions";
 
+import { mark } from "../lib/turn-clock.js";
+
 // Tells b which Satellites it has, in the owner's sessions only.
 export default defineDynamic(async (ctx) => {
   if (ctx.session.auth.current?.attributes.role !== "owner") return null;
   const { listSatellites } = await import("../lib/satellites.js");
   const sats = await listSatellites();
+  // One DB read on every owner turn; the pre_model line's marks show what it cost.
+  mark(ctx.session.id, ctx.turn?.id, "satellites");
   const list = sats.length
     ? sats
         .map((s) => `- ${s.name}: ${s.info.hostname}, ${s.info.arch}, networks ${s.info.subnets.join(", ") || "none"}${s.info.docker ? ", docker" : ""}${s.info.labels.length ? `, labels ${s.info.labels.join(", ")}` : ""}`)
