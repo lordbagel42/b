@@ -8,6 +8,7 @@ import * as repo from "../lib/memory-repo";
 import { rememberPersonName } from "../lib/slack-mentions";
 import { isOwner } from "../lib/owner";
 import { onlyText, saidIn, textOf } from "../lib/said";
+import { MAX_CHARS, guardSql } from "../lib/sql-guard";
 import * as transcripts from "../lib/transcripts";
 import { mark, markRecallEnd, markRecallStart } from "../lib/turn-clock";
 
@@ -31,6 +32,19 @@ function turnLines(messages: readonly Message[], turn: { id: string; input: read
       // A wake-up's "nothing open" is never shown to anyone; kept, it replays as b's voice elsewhere.
       .filter((line) => line.text && !(line.role === "assistant" && /^\s*nothing open[.!]?\s*$/i.test(line.text)))
   );
+}
+
+// the turn text usage matching may read: only b's own replies, tool calls, and their outputs. The owner's message is what retrieved the note, and the injected recall block echoes it, so neither is evidence b used it.
+function turnText(messages: readonly Message[], turn: { id: string; input: readonly unknown[] }) {
+  let start = messages.findIndex((m) => m.metadata?.["eve.turn"] === turn.id);
+  if (start < 0) start = Math.max(0, messages.lastIndexOf(turn.input[0] as Message));
+  const kept = messages
+    .slice(start)
+    .filter((m) => m.role === "assistant" || m.role === "tool");
+  // Escaped newlines would glue an "n" onto the next word and hide a repeated phrase.
+  return JSON.stringify(kept)
+    .replace(/\\[nrt]/g, " ")
+    .slice(0, 50_000);
 }
 
 type Caller = Parameters<typeof isScheduleAuth>[0];
@@ -178,7 +192,13 @@ async function relevantNotes(
   files: { path: string; sha: string }[],
   sessionId: string,
   signal: AbortSignal,
-  opts: { queryEmbedding?: QueryEmbedding; phraseLookup?: Promise<Phrase | null>; phases?: RecallPhases },
+  opts: {
+    queryEmbedding?: QueryEmbedding;
+    phraseLookup?: Promise<Phrase | null>;
+    phases?: RecallPhases;
+    turnId?: string;
+    app?: string;
+  },
 ) {
   const { recallable, relevantFor } = await import("../lib/recall");
   const searchable = files.filter((file) => recallable(file.path));
@@ -189,6 +209,12 @@ async function relevantNotes(
     queryEmbedding: opts.queryEmbedding,
     phraseLookup: opts.phraseLookup,
     phases: opts.phases,
+    onPicked: (chunks) => {
+      void (async () => {
+        const { recordInjected } = await import("../lib/recall-use");
+        await recordInjected({ turnId: opts.turnId, sessionId, app: opts.app, chunks });
+      })().catch(() => {});
+    },
   });
 }
 
@@ -302,6 +328,7 @@ async function recall(
   turnId?: string,
   privateApp?: string,
   plain?: string | null,
+  app?: string,
 ) {
   const startedAt = Date.now();
   const phases: RecallPhases = {};
@@ -328,9 +355,10 @@ async function recall(
         signal,
       ),
       said
-        ? bounded(relevantNotes(said, files, sessionId, optional, { queryEmbedding, phraseLookup, phases }), signal).catch(
-            (error) => `Matching notes couldn't load: ${(error as Error).message}`,
-          )
+        ? bounded(
+            relevantNotes(said, files, sessionId, optional, { queryEmbedding, phraseLookup, phases, turnId, app }),
+            signal,
+          ).catch((error) => `Matching notes couldn't load: ${(error as Error).message}`)
         : "No matching notes for this message.",
       said || guest
         ? bounded(
@@ -411,7 +439,16 @@ const provider = defineMemoryProvider({
             : null;
         const space = ctx.conversation?.space?.id ?? "";
         const oneOnOne = app !== "slack" || /^slack:[^:]+:D/.test(space);
-        const messages = await recall(signal, said, ctx.session.id, guest, ctx.turn?.id, oneOnOne ? app : undefined, plain);
+        const messages = await recall(
+          signal,
+          said,
+          ctx.session.id,
+          guest,
+          ctx.turn?.id,
+          oneOnOne ? app : undefined,
+          plain,
+          appOf(caller),
+        );
         if (!messages) return { messages: cleared("Recall skipped for this turn.") };
         // In a long session SOUL.md sits under hundreds of thousands of tokens of tool output and
         // reports, and replies drift into a flat assistant register. Its voice section rides along
@@ -459,6 +496,9 @@ const provider = defineMemoryProvider({
         },
         ctx.abortSignal,
       );
+      // Awaited: a serverless instance may freeze once the hook returns. recordUsed never throws.
+      const { recordUsed } = await import("../lib/recall-use");
+      await recordUsed({ turnId: ctx.turn.id, sessionId: ctx.session.id, text: turnText(ctx.messages as Message[], ctx.turn) });
       await flagUnsentPromise(ctx).catch((error) => console.error("unsent-promise check failed", error));
       await learn(ctx).catch((error) => console.error("learning an ability failed", error));
     },
@@ -724,6 +764,71 @@ const provider = defineMemoryProvider({
         },
       }),
 
+      describe_log: defineTool({
+        description:
+          "List the transcript log's tables and columns, with row estimates, the exact transcript bounds, and two sample transcript rows. Run this before query_log so the SQL names real columns.",
+        inputSchema: z.object({}),
+        async execute() {
+          return transcripts.describeLog();
+        },
+      }),
+
+      query_log: defineTool({
+        description:
+          "Run a read-only SQL query over the transcript log (b_transcript, and b_recall_use for recall usage). Single SELECT or WITH only, no parameters, other tables are refused, and it runs read-only with a 5 second timeout. Run describe_log first to list the columns.",
+        inputSchema: z.object({
+          sql: z.string().min(1).describe("One SELECT or WITH query, no parameters"),
+          limit: z.number().int().min(1).max(200).default(50),
+        }),
+        async execute(input) {
+          const guarded = guardSql(input.sql);
+          if (!guarded.ok) return { error: guarded.error };
+          try {
+            const json = await transcripts.queryLog(guarded.sql, input.limit);
+            return json.length > MAX_CHARS
+              ? `${json.slice(0, MAX_CHARS)}\n... (cut at ${MAX_CHARS} characters; narrow the query with filters, aggregates, or a lower limit)`
+              : json;
+          } catch (error) {
+            return { error: `query failed: ${(error as Error).message}`.slice(0, 300) };
+          }
+        },
+      }),
+
+      read_log_window: defineTool({
+        description:
+          "Read one whole conversation from the transcript log verbatim, in row order, paged by transcript row id with from and to. The closing line says how many turns sit before and after the window, so another call can page either way.",
+        inputSchema: z.object({
+          sessionId: z.string().min(1),
+          from: z.number().int().positive().optional(),
+          to: z.number().int().positive().optional(),
+          limit: z.number().int().min(1).max(200).default(60),
+        }),
+        async execute(input) {
+          return transcripts.logWindow({ sessionId: input.sessionId, from: input.from, to: input.to, limit: input.limit });
+        },
+      }),
+
+      recall_stats: defineTool({
+        description:
+          "Show which recalled note lines turns actually used, from the usage record over injected lines seen at least twice. Use top to find pointers worth keeping, bottom to find lines that get injected but never used.",
+        inputSchema: z.object({
+          direction: z.enum(["top", "bottom"]),
+          limit: z.number().int().min(1).max(50).default(10),
+        }),
+        async execute(input) {
+          const { stats } = await import("../lib/recall-use");
+          const rows = await stats({ direction: input.direction, limit: input.limit });
+          const header = input.direction === "top" ? "Recall use, most used first:" : "Recall use, least used first:";
+          if (!rows.length) return `${header}\nNo recalled note lines have been injected at least twice yet.`;
+          const lines = rows.map((row) => {
+            const snippet = row.snippet.replace(/^-+\s*/, "");
+            const shown = snippet.length > 80 ? `${snippet.slice(0, 80)}...` : snippet;
+            return `${row.path}:${row.line}  ${row.used}/${row.injected} used (${Math.round(row.rate * 100)}%)  - ${shown}`;
+          });
+          return [header, ...lines].join("\n");
+        },
+      }),
+
       history: defineTool({
         description: "List recent commits to your memory repo, optionally for one file, to see how and why a memory changed.",
         inputSchema: z.object({ path: z.string().optional(), limit: z.number().int().min(1).max(50).default(15) }),
@@ -732,7 +837,12 @@ const provider = defineMemoryProvider({
         },
       }),
     };
-    if (trusted(ctx.session.auth.current)) return tools;
+    const caller = ctx.session.auth.current;
+    // Raw SQL over the log only where the owner typed the turn, or b's own schedules. Delegated turns
+    // (email, webhooks, MCP, voice, SMS, workers) carry text anyone can write, so they don't get it.
+    if (caller && (isScheduleAuth(caller) || (isOwner(caller) && !caller.attributes.via))) return tools;
+    const { describe_log: _describe, query_log: _query, ...rest } = tools;
+    if (trusted(caller)) return rest;
     const { read, search_notes, history } = tools;
     return { read, search_notes, history };
   },

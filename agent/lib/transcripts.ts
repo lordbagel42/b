@@ -3,6 +3,8 @@
 
 import type { Pool } from "pg";
 
+import { LOG_TABLES, runReadOnly } from "./sql-guard.js";
+
 let pool: Promise<Pool> | undefined;
 
 async function db() {
@@ -31,6 +33,7 @@ async function db() {
       );
       CREATE INDEX IF NOT EXISTS b_transcript_search ON b_transcript USING gin (search);
       CREATE INDEX IF NOT EXISTS b_transcript_created ON b_transcript (created_at);
+      CREATE INDEX IF NOT EXISTS b_transcript_session ON b_transcript (session_id, id);
       -- Which app a line came from (slack, imessage, whatsapp, voice, ...), so b can find
       -- "our iMessage conversation". Older rows take it from the session's speaker.
       ALTER TABLE b_transcript ADD COLUMN IF NOT EXISTS app text;
@@ -122,6 +125,32 @@ export async function search(
   const anyOf = words.filter((w) => !w.startsWith("-") && w.toLowerCase() !== "or");
   if (hits.length || anyOf.length < 2) return { hits, matched: "all words" };
   return { hits: await run(anyOf.join(" or ")), matched: "any word" };
+}
+
+// how much of the raw record sits behind a query, so recall can hint that deeper reading exists
+// without pulling those lines in: distinct other sessions matching the same terms related() uses.
+export async function reach(query: { text: string; excludeSession: string; terms: string }) {
+  const { words: meaningful } = await import("./relevant.js");
+  const source = query.terms?.trim() ? query.terms : query.text;
+  const words = [...new Set(meaningful(source))];
+  if (words.length < 2) return { sessions: 0, latest: null as string | null };
+  const client = await db();
+  const { rows } = await client.query(
+    `SELECT count(DISTINCT session_id) AS sessions, max(created_at) AS latest
+     FROM b_transcript, plainto_tsquery('english', $1) q
+     WHERE search @@ q
+       AND session_id <> $2
+       AND created_at > now() - interval '90 days'
+       AND (app IS NULL OR app NOT IN ('worker', 'worker-report', 'events', 'mcp', 'eval'))
+       AND (role = 'assistant' OR author LIKE '%(owner)' OR author LIKE 'voice:owner %')`,
+    [words.join(" "), query.excludeSession],
+  );
+  const row = rows[0] ?? {};
+  const latest = row.latest;
+  return {
+    sessions: Number(row.sessions ?? 0),
+    latest: latest instanceof Date ? latest.toISOString() : latest ? new Date(latest as string).toISOString() : null,
+  };
 }
 
 // Lines from other conversations that contain every meaningful word of `text`, for recall. Only the
@@ -220,4 +249,96 @@ export async function ownerElsewhere(query: { excludeSession: string; currentApp
     [query.excludeSession, privateApps, query.currentApp, query.lines],
   );
   return rows.map(hit);
+}
+
+// a compact map of the log database for the owner, because b must see real tables and columns before writing SQL against them.
+export async function describeLog() {
+  const client = await db();
+  // one scan of the catalog plus row estimates gives the shape without counting every table.
+  // an unanalyzed table reports -1 until autovacuum analyzes it, so the estimate is clamped at zero.
+  const { rows: columnRows } = await client.query(
+    `SELECT c.relname AS table_name, col.column_name, col.data_type, greatest(c.reltuples, 0) AS reltuples
+     FROM information_schema.columns col
+     JOIN pg_class c ON c.relname = col.table_name
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE col.table_schema = 'public' AND n.nspname = 'public' AND c.relkind = 'r' AND c.relname = ANY($1)
+     ORDER BY c.relname, col.ordinal_position`,
+    [LOG_TABLES],
+  );
+  const tables = new Map<string, { table: string; rows: number; columns: string[] }>();
+  for (const row of columnRows) {
+    const table = row.table_name as string;
+    let entry = tables.get(table);
+    if (!entry) {
+      entry = { table, rows: Number(row.reltuples ?? 0), columns: [] };
+      tables.set(table, entry);
+    }
+    entry.columns.push(`${row.column_name as string} ${row.data_type as string}`);
+  }
+  // the transcript gets exact bounds because it is the table the log tools page through.
+  const { rows: transcriptRows } = await client.query(
+    `SELECT count(*) AS rows, min(created_at) AS from_at, max(created_at) AS to_at FROM b_transcript`,
+  );
+  const transcript = transcriptRows[0] ?? {};
+  const iso = (value: unknown) => (value instanceof Date ? value.toISOString() : value ? new Date(value as string).toISOString() : null);
+  const { rows: sampleRows } = await client.query(`SELECT * FROM b_transcript ORDER BY id DESC LIMIT 2`);
+  const sample = sampleRows.map((row) =>
+    Object.fromEntries(
+      Object.entries(row).map(([key, value]) => [key, (value instanceof Date ? value.toISOString() : String(value ?? "")).slice(0, 200)]),
+    ),
+  );
+  return {
+    tables: [...tables.values()].map((entry) => ({ table: entry.table, rows: entry.rows, columns: entry.columns.join(", ") })),
+    transcript: { rows: Number(transcript.rows ?? 0), from: iso(transcript.from_at), to: iso(transcript.to_at) },
+    sample,
+  };
+}
+
+// one session read back verbatim by row id, because paging needs stable anchors rather than timestamps that can tie.
+/** query_log: a guardSql-checked query, run read-only over the log tables only (lib/sql-guard.ts). */
+export async function queryLog(sql: string, limit: number) {
+  return runReadOnly(await db(), sql, limit);
+}
+
+export async function logWindow(query: { sessionId: string; from?: number; to?: number; limit: number }) {
+  const client = await db();
+  const { rows } = await client.query(
+    `SELECT id, role, app, created_at, text
+     FROM b_transcript
+     WHERE session_id = $1
+       AND ($2::bigint IS NULL OR id >= $2)
+       AND ($3::bigint IS NULL OR id <= $3)
+     ORDER BY id
+     LIMIT $4`,
+    [query.sessionId, query.from ?? null, query.to ?? null, query.limit],
+  );
+  const lines = rows.map((row) => {
+    const at = row.created_at instanceof Date ? row.created_at.toISOString() : new Date(row.created_at as string).toISOString();
+    return `#${row.id as string} ${row.role as string} (${(row.app as string | null) ?? "unknown"}, ${at}): ${row.text as string}`;
+  });
+  let body = lines.join("\n");
+  const cut = body.length > 20_000;
+  if (cut) body = body.slice(0, 20_000);
+  // the counts ride along so b can page before and after this window instead of guessing.
+  const firstId = rows.length ? (rows[0]!.id as string) : null;
+  const lastId = rows.length ? (rows.at(-1)!.id as string) : null;
+  const { rows: countRows } = await client.query(
+    `SELECT count(*) FILTER (WHERE $2::bigint IS NOT NULL AND id < $2) AS before,
+            count(*) FILTER (WHERE $3::bigint IS NOT NULL AND id > $3) AS after,
+            count(*) AS total
+     FROM b_transcript WHERE session_id = $1`,
+    [query.sessionId, firstId, lastId],
+  );
+  const counts = countRows[0] ?? {};
+  const total = Number(counts.total ?? 0);
+  const parts = [body];
+  if (cut) parts.push("... (cut at 20000 characters; pass a narrower from/to to read the rest of this window)");
+  if (rows.length) {
+    parts.push(
+      `${Number(counts.before ?? 0)} turns before #${firstId} and ${Number(counts.after ?? 0)} turns after #${lastId} in this session.`,
+    );
+  } else {
+    parts.push(`No turns in this window; this session has ${total} turns in total.`);
+  }
+  return parts.filter((part) => part).join("\n");
 }

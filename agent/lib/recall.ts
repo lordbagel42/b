@@ -96,6 +96,16 @@ async function chunkId(chunk: Chunk) {
 }
 
 const asText = (chunk: Chunk) => `${chunk.path}${chunk.heading ? ` › ${chunk.heading}` : ""}: ${chunk.text}`;
+// the rendered line names the exact source line so b can open it with memory__read or memory__source instead of searching again.
+const asPointerLine = (chunk: Chunk) => `- ${chunk.path}:${chunk.line}${chunk.heading ? ` (${chunk.heading})` : ""} ${chunk.text}`;
+// one cleaned text for both past matching paths, because related and reach must search the same terms once scaffolding is removed.
+const pastText = (said: string, limit: number) =>
+  limit > 3
+    ? said.replace(
+        /\b(did|remember|recall|earlier|previously|before|yesterday|last (?:time|week|night|month)|discuss(?:ed)?|decide[ds]?|say|said|mention(?:ed)?|again)\b/gi,
+        " ",
+      )
+    : said;
 // Round to 6 decimals: full precision numbers make a 1536 dim vector about 12 KB of text,
 // so a slice insert carries hundreds of KB of parameter. The column is float4 (about 7
 // significant digits) and MIN_SCORE is 0.24, so this loses nothing in practice.
@@ -336,6 +346,9 @@ export async function matchNotes(
   return { picked: pick(all, scores, { limit, budget, min: MIN_SCORE }), hybrid: true };
 }
 
+// when the dream findings are stable, relevantFor could inject an entry from a curated index (path:line
+// pointers plus a one-line claim) instead of the note text itself, because b_recall_use is the data that
+// will say which pointers deserve a place in that index.
 /**
  * The message's matches from notes and past conversations, as one recall message.
  * opts.phraseLookup / opts.queryEmbedding are the turn-start pre-started promises (see
@@ -344,31 +357,33 @@ export async function matchNotes(
 export async function relevantFor(
   said: string,
   notes: { path: string; content: string }[],
-  opts: { sessionId: string; signal: AbortSignal; queryEmbedding?: QueryEmbedding; phraseLookup?: PhraseLookup; phases?: RecallPhases },
+  opts: {
+    sessionId: string;
+    signal: AbortSignal;
+    queryEmbedding?: QueryEmbedding;
+    phraseLookup?: PhraseLookup;
+    phases?: RecallPhases;
+    onPicked?: (chunks: Chunk[], meta: { hybrid: boolean }) => void;
+  },
 ) {
-  const { chunks } = await import("./relevant.js");
+  const { chunks, words: meaningful } = await import("./relevant.js");
   const phraseLookup = opts.phraseLookup ?? startPhraseLookup(said, opts.phases);
   const all = notes.flatMap((note) => chunks(note.path, note.content));
   // A known command runs its ability without a model, so the slower recall would go unread.
   // The lookup started at turn start where the caller pre-started it, so this await no longer
   // waits for the files to be read first; chunking above already ran while it was in flight.
   const known = await phraseLookup;
+  const { past: pastLimit } = recallDepth(said);
+  const cleaned = pastText(said, pastLimit);
   const pastPromise = (async () => {
-    const { past: limit } = recallDepth(said);
+    const limit = pastLimit;
     if (known || !limit) return [];
     const pastStartedAt = Date.now();
     try {
       const { related } = await import("./transcripts.js");
       // related requires every meaningful term. Remove history scaffolding so a
       // question about "porch lights last time" can find the original request.
-      const text =
-        limit > 3
-          ? said.replace(
-              /\b(did|remember|recall|earlier|previously|before|yesterday|last (?:time|week|night|month)|discuss(?:ed)?|decide[ds]?|say|said|mention(?:ed)?|again)\b/gi,
-              " ",
-            )
-          : said;
-      return await bounded(related({ text, excludeSession: opts.sessionId, limit }, opts.signal), opts.signal);
+      return await bounded(related({ text: cleaned, excludeSession: opts.sessionId, limit }, opts.signal), opts.signal);
     } catch (error) {
       console.error("past-conversation recall failed", error);
       return [];
@@ -376,16 +391,46 @@ export async function relevantFor(
       if (opts.phases) opts.phases.past = Date.now() - pastStartedAt;
     }
   })();
-  const [{ picked, hybrid }, past] = await Promise.all([
+  // the depth check runs beside the other recall work, because waiting for it afterwards would add its whole latency to the turn.
+  const reachPromise = (async () => {
+    if (known || !pastLimit) return null;
+    const terms = [...new Set(meaningful(cleaned))];
+    if (terms.length < 2) return null;
+    const reachStartedAt = Date.now();
+    try {
+      const { reach } = await import("./transcripts.js");
+      return await bounded(
+        reach({ text: cleaned, excludeSession: opts.sessionId, terms: terms.join(" ") }),
+        AbortSignal.any([opts.signal, AbortSignal.timeout(VECTOR_TIMEOUT_MS)]),
+      );
+    } catch {
+      return null;
+    } finally {
+      if (opts.phases) opts.phases.reach = Date.now() - reachStartedAt;
+    }
+  })();
+  const [{ picked, hybrid }, past, reachResult] = await Promise.all([
     matchNotes(said, all, { vectors: !known, signal: opts.signal, queryEmbedding: opts.queryEmbedding, phases: opts.phases }),
     pastPromise,
+    reachPromise,
   ]);
+  try {
+    opts.onPicked?.(picked, { hybrid });
+  } catch (error) {
+    console.error("recall picked callback failed", error);
+  }
   const sections: string[] = [];
   if (picked.length) {
     sections.push(
       `Notes from your memory that match this message, picked by ${hybrid ? "meaning and keyword" : "keyword"}, so check they fit. They're already here: use them directly instead of searching your notes for the same thing.`,
-      ...picked.map((chunk) => `- ${asText(chunk)}`),
+      ...picked.map(asPointerLine),
     );
+    if (reachResult && reachResult.sessions > 0 && reachResult.latest) {
+      const n = reachResult.sessions;
+      sections.push(
+        `The raw record is deeper here: ${n} other ${n === 1 ? "session" : "sessions"} mention this (latest ${reachResult.latest.slice(0, 10)}). Use memory__search_conversations or memory__read_log_window to read them.`,
+      );
+    }
   } else {
     sections.push("No notes outside your top-level files match this message.");
   }
