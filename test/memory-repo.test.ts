@@ -7,7 +7,10 @@ import { test } from "node:test";
 process.env.B_MEMORY_REPO = "lordbagel42/memory-fixture";
 process.env.B_MEMORY_BRANCH = "main";
 
-const state = { requests: 0, failNext: false };
+const state = { requests: 0, blobsRead: 0, failNext: false };
+// The shared Postgres store, stubbed. It is what a cold instance reads instead of GitHub.
+const stored = new Map<string, string>([["sha-lessons", "# lessons, written by another instance"]]);
+const saved: { sha: string; text: string }[] = [];
 const tree = {
   tree: [
     { path: "README.md", type: "blob", size: 10, sha: "sha-readme" },
@@ -22,6 +25,11 @@ const listing = ["README.md", "lessons.md", "people/U1.md"];
 
 globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
   const url = String(input);
+  if (url.includes("/git/blobs/")) {
+    state.blobsRead += 1;
+    const sha = url.split("/git/blobs/")[1]!;
+    return Response.json({ content: Buffer.from(`# ${sha}`, "utf8").toString("base64") });
+  }
   if (!url.includes("/git/trees/")) {
     if (init?.method !== "PUT") throw new Error(`unexpected fetch ${url}`);
     return Response.json({ commit: { sha: "abcdef1234567890", html_url: "https://github.com/fixture" } });
@@ -38,15 +46,29 @@ globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier === "@vercel/connect") return { url: "memory-repo-test:connect", shortCircuit: true };
+    if (specifier === "./blob-store.js" && String(context.parentURL).includes("memory-repo")) {
+      return { url: "memory-repo-test:store", shortCircuit: true };
+    }
     return next(specifier, context);
   },
   load(url, context, next) {
+    if (url === "memory-repo-test:store") {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: `export const readBlobs = async (shas) => new Map(shas.filter((sha) => globalThis.__stored.has(sha)).map((sha) => [sha, globalThis.__stored.get(sha)]));
+export const saveBlobs = async (entries) => { for (const entry of entries) globalThis.__saved.push(entry); };`,
+      };
+    }
     if (url !== "memory-repo-test:connect") return next(url, context);
     return { format: "module", shortCircuit: true, source: "export const getToken = async () => 'stub';" };
   },
 });
 
-const { listFiles, prefetchFiles, writeFile } = await import("../agent/lib/memory-repo.ts");
+(globalThis as { __stored?: Map<string, string> }).__stored = stored;
+(globalThis as { __saved?: { sha: string; text: string }[] }).__saved = saved;
+
+const { listFiles, prefetchFiles, readListed, writeFile } = await import("../agent/lib/memory-repo.ts");
 // A few real turns, so the prefetch's own import and fetch settle without any await of it.
 const settle = async () => {
   for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
@@ -118,4 +140,21 @@ test("a prefetch with no memory repo configured neither throws nor poisons the n
   process.env.B_MEMORY_REPO = saved;
   assert.deepEqual((await listFiles()).map((file) => file.path), listing);
   assert.equal(state.requests, before + 1);
+});
+
+test("a note the shared store already has costs GitHub nothing", async () => {
+  state.blobsRead = 0;
+  const read = await readListed([{ path: "lessons.md", sha: "sha-lessons" }]);
+  assert.equal(read[0]?.content, stored.get("sha-lessons"), "the bytes the store held came back");
+  assert.equal(state.blobsRead, 0, "no blob round trip, which is what a cold instance pays for");
+});
+
+test("bytes GitHub hands over are saved for the next instance", async () => {
+  state.blobsRead = 0;
+  saved.length = 0;
+  const read = await readListed([{ path: "people/U1.md", sha: "sha-u1" }]);
+  assert.equal(read[0]?.content, "# sha-u1");
+  assert.equal(state.blobsRead, 1, "the store didn't have it, so it came from GitHub");
+  assert.deepEqual(saved.map((entry) => entry.sha), ["sha-u1"], "and was kept, once, with its bytes");
+  assert.equal(saved[0]?.text, "# sha-u1");
 });
