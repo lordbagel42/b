@@ -32,7 +32,7 @@ export function tableRowsText(table: CardNode): string {
           return header ? `${header}: ${value}` : value;
         })
         .filter(Boolean);
-      return [first ? `*${first}*` : "", ...labelled].filter(Boolean).join(" \u00b7 ");
+      return [first ? `*${first}*` : "", ...labelled].filter(Boolean).join(" · ");
     })
     .filter(Boolean);
   // "Table" is the caption the adapter invents when a card gives none, so it is not a title.
