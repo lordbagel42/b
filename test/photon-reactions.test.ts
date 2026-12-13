@@ -115,7 +115,9 @@ test("the owner's 🐛 files one report and says so in the chat", async () => {
   assert.equal(calls.file?.sessionId, null);
   assert.equal(calls.file?.idempotencyKey, `bug-reaction:whatsapp:${MESSAGE}`);
   // The report is filed as the owner, not as a guest.
-  assert.deepEqual((calls.file?.auth as { attributes?: { role?: string } }).attributes, { role: "owner" });
+  assert.deepEqual((calls.file?.auth as { attributes?: { role?: string } } | undefined)?.attributes, { role: "owner" });
+  // The reacted-to message has no owner sender, so the report asks first, as on Slack.
+  assert.equal(calls.file?.reactionFromOwner, false);
   assert.equal(calls.notice, "🐛 filed as `r_abc123`");
 });
 
