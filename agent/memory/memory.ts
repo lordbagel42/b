@@ -8,7 +8,7 @@ import * as repo from "../lib/memory-repo";
 import { isOwner } from "../lib/owner";
 import { onlyText, saidIn, textOf } from "../lib/said";
 import * as transcripts from "../lib/transcripts";
-import { markRecallEnd, markRecallStart } from "../lib/turn-clock";
+import { mark, markRecallEnd, markRecallStart } from "../lib/turn-clock";
 
 type Message = { role: string; content: unknown; kind?: string; metadata?: Record<string, unknown> };
 
@@ -417,6 +417,9 @@ const provider = defineMemoryProvider({
             });
           }
         }
+        // Everything from here to the first model call is eve's own prompt assembly, so this mark
+        // is where b's own turn work ends (see the pre_model line's marks).
+        mark(ctx.session.id, ctx.turn?.id, "hook");
         return { messages };
       } catch (error) {
         // A broken memory shouldn't take b down; say so and carry on.
