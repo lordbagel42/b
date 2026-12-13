@@ -26,6 +26,7 @@ import { NOTHING_OPEN } from "../lib/call-ends";
 import { db } from "../lib/db";
 import { CONTEXT_LINES, decideReply, replyGateEnabled, type ThreadLine } from "../lib/reply-gate";
 import { hasRealContent } from "../lib/reply-text";
+import { resolveMentions } from "../lib/slack-mentions";
 import { stepsEnabled, turnPlan } from "../lib/steps-card";
 import {
   appendReplyText,
@@ -53,6 +54,21 @@ const LEAVE = /^\s*\/?(?:leave(?:\s+(?:this|the)\s+thread)?|stop listening(?:\s+
 const profileCache = new Map<string, { tag: string; name: string; fetchedAt: number }>();
 const PROFILE_TTL_MS = 6 * 60 * 60 * 1000;
 
+// Every name b has resolved to a user, lowercased: display name, real name and handle. A mention the
+// model writes with a name ("<hna>") is only a mention Slack can render once it is <@U0ABC123>, and
+// this is where the id comes from (lib/slack-mentions.ts).
+const idByName = new Map<string, string>();
+
+function rememberName(name: string | undefined, userId: string) {
+  const key = name?.trim().toLowerCase();
+  if (key) idByName.set(key, userId);
+}
+
+const lookupName = (name: string) => idByName.get(name.toLowerCase());
+
+// Reply text as Slack has to receive it: code untouched, mentions carrying real ids.
+const mentioned = (text: string) => resolveMentions(text, lookupName);
+
 async function senderTag(ctx: SlackInboundMessageContext, userId: string): Promise<string> {
   return (await profile(ctx, userId)).tag;
 }
@@ -68,6 +84,9 @@ async function profile(ctx: SlackInboundMessageContext, userId: string): Promise
     };
     const profile = data.user?.profile ?? {};
     const name = profile.display_name || profile.real_name || data.user?.name || userId;
+    rememberName(profile.display_name, userId);
+    rememberName(profile.real_name, userId);
+    rememberName(data.user?.name, userId);
     const tag = `[sender: ${userId} · ${name} · ${role}${profile.pronouns ? ` · pronouns: ${profile.pronouns}` : ""}]`;
     const entry = { tag, name, fetchedAt: Date.now() };
     profileCache.set(userId, entry);
@@ -541,7 +560,7 @@ export const nativeStreaming = defineSlackRenderer({
           };
       }
       if (!stream) return next();
-      stream.text += delta;
+      stream.text += mentioned(delta);
       if (!state.bStreamOff && slack.channelId) {
         const call = (op: string, body: unknown) => slackCall((o, b) => slack.request(o, b), op, body);
         const sendStarted = Date.now();
@@ -663,7 +682,7 @@ export const nativeStreaming = defineSlackRenderer({
       // The turn's message is finished here: a later model or call event must not open another.
       if (turnMessage) state.bTurn = { ...turn!, closed: true };
       const { slack } = ctx.channel;
-      const text = typeof event.data.value === "string" ? event.data.value : stream.text;
+      const text = mentioned(typeof event.data.value === "string" ? event.data.value : stream.text);
       const streamed = stream.text.slice(0, stream.sent);
       if (!stream.native) {
         const plan = stepPlan(ctx, eventTurnId(event, ctx.view), true);
