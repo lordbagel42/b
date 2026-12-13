@@ -93,7 +93,7 @@ function harness(over: { fileThrows?: boolean; noticeThrows?: boolean; claimed?:
     file: async (report: Record<string, unknown>) => {
       calls.file = report;
       if (over.fileThrows) throw new Error("the webhook is down");
-      return "r_abc123";
+      return { id: "r_abc123", delivered: "b" as const };
     },
     read: async () => ({ content: { type: "text", text: "the printer is on fire" }, createdAt: "2026-12-11T03:12:45.000Z" }),
     notice: async (_target: unknown, text: string) => {

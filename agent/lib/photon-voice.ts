@@ -17,7 +17,7 @@ import { STT_MODEL, cleanTranscript } from "./voice-audio.js";
 
 // Photon's own attachment ceiling is 25 MB; a voice note is a few hundred KB. Anything bigger is a
 // music file or a video, and paying to transcribe that is not what this is for.
-const MAX_BYTES = 20 * 1024 * 1024;
+export const MAX_BYTES = 20 * 1024 * 1024;
 
 // eve stops waiting for a channel handler after 30 seconds, and this runs before the turn exists.
 const TIMEOUT_MS = 15_000;
@@ -36,9 +36,11 @@ export type AudioFile = {
   load?: () => Promise<Uint8Array | null>;
 };
 
-/** True for a file that is audio, by its type or by the extension on its name. */
+/** True for a file that is audio, by its type, or by the extension on its name when the type says nothing. */
 function isAudio(file: AudioFile): boolean {
-  if (file.mimeType?.toLowerCase().startsWith("audio/")) return true;
+  const type = file.mimeType?.toLowerCase() ?? "";
+  if (type.startsWith("audio/")) return true;
+  if (type && type !== "application/octet-stream") return false;
   return /\.(ogg|opus|m4a|mp4|mp3|wav|caf|aac|amr|webm)$/i.test(file.name ?? "");
 }
 

@@ -264,13 +264,14 @@ async function nameAttachments(message: Message) {
 // own transcript when the sender's platform made one, and b's transcription (Fish Audio, free) when it
 // didn't. A note b can't read still arrives, described, rather than as an opaque file.
 async function audioContext(message: Message): Promise<string> {
-  const { audioNote, describeAudio, transcribeAudio } = await import("../lib/photon-voice.js");
+  const { MAX_BYTES, audioNote, describeAudio, transcribeAudio } = await import("../lib/photon-voice.js");
   const files = (message.attachments ?? []).map((attachment) => ({
     attachmentId: (attachment.fetchMetadata as { attachmentId?: string } | undefined)?.attachmentId,
     kind: "audio" as const,
     mimeType: attachment.mimeType,
     name: attachment.name,
-    ...(attachment.fetchData && {
+    // Too big to transcribe: don't download it at all.
+    ...(attachment.fetchData && !((attachment.size ?? 0) > MAX_BYTES) && {
       load: async () => {
         const data = await attachment.fetchData?.().catch(() => null);
         return data ? new Uint8Array(data) : null;
@@ -297,7 +298,12 @@ async function handle(platform: PhotonPlatform, thread: Thread, message: Message
   const quoted = parentId ? await replyContext(parentId, raw.receivedBy?.id ?? "") : "";
   // What a voice note said, if this is one. Read after the attachments are named, so a note whose
   // type had to be sniffed is recognised as audio.
-  const heard = await audioContext(message).catch(() => "");
+  // One deadline over the download and the transcription, so a slow file can't push send() past eve's
+  // 30s wait for this handler.
+  const heard = await Promise.race([
+    audioContext(message).catch(() => ""),
+    new Promise<string>((resolve) => setTimeout(() => resolve(""), 10_000).unref?.()),
+  ]);
   const header = [quoted, heard].filter(Boolean).join("\n");
   const content = messageContentOf(message);
   await send(header ? (typeof content === "string" ? `${header}\n${content}` : [{ type: "text" as const, text: header }, ...content]) : content, {

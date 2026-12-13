@@ -102,7 +102,7 @@ async function readMessage(messageId: string) {
   try {
     const response = await photon("GET", `/messages/${messageId}`);
     if (!response.ok) return undefined;
-    return (await response.json()) as { content?: unknown; createdAt?: string };
+    return (await response.json()) as { content?: unknown; createdAt?: string; sentBy?: { handle?: string } };
   } catch {
     return undefined;
   }
@@ -130,10 +130,11 @@ export async function handlePhotonBugReaction(input: {
   claim?: (platform: string, messageId: string) => Promise<boolean>;
   finish?: (platform: string, messageId: string, reportId: string | null) => Promise<void>;
   file?: typeof submitReport;
-  read?: (messageId: string) => Promise<{ content?: unknown; createdAt?: string } | undefined>;
+  read?: (messageId: string) => Promise<{ content?: unknown; createdAt?: string; sentBy?: { handle?: string } } | undefined>;
   notice?: (target: ReactedMessage, text: string) => Promise<void>;
 }): Promise<PhotonBugResult> {
-  const target = bugReactionTarget(input.event, input.owner ?? isPhotonOwner);
+  const owner = input.owner ?? isPhotonOwner;
+  const target = bugReactionTarget(input.event, owner);
   if (!target) return { status: "ignored", reason: "not the owner adding a 🐛 reaction to a WhatsApp or iMessage message" };
 
   // The Slack reaction's table, keyed by platform and message id: one row per message, so a Photon
@@ -149,7 +150,8 @@ export async function handlePhotonBugReaction(input: {
   const message = await read(target.messageId);
   let reportId: string;
   try {
-    reportId = await file({
+    const sender = message?.sentBy?.handle;
+    ({ id: reportId } = await file({
       kind: "bug",
       title: reactionTitle(target, message),
       details: reactionDetails(target, message),
@@ -158,7 +160,9 @@ export async function handlePhotonBugReaction(input: {
       auth: photonAuth(target.platform, target.handle),
       idempotencyKey: `bug-reaction:${target.platform}:${target.messageId}`,
       where: { source: `${target.platform} 🐛 reaction`, spaceId: target.spaceId, messageId: target.messageId },
-    });
+      // As on Slack: a 🐛 on someone else's message (b's own reply, a guest in a group) asks first.
+      reactionFromOwner: !!sender && owner(target.platform, sender),
+    }));
   } catch (error) {
     // Not filed, so give the claim back: a later tapback on the same message can try again.
     await finish(target.platform, target.messageId, null).catch(() => undefined);
