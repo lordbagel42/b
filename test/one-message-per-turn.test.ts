@@ -200,3 +200,58 @@ test("reasoning shows as a thinking row while it streams, in the turn's one mess
   assert.equal(run.state.bThinking, null);
   assert.equal(run.opened().length, 1, "still one message");
 });
+
+test("a step message near Slack's 10-minute stream limit is closed and the list carries on in a new one", async () => {
+  const run = harness(viewForTurn(TURN, false));
+  await run.fire("model.settled", {});
+  assert.equal(run.opened().length, 1);
+  const old = Date.now() - 6 * 60_000;
+  run.state.bTurn.openedAt = old;
+  run.state.bStream.openedAt = old;
+
+  await run.fire("call.started", {});
+  const stops = run.sent.filter((one) => one.op === "chat.stopStream");
+  assert.deepEqual(
+    stops.map((one) => one.body.ts),
+    ["1700000000.00021"],
+    "the old message is finished",
+  );
+  assert.equal(run.opened().length, 2, "and the steps go on in a new one");
+  assert.equal(run.state.bTurn.ts, "1700000000.00022");
+
+  // The new message counts its own time, so the next refresh appends to it instead of rotating again.
+  await run.fire("call.settled", {});
+  assert.equal(run.opened().length, 2);
+  assert.equal(run.sent.at(-1)!.op, "chat.appendStream");
+  assert.equal(run.sent.at(-1)!.body.ts, "1700000000.00022");
+});
+
+test("a reply past Slack's 12,000-character stream limit carries on in a new message, once", async () => {
+  const run = harness();
+  const first = "here is the long answer.\n";
+  const long = "x".repeat(10_980);
+  await run.fire("content.delta", { partId: "p", kind: "text", delta: first, phase: "reply" });
+  assert.equal(run.opened().length, 1);
+
+  run.state.bStream.lastAt = 0;
+  await run.fire("content.delta", { partId: "p", delta: long });
+  assert.deepEqual(
+    run.sent.filter((one) => one.op === "chat.stopStream").map((one) => one.body.ts),
+    ["1700000000.00021"],
+  );
+  assert.equal(run.opened().length, 2);
+  assert.equal(JSON.stringify(run.opened()[1]!.body).includes(first), false, "the new message starts with the unseen text only");
+  assert.ok(JSON.stringify(run.opened()[1]!.body).includes(long));
+
+  // The new message measures only its own text: a small delta appends, it doesn't rotate again.
+  run.state.bStream.lastAt = 0;
+  await run.fire("content.delta", { partId: "p", delta: " done." });
+  assert.equal(run.opened().length, 2);
+  assert.equal(run.sent.at(-1)!.op, "chat.appendStream");
+
+  await run.fire("content.completed", { partId: "p", kind: "text", value: `${first}${long} done.`, phase: "reply" });
+  const last = run.sent.at(-1)!;
+  assert.equal(last.op, "chat.stopStream", "the reply ends in its own message, without rewriting it");
+  assert.equal(last.body.ts, "1700000000.00022");
+  assert.equal(run.sent.filter((one) => one.op === "chat.update").length, 0);
+});
