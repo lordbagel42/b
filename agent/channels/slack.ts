@@ -11,6 +11,7 @@ import { SessionNotActiveError } from "eve/sessions";
 import { finishReply, markReply, type ReplyClock } from "../lib/performance";
 
 import { ownerSlackId as ownerId, repliesAllowed, slackAuth } from "../lib/owner";
+import { overCap, spendReport } from "../lib/quota";
 import { handleBugReaction } from "../lib/bug-reaction";
 import { handleSaveReaction, handleSaveShortcut } from "../lib/save-reaction";
 import { nameSatelliteField } from "../lib/approval-card";
@@ -46,6 +47,9 @@ import { wakeWorkers } from "../lib/worker-delivery";
 // Sent when someone outside the allowlist pings b: no session, no model tokens.
 const GATED_REPLY = "hey! b only replies to the owner these days. nothing personal, they're just expensive to poke :wave:";
 
+const OVER_CAP = "sorry, you've hit today's limit for talking to b. it resets at midnight UTC.";
+// Owner-only: today's model spend per Slack user (lib/quota.ts).
+const SPEND = /^\s*\/?spend(?:\s+today)?\s*[.?]?\s*$/i;
 const RESET = /^\s*\/?reset\s*$/i;
 // Owner-only bail-out: "leave", "leave thread", "leave this thread", "stop listening", with or
 // without a leading slash and trailing punctuation. Whole-message only.
@@ -234,6 +238,14 @@ export async function accept(ctx: SlackInboundMessageContext, message: SlackMess
   if (!addressed && !(await ctx.isSubscribed()) && !(await followedThread(ctx, message))) return null;
   if (!repliesAllowed(userId)) {
     if (addressed && !ctx.edit) await ctx.thread.post(GATED_REPLY);
+    return null;
+  }
+  if (await overCap(userId)) {
+    if (addressed && !ctx.edit) await ctx.thread.post(OVER_CAP);
+    return null;
+  }
+  if (addressed && !ctx.edit && userId === ownerId && SPEND.test(message.text)) {
+    await ctx.thread.post(await spendReport());
     return null;
   }
   const key = `${message.channelId}:${message.threadTs || message.ts}`;
