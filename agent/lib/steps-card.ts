@@ -24,7 +24,7 @@ import {
 } from "eve/events";
 import type { BlockKitBlock } from "eve/channels/slack";
 
-import { clip, titleFor } from "./step-labels.js";
+import { clip, hideSecrets, titleFor } from "./step-labels.js";
 
 export type StepStatus = "pending" | "in_progress" | "complete" | "error";
 
@@ -49,6 +49,8 @@ export interface StepCall {
   input?: unknown;
   output?: unknown;
   error?: { message?: string };
+  /** Why a cancelled or rejected call ended, when eve says. */
+  reason?: string;
 }
 
 const flatten = (text: string) => text.trim().replace(/\s+/g, " ");
@@ -86,6 +88,9 @@ export function resultLine(call: StepCall): string | undefined {
     const message = typeof call.error.message === "string" ? flatten(call.error.message) : "";
     return clipLine(message ? `${head(true)}: ${message}` : head(true), 400);
   }
+  // A call that was cancelled or turned down has no error, only the reason it ended.
+  const reason = failedState && typeof call.reason === "string" ? flatten(call.reason) : "";
+  if (reason) return clipLine(`${head(true)}: ${reason}`, 400);
 
   const output = call.output;
 
@@ -135,14 +140,14 @@ function redact(value: unknown): unknown {
       Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, SECRET_KEY.test(key) ? "…" : redact(item)]),
     );
   }
-  return value;
+  return typeof value === "string" ? hideSecrets(value) : value;
 }
 
 /** A clipped one-line preview of a call's input for the expanded row, with secrets removed. */
 export function inputPreview(input: unknown): string | undefined {
   if (input === null || input === undefined) return undefined;
   if (typeof input === "string") {
-    const text = flatten(input);
+    const text = flatten(hideSecrets(input));
     return text ? clip(text, 200) : undefined;
   }
   if (typeof input === "object" && Object.keys(input).length === 0) return undefined;

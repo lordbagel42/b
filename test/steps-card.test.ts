@@ -129,6 +129,17 @@ test("resultLine handles errors, plain text, other objects, and no output at all
   assert.equal(resultLine(call({ callId: "n3", startedAt: at(0), endedAt: at(90), output: "slow" })), "Done in 1m 30s: slow");
 });
 
+test("a cancelled or turned-down call says why on its row, and an error still wins", () => {
+  const base = { startedAt: at(0), endedAt: at(3) };
+  assert.equal(
+    resultLine(call({ callId: "c1", state: "cancelled", ...base, reason: "the owner\nstopped it" })),
+    "Failed in 3s: the owner stopped it",
+  );
+  assert.equal(resultLine(call({ callId: "r1", state: "rejected", reason: "approval declined" })), "Failed: approval declined");
+  assert.equal(resultLine(call({ callId: "e1", state: "cancelled", reason: "turn ended", error: { message: "boom" } })), "Failed: boom");
+  assert.equal(resultLine(call({ callId: "d1", ...base, reason: "not a failure" })), "Done in 3s");
+});
+
 test("resultLine clips long output and says so", () => {
   const line = resultLine(call({ callId: "long", startedAt: at(0), endedAt: at(3), output: "x".repeat(500) }));
   assert.ok(line);
@@ -155,6 +166,12 @@ test("inputPreview redacts secrets at any depth and clips to 200", () => {
   assert.equal(long.length, 200);
   assert.ok(long.endsWith("…"));
   assert.equal(inputPreview("  a\n  b  "), "a b");
+
+  // A credential under an innocent key, or in a bare string, is known by its shape.
+  const token = ["ghp", "_", "a1B2c3D4e5F6g7H8i9J0"].join("");
+  const shaped = inputPreview({ command: `GH_TOKEN=${token} gh pr list` });
+  assert.ok(shaped && !shaped.includes(token) && shaped.includes("gh pr list"), shaped);
+  assert.equal(inputPreview(`use ${token}`), "use …");
 });
 
 test("inputPreview returns undefined for empty inputs", () => {
