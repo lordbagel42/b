@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { createPostgresState } from "@chat-adapter/state-pg";
 import { createPhotonAdapter, type PhotonMessage, type PhotonThreadId } from "@photon-ai/chat-adapter";
 import type { Adapter, Message, Thread } from "chat";
@@ -220,10 +221,12 @@ async function noteChat(platform: PhotonPlatform, thread: Thread, message: Messa
 // known header), so look again a few times before giving up.
 async function nameAttachments(message: Message) {
   const { isVague, sniff } = await import("../lib/sniff.js");
+  const unreadable = new Set<unknown>();
   await Promise.all(
     (message.attachments ?? []).map(async (attachment) => {
       if (!isVague(attachment.mimeType) || !attachment.fetchData) return;
       const id = (attachment.fetchMetadata as { attachmentId?: string } | undefined)?.attachmentId;
+      let last: Uint8Array | null = null;
       for (const waitMs of [0, 2000, 4000, 8000]) {
         await new Promise((resolve) => setTimeout(resolve, waitMs));
         const info = id
@@ -233,6 +236,7 @@ async function nameAttachments(message: Message) {
           : undefined;
         const data = await attachment.fetchData().catch(() => null);
         const bytes = data && new Uint8Array(data);
+        last = bytes ?? last;
         const found = bytes ? sniff(bytes) : undefined;
         const type = found?.type ?? (bytes || isVague(info?.contentType) ? undefined : info?.contentType);
         console.log(`photon_attachment ${JSON.stringify({ id, waitMs, info, bytes: bytes?.length, sniffed: found?.type })}`);
@@ -245,8 +249,15 @@ async function nameAttachments(message: Message) {
         });
         return;
       }
+      // A plain text file has no header either, but encrypted bytes are never valid UTF-8.
+      if (last && !isUtf8(last)) unreadable.add(attachment);
     }),
   );
+  // Still encrypted after every look: Photon never decrypted it. Junk bytes only confuse the model,
+  // so say what happened instead.
+  if (!unreadable.size) return;
+  message.attachments = message.attachments.filter((attachment) => !unreadable.has(attachment));
+  message.text = `${message.text ?? ""}\n[${unreadable.size === 1 ? "A file or voice note" : `${unreadable.size} files or voice notes`} in this message arrived still encrypted from WhatsApp and can't be opened. Ask them to send it again.]`.trim();
 }
 
 async function handle(platform: PhotonPlatform, thread: Thread, message: Message) {
