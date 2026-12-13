@@ -34,6 +34,19 @@ function turnLines(messages: readonly Message[], turn: { id: string; input: read
   );
 }
 
+// the turn text usage matching may read: eve framework and memory messages stay out, because a snippet echoed back by the injected recall block is not evidence the model used it, while tool calls and their outputs are evidence.
+function turnText(messages: readonly Message[], turn: { id: string; input: readonly unknown[] }) {
+  let start = messages.findIndex((m) => m.metadata?.["eve.turn"] === turn.id);
+  if (start < 0) start = Math.max(0, messages.lastIndexOf(turn.input[0] as Message));
+  const kept = messages
+    .slice(start)
+    .filter(
+      (m) =>
+        (m.role === "user" && (m.kind === undefined || m.kind === "user")) || m.role === "assistant" || m.role === "tool",
+    );
+  return JSON.stringify(kept).slice(0, 50_000);
+}
+
 type Caller = Parameters<typeof isScheduleAuth>[0];
 
 // "Texting you on WhatsApp now", "moving this to iMessage", "I'll send it": a message b says it's sending.
@@ -179,7 +192,13 @@ async function relevantNotes(
   files: { path: string; sha: string }[],
   sessionId: string,
   signal: AbortSignal,
-  opts: { queryEmbedding?: QueryEmbedding; phraseLookup?: Promise<Phrase | null>; phases?: RecallPhases },
+  opts: {
+    queryEmbedding?: QueryEmbedding;
+    phraseLookup?: Promise<Phrase | null>;
+    phases?: RecallPhases;
+    operationId?: string;
+    app?: string;
+  },
 ) {
   const { recallable, relevantFor } = await import("../lib/recall");
   const searchable = files.filter((file) => recallable(file.path));
@@ -190,6 +209,12 @@ async function relevantNotes(
     queryEmbedding: opts.queryEmbedding,
     phraseLookup: opts.phraseLookup,
     phases: opts.phases,
+    onPicked: (chunks) => {
+      void (async () => {
+        const { recordInjected } = await import("../lib/recall-use");
+        await recordInjected({ operationId: opts.operationId, sessionId, app: opts.app, chunks });
+      })().catch(() => {});
+    },
   });
 }
 
@@ -295,6 +320,8 @@ async function recall(
   turnId?: string,
   privateApp?: string,
   plain?: string | null,
+  operationId?: string,
+  app?: string,
 ) {
   const startedAt = Date.now();
   const phases: RecallPhases = {};
@@ -321,7 +348,10 @@ async function recall(
         signal,
       ),
       said
-        ? bounded(relevantNotes(said, files, sessionId, optional, { queryEmbedding, phraseLookup, phases }), signal).catch(
+        ? bounded(
+            relevantNotes(said, files, sessionId, optional, { queryEmbedding, phraseLookup, phases, operationId, app }),
+            signal,
+          ).catch(
             (error) => `Matching notes couldn't load: ${(error as Error).message}`,
           )
         : "No matching notes for this message.",
@@ -404,7 +434,17 @@ const provider = defineMemoryProvider({
             : null;
         const space = ctx.conversation?.space?.id ?? "";
         const oneOnOne = app !== "slack" || /^slack:[^:]+:D/.test(space);
-        const messages = await recall(signal, said, ctx.session.id, guest, ctx.turn?.id, oneOnOne ? app : undefined, plain);
+        const messages = await recall(
+          signal,
+          said,
+          ctx.session.id,
+          guest,
+          ctx.turn?.id,
+          oneOnOne ? app : undefined,
+          plain,
+          ctx.operationId,
+          appOf(caller),
+        );
         if (!messages) return { messages: cleared("Recall skipped for this turn.") };
         // In a long session SOUL.md sits under hundreds of thousands of tokens of tool output and
         // reports, and replies drift into a flat assistant register. Its voice section rides along
@@ -445,6 +485,14 @@ const provider = defineMemoryProvider({
         },
         ctx.abortSignal,
       );
+      void (async () => {
+        const { recordUsed } = await import("../lib/recall-use");
+        await recordUsed({
+          operationId: ctx.operationId,
+          sessionId: ctx.session.id,
+          text: turnText(ctx.messages as Message[], ctx.turn),
+        });
+      })().catch((error) => console.error("recall use check failed", error));
       await flagUnsentPromise(ctx).catch((error) => console.error("unsent-promise check failed", error));
       await learn(ctx).catch((error) => console.error("learning an ability failed", error));
     },
@@ -765,6 +813,27 @@ const provider = defineMemoryProvider({
         }),
         async execute(input) {
           return transcripts.logWindow({ sessionId: input.sessionId, from: input.from, to: input.to, limit: input.limit });
+        },
+      }),
+
+      recall_stats: defineTool({
+        description:
+          "Show which recalled note lines turns actually used, from the usage record over injected lines seen at least twice. Use top to find pointers worth keeping, bottom to find lines that get injected but never used.",
+        inputSchema: z.object({
+          direction: z.enum(["top", "bottom"]),
+          limit: z.number().int().min(1).max(50).default(10),
+        }),
+        async execute(input) {
+          const { stats } = await import("../lib/recall-use");
+          const rows = await stats({ direction: input.direction, limit: input.limit });
+          const header = input.direction === "top" ? "Recall use, most used first:" : "Recall use, least used first:";
+          if (!rows.length) return `${header}\nNo recalled note lines have been injected at least twice yet.`;
+          const lines = rows.map((row) => {
+            const snippet = row.snippet.replace(/^-+\s*/, "");
+            const shown = snippet.length > 80 ? `${snippet.slice(0, 80)}...` : snippet;
+            return `${row.path}:${row.line}  ${row.used}/${row.injected} used (${Math.round(row.rate * 100)}%)  - ${shown}`;
+          });
+          return [header, ...lines].join("\n");
         },
       }),
 
