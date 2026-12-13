@@ -1,0 +1,16 @@
+[Unit]
+Description=b canvas server (Inspiron wall display second view)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/b-canvas/server.py
+Restart=always
+RestartSec=3
+# Logs go to the journal (stdout/stderr). No dependency on, or from, kiosk.service
+# or b-speaker.service: mission control is the boot view with or without this unit.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

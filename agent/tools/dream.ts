@@ -3,6 +3,7 @@ import { defineDynamic, defineWorkflowTool } from "eve/tools";
 import { z } from "zod";
 
 import type { TranscriptWindow } from "../lib/dream.js";
+import { readDream } from "../lib/dream-reader.js";
 import { isOwner } from "../lib/owner.js";
 
 // The dream reads through a separate model on purpose. Thinking about a conversation and reading a
@@ -26,6 +27,7 @@ function briefFor(window: TranscriptWindow, opts: { deep: boolean }) {
     opts.deep
       ? "This is the deep pass: be thorough, and prefer completeness over brevity."
       : "This is a routine pass: report only what a note would still say in a month.",
+    "Copy the place and session IDs from each cited line. If nothing qualifies, reply 'No durable findings.'",
     "",
     "--- TRANSCRIPT ---",
     window.text,
@@ -36,8 +38,8 @@ const dream = defineWorkflowTool({
   description:
     "Read a long stretch of your own conversations and get back what belongs in long-term memory. Use it in the dream: " +
     "it hands the whole window to a long-context reader (SubQ Savant) instead of paging through it a few hundred lines at a time. " +
-    "Results come back as findings — new facts, likely corrections, contradictions, patterns — which you then apply with your memory tools. " +
-    "Pass since as the last cursor and maxChars 0 for the default budget (~1.4M tokens), or a big number for a deep pass.",
+    "Results come back as findings (new facts, likely corrections, contradictions, patterns), which you then apply with your memory tools. " +
+    "Pass since as the last cursor and maxChars 0 for the default budget. Scheduled runs select the daily lookback automatically.",
   // All required: DeepSeek drops optional arguments. Empty string / 0 means "not given".
   inputSchema: z.object({
     since: z.string().describe('ISO time to read from, such as "2026-12-09T05:00:00Z". "" means the beginning of the record.'),
@@ -54,34 +56,44 @@ const dream = defineWorkflowTool({
     "use workflow";
     const first = await receive();
     const since = first.input.since.trim() || "2000-01-01T00:00:00Z";
-    const pack = await gather(since, first.input.until, first.input.maxChars);
-    if (!pack.lines) {
-      ctx.reply({ lines: 0, through: pack.through, report: "", note: "Nothing was said in that window." });
-      return;
-    }
-
-    const reader = ctx.agent("dreamer");
-    const response = await reader.send(briefFor(pack, { deep: pack.truncated || pack.tokens > 700_000 }), {
-      signal: first.abortSignal,
-    });
-    const { status, reply, error } = await response.result();
-    ctx.reply({
-      lines: pack.lines,
-      tokens: pack.tokens,
-      through: pack.through,
-      truncated: pack.truncated,
-      status,
-      ...(error ? { error: error.message } : {}),
-      report: reply ?? "",
-    });
+    const { pack, lagAlert, run, deepDay, deep } = await gather(
+      since,
+      first.input.until,
+      first.input.maxChars,
+      first.callId,
+      ctx.session.auth.current,
+    );
+    const result = await readDream(
+      pack,
+      async (window, model) => {
+        const reader = model ? ctx.agent("dreamer", { model }) : ctx.agent("dreamer");
+        const response = await reader.send(briefFor(window, { deep }), { signal: first.abortSignal });
+        const { status, reply, error } = await response.result();
+        return status === "completed" && !error ? (reply ?? null) : null;
+      },
+      first.abortSignal,
+    );
+    if (run) await stage(run, result.status === "completed" && result.truncated ? "partial" : result.status, result.through, deepDay);
+    ctx.reply({ ...result, run, lagAlert, deep, tokens: pack.tokens });
   },
 });
 
 /** Reading the transcripts is a database trip, so it runs as a step — the only door to pg. */
-async function gather(since: string, until: string, maxChars: number): Promise<TranscriptWindow> {
+async function gather(since: string, until: string, maxChars: number, callId: string, auth: Parameters<typeof isScheduleAuth>[0]) {
   "use step";
-  const { readWindow } = await import("../lib/dream.js");
-  return readWindow({ since, until: until.trim() || null, maxChars });
+  const run = isScheduleAuth(auth) ? callId : null;
+  const { readWindow, DEEP_MAX_CHARS } = await import("../lib/dream.js");
+  const { startDream } = await import("../lib/dream-progress.js");
+  const start = run ? await startDream(since, run) : { since, maxChars, lagAlert: null, deepDay: null };
+  const pack = await readWindow({ since: start.since, until: run ? null : until.trim() || null, maxChars: start.maxChars });
+  const deep = run ? !!start.deepDay : maxChars >= DEEP_MAX_CHARS || pack.truncated || pack.tokens > 700_000;
+  return { pack, lagAlert: start.lagAlert, run, deepDay: start.deepDay, deep };
+}
+
+async function stage(run: string, status: string, through: string, deepDay: string | null) {
+  "use step";
+  const { stageDream } = await import("../lib/dream-progress.js");
+  await stageDream(run, status, through, deepDay);
 }
 
 // Only the owner, and the dream's own schedule, may spend a huge context window on this.

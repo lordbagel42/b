@@ -1,8 +1,6 @@
-// A live log of each Satellite helper, posted in the Slack thread that started it as Slack's native
-// plan card, the one eve uses for tasks: one row per command the helper runs, with its result, and
-// what it's thinking while it works. eve's task card shows nothing from inside a task, so without
-// this a helper is a black box until it finishes.
+// One persistent Slack message per helper job, edited as tool events arrive.
 import { db } from "./db.js";
+import { activityName, activityResult } from "./satellite-card.js";
 
 type Job = "working" | "completed" | "failed" | "cancelled";
 
@@ -21,12 +19,13 @@ interface Helper {
 
 interface Entry {
   id: string;
-  kind: "thought" | "tool" | "note";
+  kind: "activity" | "note" | "tool" | "thought";
   text: string;
   started_at: Date;
   finished_at: Date | null;
   failed: boolean | null;
   output: string | null;
+  exit_code: number | null;
 }
 
 const pool = () =>
@@ -57,7 +56,8 @@ const pool = () =>
       failed boolean
     );
     create unique index if not exists satellite_trace_key on satellite_trace (call_id, key);
-    alter table satellite_trace add column if not exists output text;`,
+    alter table satellite_trace add column if not exists output text;
+    alter table satellite_trace add column if not exists exit_code integer;`,
   );
 
 /**
@@ -66,13 +66,7 @@ const pool = () =>
  * `slackThreadId` is a Chat SDK thread ID, as slackThreadId() returns it. Running it again for the
  * same job, as a retried step does, posts nothing new.
  */
-export async function openLive(
-  callId: string,
-  jobCallId: string,
-  satellite: string,
-  task: string,
-  slackThreadId: string | null,
-) {
+export async function openLive(callId: string, jobCallId: string, satellite: string, slackThreadId: string | null) {
   try {
     const db = await pool();
     const [, channel, threadTs] = slackThreadId?.split(":") ?? [];
@@ -80,20 +74,32 @@ export async function openLive(
       `insert into satellite_helper (call_id, job_call_id, satellite, title, job, trace_from, slack_channel)
          values ($1, $2, $3, $4, 'working', (select coalesce(max(id), 0) from satellite_trace where call_id = $1), $5)
        on conflict (call_id) do update set job_call_id = $2, title = $4, job = 'working', job_started_at = now(),
-         job_ended_at = null, trace_from = (select coalesce(max(id), 0) from satellite_trace where call_id = $1), slack_ts = null
+         job_ended_at = null, trace_from = (select coalesce(max(id), 0) from satellite_trace where call_id = $1), slack_channel = $5, slack_ts = null
          where satellite_helper.job_call_id <> $2`,
-      [callId, jobCallId, satellite, headline(task), channel ?? null],
+      [callId, jobCallId, satellite, "Satellite helper", channel ?? null],
     );
     const helper = await getHelper(callId);
-    if (!helper?.slack_channel || helper.slack_ts) return;
+    if (!helper?.slack_channel || helper.slack_ts || helper.job !== "working" || helper.job_call_id !== jobCallId) return;
+    const view = render(helper, []);
     const posted = await slack("chat.postMessage", {
       channel: helper.slack_channel,
       ...(threadTs && { thread_ts: threadTs }),
-      ...render(helper, []),
+      ...view,
       unfurl_links: false,
       unfurl_media: false,
     });
-    if (posted.ts) await db.query(`update satellite_helper set slack_ts = $2 where call_id = $1`, [callId, posted.ts]);
+    if (posted.ts) {
+      await db.query(`update satellite_helper set slack_ts = $2 where call_id = $1 and job_call_id = $3`, [callId, posted.ts, jobCallId]);
+      // The live log is a message b's account posts into the thread outside any turn. Later updates
+      // only edit it, so the record keeps the line it opened with (lib/slack-outbound.ts).
+      const { rememberPost } = await import("./slack-outbound.js");
+      await rememberPost({
+        threadId: `slack:${helper.slack_channel}:${threadTs ?? ""}`,
+        ts: posted.ts,
+        text: `${view.text} (a Satellite helper's live log in this thread; it updates as the helper works)`,
+        source: "a Satellite helper's live log",
+      });
+    }
   } catch (error) {
     console.warn("satellite live log: couldn't open", error);
   }
@@ -105,21 +111,15 @@ export async function openLive(
  */
 export async function closeLive(callId: string, job: Exclude<Job, "working">) {
   const db = await pool();
-  await db.query(`update satellite_helper set job = $2, job_ended_at = coalesce(job_ended_at, now()) where call_id = $1`, [
-    callId,
-    job,
-  ]);
-  // A command the helper left running when its turn ended is over too.
-  await db.query(`update satellite_trace set finished_at = now() where call_id = $1 and kind = 'tool' and finished_at is null`, [
-    callId,
-  ]);
+  await db.query(`update satellite_helper set job = $2, job_ended_at = coalesce(job_ended_at, now()) where call_id = $1`, [callId, job]);
+  // Don't invent a successful exit for a tool whose settlement never arrived.
   await refresh(callId);
 }
 
 /** Shows guidance b sent the running helper. */
-export async function noteLive(callId: string, key: string, guidance: string) {
+export async function noteLive(callId: string, key: string) {
   await safely(async () => {
-    await addEntry(callId, key, "note", `b: ${clip(guidance, 300)}`);
+    await addEntry(callId, key, "note", "Guidance sent");
     refreshSoon(callId);
   });
 }
@@ -138,37 +138,26 @@ export async function linkSession(callId: string, sessionId: string) {
   });
 }
 
-/** Records what the helper thought before acting, from one model call's reasoning and narration. */
-export async function thoughtLive(sessionId: string, key: string, text: string) {
+export async function toolStartedLive(sessionId: string, toolCallId: string, tool: string, input: unknown) {
   await safely(async () => {
     const callId = await helperFor(sessionId);
     if (!callId) return;
-    await addEntry(callId, key, "thought", text);
+    await addEntry(callId, toolCallId, "activity", activityName(tool, input));
     refreshSoon(callId);
   });
 }
 
-export async function toolStartedLive(sessionId: string, toolCallId: string, text: string) {
-  await safely(async () => {
-    const callId = await helperFor(sessionId);
-    if (!callId) return;
-    await addEntry(callId, toolCallId, "tool", text);
-    refreshSoon(callId);
-  });
-}
-
-/** `output` is a one-line result, such as a command's last line of output. */
-export async function toolSettledLive(sessionId: string, toolCallId: string, failed: boolean, output: string | null) {
+export async function toolSettledLive(sessionId: string, toolCallId: string, outcome: string, raw: unknown, error: unknown) {
   await safely(async () => {
     const callId = await helperFor(sessionId);
     if (!callId) return;
     const db = await pool();
-    await db.query(`update satellite_trace set finished_at = now(), failed = $3, output = $4 where call_id = $1 and key = $2`, [
-      callId,
-      toolCallId,
-      failed,
-      output,
-    ]);
+    const result = activityResult(outcome, raw, error);
+    await db.query(
+      `update satellite_trace set finished_at = now(), failed = $3, output = $4, exit_code = $5
+       where call_id = $1 and key = $2 and kind = 'activity' and finished_at is null`,
+      [callId, toolCallId, result.failed, result.details, result.exit_code],
+    );
     refreshSoon(callId);
   });
 }
@@ -201,7 +190,7 @@ async function helperFor(sessionId: string) {
   return callId;
 }
 
-async function addEntry(callId: string, key: string, kind: Entry["kind"], text: string) {
+async function addEntry(callId: string, key: string, kind: "activity" | "note", text: string) {
   const db = await pool();
   // Keys come from eve's call and event IDs, so a replayed event doesn't log twice.
   await db.query(`insert into satellite_trace (call_id, key, kind, text) values ($1, $2, $3, $4) on conflict do nothing`, [
@@ -239,82 +228,116 @@ function refreshSoon(callId: string) {
 }
 
 /** Rewrites the message from the database and returns the job state it showed. */
-async function refresh(callId: string) {
+async function refresh(callId: string, request: (method: string, body: Record<string, unknown>) => Promise<unknown> = slack) {
   const helper = await getHelper(callId);
   if (!helper?.slack_channel || !helper.slack_ts) return null;
   const db = await pool();
-  const r = await db.query(`select * from satellite_trace where call_id = $1 and id > $2 order by id`, [
+  const r = await db.query(`select * from satellite_trace where call_id = $1 and id > $2 and kind in ('activity', 'note') order by id`, [
     callId,
     helper.trace_from,
   ]);
-  await slack("chat.update", { channel: helper.slack_channel, ts: helper.slack_ts, ...render(helper, r.rows) });
+  await request("chat.update", { channel: helper.slack_channel, ts: helper.slack_ts, ...render(helper, r.rows) });
   return helper.job;
 }
 
-// Slack's plan block takes up to 50 rows.
-const SHOWN = 30;
+// A refresh re-reads the log, never the device. Match the actual clicked message,
+// not a call ID supplied by a button; follow-ups have their own timestamp.
+export async function handleSatelliteRefresh(
+  action: { user: { id: string }; messageTs?: string },
+  slack: { channelId?: string | null; request: (op: string, body: unknown) => Promise<unknown> },
+) {
+  const { ownerSlackId } = await import("./owner.js");
+  if (!ownerSlackId || action.user.id !== ownerSlackId || !action.messageTs || !slack.channelId) return;
+  const db = await pool();
+  const result = await db.query(`select call_id from satellite_helper where slack_channel = $1 and slack_ts = $2`, [
+    slack.channelId,
+    action.messageTs,
+  ]);
+  const callId = result.rows[0]?.call_id;
+  if (!callId) return;
+  const update = async (op: string, body: Record<string, unknown>) => {
+    if (body.channel === slack.channelId && body.ts === action.messageTs) await slack.request(op, body);
+  };
+  if ((await refresh(callId, update)) === "working" && (await getHelper(callId))?.job !== "working") {
+    await refresh(callId, update);
+  }
+}
 
-/** The message: a plan card with one row per step, and plain text for notifications. */
 export function render(helper: Helper, entries: Entry[], now = Date.now()) {
   const started = new Date(helper.job_started_at).getTime();
   const ended = helper.job_ended_at ? new Date(helper.job_ended_at).getTime() : now;
   const took = duration(ended - started);
-  const steps = entries.filter((e) => e.kind !== "thought");
+  // Legacy tool-only views are still renderable, but refresh never loads their raw
+  // traces, and a new activity log must never mix in old tool output.
+  const kind = entries.some((e) => e.kind === "activity") ? "activity" : "tool";
+  const tools = entries.filter((e) => e.kind === kind);
+  const failures = tools.filter((e) => e.failed);
+  const pending = tools.filter((e) => !e.finished_at);
+  const working = helper.job === "working";
   const status = {
-    working: `working · ${took}`,
-    completed: `done in ${took}`,
-    failed: `failed after ${took}`,
-    cancelled: `stopped after ${took}`,
+    working: "Working",
+    completed: failures.length || pending.length ? "Helper finished with issues" : "Helper finished",
+    failed: "Helper failed",
+    cancelled: "Helper stopped",
   }[helper.job];
-  const title = clip(`${helper.satellite}: ${helper.title} · ${status}`, 150);
-  const tasks = steps.slice(-SHOWN).map((entry) => row(entry, now));
-  const hidden = steps.length - tasks.length;
-  if (hidden > 0) tasks.unshift({ task_id: "earlier", title: `${hidden} earlier steps`, status: "complete" });
-  // While the helper decides its next step, a row says what it's thinking, as eve's status line does.
-  const last = entries.at(-1);
-  if (helper.job === "working" && last?.kind !== "tool") {
-    const thought = last?.kind === "thought" ? last.text : null;
-    tasks.push({ task_id: "thinking", title: "Thinking", status: "in_progress", ...(thought && { details: richText(lastSentence(thought)) }) });
-  }
-  if (tasks.length === 0) tasks.push({ task_id: "starting", title: "Starting", status: helper.job === "working" ? "in_progress" : "complete" });
-  return { text: title, blocks: [{ type: "plan", title, tasks }] };
+  const title = `Satellite · ${helper.satellite} · ${status} · ${took}`;
+  const current = (working ? pending.at(-1) : (failures.at(-1) ?? pending.at(-1))) ?? tools.at(-1);
+  const tasks = current ? [row(current, ended, working)] : [];
+  const totals = [
+    tools.length
+      ? `${tools.length} tool call${tools.length === 1 ? "" : "s"}`
+      : working
+        ? "Waiting for the first tool call"
+        : "No tool calls recorded",
+    failures.length && `${failures.length} failed`,
+    pending.length && `${pending.length} ${working ? "running" : "without results"}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  if (!tasks.length)
+    tasks.push({ task_id: "start", title: totals, status: working ? "in_progress" : helper.job === "completed" ? "complete" : "error" });
+  const plain = (text: string) => ({ type: "plain_text", text });
+  const blocks = [
+    { type: "plan", title, tasks },
+    ...(tools.length ? [{ type: "context", elements: [plain(totals)] }] : []),
+    ...(working ? [{ type: "actions", elements: [{ type: "button", action_id: "sat_refresh", text: plain("Refresh progress") }] }] : []),
+  ];
+  return { text: [title, ...tasks.map(describe), ...(tools.length ? [totals] : [])].join("\n"), blocks };
 }
 
-function row(entry: Entry, now: number) {
-  const id = `s${entry.id}`;
-  if (entry.kind === "note") return { task_id: id, title: clip(entry.text, 80), status: "complete" };
-  const ms = (entry.finished_at ? new Date(entry.finished_at).getTime() : now) - new Date(entry.started_at).getTime();
-  const status = entry.finished_at === null ? "in_progress" : entry.failed ? "error" : "complete";
-  const took = ms >= 1000 ? duration(ms) : null;
-  const head = entry.finished_at === null ? null : entry.failed ? (took ? `Failed after ${took}` : "Failed") : took ? `Done in ${took}` : null;
-  const result = [head, entry.output].filter(Boolean).join(": ");
-  return { task_id: id, title: clip(entry.text, 80), status, ...(result && { output: richText(result) }) };
+function row(entry: Entry, ended: number, working: boolean) {
+  const task_id = `s${entry.id}`;
+  const title = clip(entry.text, 80);
+  const elapsed = duration((entry.finished_at ? new Date(entry.finished_at).getTime() : ended) - new Date(entry.started_at).getTime());
+  if (!entry.finished_at) {
+    if (working) return { task_id, title: `${title} · Running ${elapsed}`, status: "in_progress" };
+    return { task_id, title, status: "error", output: richText(`No result recorded after ${elapsed}`) };
+  }
+  const parts = [`${entry.failed ? "Failed" : "Done"} in ${elapsed}`];
+  if (typeof entry.exit_code === "number") parts.push(`exit ${entry.exit_code}`);
+  if (entry.output) parts.push(entry.output);
+  return { task_id, title, status: entry.failed ? "error" : "complete", output: richText(parts.join(" · ")) };
+}
+
+function describe(task: ReturnType<typeof row>) {
+  return [task.title, task.output?.elements[0].elements[0].text].filter(Boolean).join(" · ");
 }
 
 function richText(text: string) {
-  return { type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: clip(text, 100) }] }] };
+  return { type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: clip(text, 420) }] }] };
+}
+
+function clip(text: string, max: number) {
+  const flat = text.trim().replace(/\s+/g, " ");
+  return flat.length <= max ? flat : `${flat.slice(0, max - 1).trimEnd()}…`;
 }
 
 function duration(ms: number) {
-  const s = Math.max(0, Math.round(ms / 1000));
+  const clamped = Math.max(0, ms);
+  const wholeMs = Math.round(clamped);
+  if (wholeMs < 1000) return `${wholeMs}ms`;
+  const s = Math.round(clamped / 1000);
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
-}
-
-/** The first sentence of a job, short enough for a header. */
-export function headline(task: string) {
-  const first = task.trim().split(/(?<=[.!?])\s|\n/)[0] ?? task;
-  return clip(first, 120);
-}
-
-/** The last sentence of a thought: what the helper is about to do. */
-export function lastSentence(text: string) {
-  const sentences = text.trim().replace(/\s+/g, " ").split(/(?<=[.!?])\s+/).filter((part) => part.length > 3);
-  return sentences.at(-1) ?? text;
-}
-
-export function clip(text: string, max: number) {
-  const flat = text.trim().replace(/\s+/g, " ");
-  return flat.length <= max ? flat : `${flat.slice(0, max - 1).trimEnd()}…`;
 }
 
 async function slack(method: string, body: Record<string, unknown>) {

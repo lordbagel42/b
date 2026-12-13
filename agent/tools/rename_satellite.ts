@@ -25,7 +25,7 @@ export default defineTool({
     const sat = await getSatellite(satellite.trim());
     if (!sat) throw new Error(`No paired Satellite named "${satellite}".`);
     const newName = slug(name.trim());
-    if (!newName) throw new Error("That name slugifies to nothing — use letters, digits and dashes.");
+    if (!newName) throw new Error("That name slugifies to nothing. Use letters, digits and dashes.");
     if (newName === sat.name) {
       return { renamed: false, name: sat.name, hostname: sat.hostname, note: "already called that" };
     }

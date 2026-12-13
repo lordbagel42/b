@@ -154,6 +154,15 @@ def hrule(title):
     return Text(f"── {title} ", style="dim") + Text("─" * 24, style="dim")
 
 
+def offline_status(last_success):
+    if last_success is None:
+        return Text("○ offline · no data yet", "bright_red")
+    seconds = int(time.monotonic() - last_success)
+    minutes, seconds = divmod(seconds, 60)
+    age = f"{minutes}m {seconds:02d}s" if minutes else f"{seconds}s"
+    return Text.assemble(("○ offline", "bright_red"), (f" · updated {age} ago", "bright_yellow"))
+
+
 # ---------------------------------------------------------------- app
 
 
@@ -176,7 +185,7 @@ class MissionControl(App):
     .col { border: round $accent; background: #0d141d; padding: 0 1; height: 1fr; }
     #sys   { border-title-color: #00d7af; }
     #log   { border-title-color: #ffdf5f; }
-    #fleet { border-title-color: #d75fd7; height: 5; }
+    #fleet { border-title-color: #d75fd7; height: auto; min-height: 5; max-height: 50%; }
     #todo  { border-title-color: #ff875f; height: 1fr; }
     #cpu { height: auto; }
     #spark { padding: 0 1; height: 5; }
@@ -210,13 +219,17 @@ class MissionControl(App):
         # live snapshot (fleet / board / events) from b on Vercel
         self.fleet = []
         self.tasks = []
-        self.connected = False
+        self.board_error = None
+        self.connected = None  # linking until the first poll finishes
+        self.last_snapshot = None
+        self.last_board = None
         self.mc_since = None
         self._seen = set()
         self._seen_order = []
         self.pi_rtt = None
         # the "Hey B" speaker on the Inspiron (speaker/ in the b repo)
         self.voice = None
+        self.last_voice = None
 
     # ---------------------------------------------------- compose / mount
     def compose(self) -> ComposeResult:
@@ -295,6 +308,10 @@ class MissionControl(App):
         )
         self.query_one("#hdr-date", Static).update(now.strftime("%a %d %b %Y"))
         self.query_one("#hdr-up", Static).update(f"⏱ up {uptime_str()}")
+        if self.connected is False or self.board_error:
+            self.refresh_state()
+        if self.voice is None and self.last_voice is not None:
+            self.query_one("#voice", Static).update(self.render_voice())
 
     # ---------------------------------------------------- system panel
     def tick_system(self) -> None:
@@ -367,7 +384,9 @@ class MissionControl(App):
         if self.ev_last_epoch:
             age = f"{int(time.time() - self.ev_last_epoch)}s ago"
         last = f" · last {self.ev_last_tag} " if self.ev_last_tag else ""
-        link = (("● live", "bright_green") if self.connected else ("○ offline", "bright_red"))
+        link = Text("● live", "bright_green") if self.connected else offline_status(self.last_snapshot)
+        if self.connected is None:
+            link = Text("… linking to b", "yellow")
         return Text.assemble(
             (f"events: {self.ev_count}", "bright_green"),
             (f"{last} · {age}\n", ""),
@@ -468,18 +487,24 @@ class MissionControl(App):
         sid, secret = self._creds()
         if not sid or not secret:
             self.log_line("SYS", "cannot authenticate: no /etc/b-satellite/config.json")
+            self.connected = False
+            self.refresh_state()
             return
         self.log_line("INIT", "linking to b …")
+
+        def fetch(url):
+            req = urllib.request.Request(url, headers={
+                "x-satellite-id": sid,
+                "x-satellite-secret": secret,
+                "accept": "application/json",
+            })
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return json.loads(r.read().decode())
+
         while True:
             url = MC_URL + (f"?since={self.mc_since}" if self.mc_since else "")
             try:
-                req = urllib.request.Request(url, headers={
-                    "x-satellite-id": sid,
-                    "x-satellite-secret": secret,
-                    "accept": "application/json",
-                })
-                with urllib.request.urlopen(req, timeout=10) as r:
-                    snap = json.loads(r.read().decode())
+                snap = await asyncio.to_thread(fetch, url)
                 self._apply_snapshot(snap)
             except Exception as e:
                 if self.connected:
@@ -497,7 +522,9 @@ class MissionControl(App):
                 f"{len(snap.get('tasks') or [])} open tasks",
             )
         self.fleet = snap.get("fleet") or []
-        self.tasks = snap.get("tasks") or []
+        self.board_error = snap.get("boardError")
+        if not self.board_error:
+            self.tasks = snap.get("tasks") or []
         for ev in snap.get("events") or []:
             key = ev.get("key")
             if not key or key in self._seen:
@@ -510,12 +537,14 @@ class MissionControl(App):
             self._handle_event(ev.get("tag", "SYS"), ev.get("msg", ""), ts)
             if len(ts) >= 19 and (not self.mc_since or ts > self.mc_since):
                 self.mc_since = ts
+        self.last_snapshot = time.monotonic()
+        if not self.board_error:
+            self.last_board = self.last_snapshot
         self.refresh_state()
 
     def refresh_state(self) -> None:
         self.query_one("#fleet", Static).update(self.render_fleet())
         self.query_one("#todo", Static).update(self.render_todo())
-        self.query_one("#res", Static).update(self.render_events())
 
     def live_tick(self) -> None:
         if self.replaying:
@@ -594,6 +623,8 @@ class MissionControl(App):
             out.append(Text.assemble(("   pi ", "dim"), (f"rtt {rtt[1]:.1f}ms", "dim")))
         elif rtt and rtt[0] is False:
             out.append(Text.assemble(("   pi ", "dim"), ("unreachable", "bright_red")))
+        if self.connected is False:
+            out.insert(0, offline_status(self.last_snapshot))
         return Text("\n").join(out)
 
     # ---------------------------------------------------- voice (Inspiron speaker)
@@ -605,6 +636,8 @@ class MissionControl(App):
         while True:
             try:
                 self.voice = await asyncio.to_thread(fetch)
+                if self.voice is not None:
+                    self.last_voice = time.monotonic()
             except Exception:
                 self.voice = None
             self.query_one("#voice", Static).update(self.render_voice())
@@ -614,7 +647,7 @@ class MissionControl(App):
         """What the speaker is doing right now, then the latest lines of the conversation that fit."""
         v = self.voice
         if v is None:
-            return Text.assemble(("○ ", "bright_red"), ("speaker offline", "dim"))
+            return offline_status(self.last_voice)
         mark, colour, label = VOICE_STATES.get(v.get("state"), ("?", "dim", v.get("state", "?")))
         head = Text.assemble((f"{mark} ", colour), (label, f"bold {colour}"))
         if v.get("state") == "listening" and v.get("closes_at"):
@@ -640,9 +673,13 @@ class MissionControl(App):
 
     def render_todo(self) -> Text:
         """NEXT UP is the board: open tasks, most important first."""
-        if not self.tasks:
-            return Text.assemble(("  ○ ", "bright_yellow"), ("board empty", "dim"))
         out = []
+        if self.connected is False or self.board_error:
+            out.append(offline_status(self.last_board))
+        if self.board_error:
+            out.append(Text(f"  ✗ {self.board_error}", "bright_red"))
+        if not self.tasks and self.last_board is not None:
+            out.append(Text.assemble(("  ○ ", "bright_yellow"), ("board empty", "dim")))
         for t in self.tasks[:8]:
             doing = t.get("status") == "doing"
             blocked = t.get("status") == "blocked"

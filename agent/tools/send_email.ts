@@ -63,5 +63,5 @@ const send_email = defineTool({
   },
 });
 
-// Owner powers: the owner, his coding agent, and events (which run as his delegate) can email.
+// Owner powers: the owner, their coding agent, and events (which run as their delegate) can email.
 export default defineDynamic((ctx) => (ctx.session.auth.current?.attributes.role === "owner" ? send_email : null));

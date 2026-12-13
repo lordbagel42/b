@@ -11,8 +11,8 @@ export default defineDynamic((ctx) => {
     ...mcpServers.executor,
     description:
       "Executor (executor.sh): your owner's hub of connected apps, accounts, and MCP servers. Search and call app tools, run JavaScript across apps, and build and deploy new Executor apps.",
-    // Keyed to the owner, not the channel. Vercel Connect still keeps a separate sign-in per
-    // principal, so the owner signs in once on Slack and once on WhatsApp.
+    // Keyed to the owner, not the channel, and signed in as the owner's one subject (mcp-servers.ts),
+    // so a sign-in on any app covers all of them.
     instanceKey: ownerSlackId ?? "owner",
   });
 });

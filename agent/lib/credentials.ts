@@ -13,8 +13,11 @@ export interface Credential {
   description: string;
   /** Hosts the owner agreed to send it to, such as api.github.com or *.example.com. */
   hosts: string[];
-  updatedAt: Date;
-  lastUsedAt: Date | null;
+  /** The owner said uses of this one need no approval (still only to its hosts). */
+  noApproval: boolean;
+  /** ISO strings, so tool output stays JSON. */
+  updatedAt: string;
+  lastUsedAt: string | null;
 }
 
 const db = () =>
@@ -28,7 +31,8 @@ const db = () =>
       created_at timestamptz not null default now(),
       updated_at timestamptz not null default now(),
       last_used_at timestamptz
-    );`,
+    );
+    alter table b_credential add column if not exists no_approval boolean not null default false;`,
   );
 
 function key() {
@@ -56,8 +60,9 @@ const row = (r: any): Credential => ({
   name: r.name,
   description: r.description,
   hosts: r.hosts,
-  updatedAt: r.updated_at,
-  lastUsedAt: r.last_used_at,
+  noApproval: r.no_approval === true,
+  updatedAt: new Date(r.updated_at).toISOString(),
+  lastUsedAt: r.last_used_at ? new Date(r.last_used_at).toISOString() : null,
 });
 
 export async function saveCredential(c: { name: string; description: string; hosts: string[]; value: string }) {
@@ -69,8 +74,21 @@ export async function saveCredential(c: { name: string; description: string; hos
 }
 
 export async function listCredentials() {
-  const r = await (await db()).query(`select name, description, hosts, updated_at, last_used_at from b_credential order by name`);
+  const r = await (await db()).query(`select name, description, hosts, no_approval, updated_at, last_used_at from b_credential order by name`);
   return r.rows.map(row);
+}
+
+export async function setNoApproval(name: string, on: boolean) {
+  const r = await (await db()).query(`update b_credential set no_approval = $2 where name = $1`, [name, on]);
+  return (r.rowCount ?? 0) > 0;
+}
+
+/** True when every named credential exists and is marked approval-free. */
+export async function allApprovalFree(names: string[]) {
+  const unique = [...new Set(names)];
+  if (!unique.length) return false;
+  const r = await (await db()).query(`select count(*)::int n from b_credential where name = any($1) and no_approval`, [unique]);
+  return r.rows[0].n === unique.length;
 }
 
 export async function deleteCredential(name: string) {
@@ -165,4 +183,20 @@ export async function redactAll() {
     // Without the key nothing can have been handed out, so there's nothing to blank out.
     return (text: string) => text;
   }
+}
+
+/**
+ * A connection's bearer token: the environment variable if the deployment sets one, else the stored
+ * credential of the same name, but only when its approved hosts cover the connection's URL. The value
+ * goes into the connection's request headers and never reaches the model.
+ */
+export async function connectionToken(name: string, url: string) {
+  const fromEnv = process.env[name];
+  if (fromEnv) return { token: fromEnv };
+  const stored = await loadCredentials([name]).catch(() => null);
+  const credential = stored?.get(name);
+  if (!credential) throw new Error(`${name} isn't set. Save it with the credentials tool (request, or import a key you hold).`);
+  const host = new URL(url).hostname;
+  if (!hostAllowed(host, credential.hosts)) throw new Error(`${name} isn't approved for ${host}; it may only go to ${credential.hosts.join(", ")}.`);
+  return { token: credential.value };
 }

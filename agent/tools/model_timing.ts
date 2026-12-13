@@ -1,15 +1,23 @@
-import { defineTool } from "eve/tools";
+import { isScheduleAuth } from "eve/schedules";
+import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
+import { isOwner } from "../lib/owner.js";
 
-export default defineTool({
+const timing = defineTool({
   description:
+    "Owner only: omit generationIds for the last 24h of success latency (median and p95 in ms), failures and other outcomes. Slack is turn start to first useful reply including send; send is just that delivery step. " +
     "Look up how fast your own model calls were, by AI Gateway generation ID (gen_…, the gen_ai.generation.id attribute " +
     "on a chat span in your Vercel traces). Returns time to first token, total generation time, token counts, cost, and " +
     "computed tokens per second. Records appear a few seconds after a call finishes.",
   inputSchema: z.object({
-    generationIds: z.array(z.string().regex(/^gen_/)).min(1).max(25),
+    generationIds: z.array(z.string().regex(/^gen_/)).min(1).max(25).optional(),
   }),
   async execute({ generationIds }, ctx) {
+    if (!generationIds) {
+      if (!isOwner(ctx.session.auth.current)) return { error: "Owner only" };
+      const { performanceSummary } = await import("../lib/performance.js");
+      return performanceSummary();
+    }
     const { getVercelOidcToken } = await import("@vercel/oidc");
     const token = await getVercelOidcToken();
     return Promise.all(
@@ -42,4 +50,10 @@ export default defineTool({
       }),
     );
   },
+});
+
+// The optimize schedule uses generation IDs, not the owner's dashboard.
+export default defineDynamic((ctx) => {
+  const caller = ctx.session.auth.current;
+  return caller && (isOwner(caller) || isScheduleAuth(caller)) ? timing : null;
 });

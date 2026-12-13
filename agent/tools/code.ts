@@ -1,3 +1,4 @@
+import { isScheduleAuth } from "eve/schedules";
 import { createWebhook, sleep } from "eve/workflow";
 import { defineDynamic, defineWorkflowTool, type WorkflowStepToolContext } from "eve/tools";
 import { z } from "zod";
@@ -173,6 +174,10 @@ async function check(ctx: WorkflowStepToolContext, run: Run) {
   };
 }
 
-// Workers only: a coding job runs for minutes or hours, and b's own conversations stay free by
-// handing coding to a worker, which waits for fx and checks its work.
-export default defineDynamic((ctx) => (ctx.session.auth.current?.attributes.via === "worker" ? code : null));
+// Workers and scheduled runs only: a coding job runs for minutes or hours, and b's own
+// conversations stay free by handing coding to a worker, which waits for fx and checks its work.
+// A scheduled turn (the optimizer) is background work too, and fixing what it measures is the
+// whole point of it, so it gets the same door.
+export default defineDynamic((ctx) =>
+  ctx.session.auth.current?.attributes.via === "worker" || isScheduleAuth(ctx.session.auth.current) ? code : null,
+);

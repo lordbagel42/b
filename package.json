@@ -1,6 +1,8 @@
 {
   "name": "b",
   "version": "0.0.0",
+  "license": "MIT",
+  "packageManager": "pnpm@12.0.0",
   "type": "module",
   "imports": {
     "#*": "./agent/*",
@@ -12,18 +14,26 @@
     "dev": "eve dev",
     "eval": "eve eval",
     "start": "eve start",
+    "simulate": "node --permission --allow-fs-read=. scripts/simulate.mjs",
+    "verify": "pnpm typecheck && pnpm test && PHOTON_PROJECT_ID=ci-placeholder PHOTON_API_KEY=ci-placeholder POSTGRES_URL=postgres://ci:ci@127.0.0.1:5432/ci pnpm build",
+    "lint": "pnpm dlx oxlint@1.97.0 agent evals repair scripts test satellite huddle",
+    "format": "pnpm dlx prettier@3.10.2 --print-width 140 --write",
+    "format:check": "pnpm dlx prettier@3.10.2 --print-width 140 --check",
     "typecheck": "tsc",
-    "test": "tsx --test test/*.test.ts"
+    "test": "tsx --test test/*.test.ts",
+    "eval:reply-gate": "tsx evals/reply-gate/run.ts"
   },
   "dependencies": {
     "@chat-adapter/slack": "^4.45.0",
     "@chat-adapter/state-pg": "^4.45.0",
+    "@daytona/sdk": "2.12.0",
     "@eve/agent-browser": "^0.4.0",
     "@json-render/chat": "^0.23.2",
     "@json-render/core": "^0.23.2",
     "@modelcontextprotocol/client": "2.5.0",
     "@photon-ai/chat-adapter": "~0.3.0",
     "@vercel/blob": "2.9.0",
+    "@vercel/board": "0.70.0",
     "@vercel/connect": "2.9.2",
     "@vercel/oidc": "4.0.9",
     "ai": "^7.0.172",
@@ -33,6 +43,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@babel/parser": "^7.29.19",
     "@types/node": "26.x",
     "@types/pg": "^8.23.1",
     "tsx": "^4.23.15",

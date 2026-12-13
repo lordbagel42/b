@@ -40,12 +40,30 @@ export async function slackThreadId(metadata: unknown): Promise<string | null> {
   // Slack channel IDs never hold a colon; other channels' metadata, such as WhatsApp's "photon:…", do.
   if (!channelId || channelId.includes(":")) return null;
   if (!codeChannel || !triggeringMessageTs) return `slack:${channelId}:${threadTs ?? ""}`;
-  const { getToken } = await import("@vercel/connect");
-  const token = await getToken("slack/b", { subject: { type: "app" } });
-  const url = `https://slack.com/api/conversations.replies?${new URLSearchParams({ channel: channelId, ts: triggeringMessageTs, limit: "1" })}`;
-  const data = (await (await fetch(url, { headers: { authorization: `Bearer ${token}` } })).json()) as {
-    messages?: { ts?: string; thread_ts?: string }[];
-  };
-  const message = data.messages?.find((m) => m.ts === triggeringMessageTs) ?? data.messages?.[0];
-  return `slack:${channelId}:${message?.thread_ts ?? ""}`;
+  try {
+    const { getToken } = await import("@vercel/connect");
+    const token = await getToken("slack/b", { subject: { type: "app" } });
+    const url = `https://slack.com/api/conversations.replies?${new URLSearchParams({ channel: channelId, ts: triggeringMessageTs, limit: "1" })}`;
+    const data = (await (await fetch(url, { headers: { authorization: `Bearer ${token}` } })).json()) as {
+      messages?: { ts?: string; thread_ts?: string }[];
+    };
+    const message = data.messages?.find((m) => m.ts === triggeringMessageTs) ?? data.messages?.[0];
+    return `slack:${channelId}:${message?.thread_ts ?? ""}`;
+  } catch (error) {
+    // A card in the thread b was answering beats no card at all, which is what a lost root lookup
+    // used to mean: the job still ran, and nothing in Slack said it existed (2026-12-13).
+    console.error("slack thread root lookup failed", channelId, triggeringMessageTs, error);
+    return `slack:${channelId}:${threadTs ?? ""}`;
+  }
+}
+
+/**
+ * Where a Slack message's activity goes, and which card it belongs to: the thread, plus the exact
+ * message b answered, so the jobs started for one turn share one card instead of one each.
+ */
+export async function slackCardTarget(metadata: unknown): Promise<{ thread: string; group: string } | null> {
+  const thread = await slackThreadId(metadata);
+  if (!thread) return null;
+  const { triggeringMessageTs } = (metadata ?? {}) as { triggeringMessageTs?: string | null };
+  return { thread, group: `${thread}|${triggeringMessageTs ?? ""}` };
 }

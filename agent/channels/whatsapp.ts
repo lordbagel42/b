@@ -1,16 +1,24 @@
+import { isUtf8 } from "node:buffer";
 import { createPostgresState } from "@chat-adapter/state-pg";
-import { createPhotonAdapter, type PhotonMessage } from "@photon-ai/chat-adapter";
-import type { Message, Thread } from "chat";
+import { createPhotonAdapter, type PhotonMessage, type PhotonThreadId } from "@photon-ai/chat-adapter";
+import type { Adapter, Message, Thread } from "chat";
 import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
 
 import { delegateAuth, isPhotonOwner, photonAuth, type PhotonPlatform } from "../lib/owner";
+import { NOTHING_OPEN } from "../lib/call-ends";
 import { photon, platformOfAgent, rememberPlatform } from "../lib/photon";
+import { parentOf } from "../lib/photon-parent";
+import { isPhotonMessageId, replyContext, sendQuoted } from "../lib/photon-reply";
 
 // Like Slack, only the owner gets a session; anyone else costs model tokens and adds nothing.
-const GATED_REPLY = "hey! b only replies to his owner these days. nothing personal, he's just expensive to poke 👋";
+const GATED_REPLY = "hey! b only replies to the owner these days. nothing personal, they're just expensive to poke 👋";
 
 function photonAdapter() {
-  const adapter = createPhotonAdapter();
+  // Adapter 0.3.0's class leaves out reply(), though its send route and this file's own overrides
+  // provide everything one needs, so say it has one.
+  const adapter = createPhotonAdapter() as ReturnType<typeof createPhotonAdapter> & {
+    reply?: Adapter<PhotonThreadId, PhotonMessage>["reply"];
+  };
   // Photon renders a card from its title and text only, which drops the numbered options eve puts
   // in an approval's fallbackText, so post that text instead.
   const postMessage = adapter.postMessage.bind(adapter);
@@ -32,6 +40,29 @@ function photonAdapter() {
   };
   // Adapter 0.3.0 calls typing and read routes Photon has since removed; both are now message content.
   adapter.startTyping = (threadId) => setTyping(threadId, true);
+  // Adapter 0.3.0 has no reply at all, so the Chat SDK's thread.reply() throws. Photon quotes a message
+  // by naming it as the parent of the new one, which its send route takes on any platform b runs on.
+  adapter.reply = async (threadId, messageId, message) => {
+    const { spaceId, agentUserId } = adapter.decodeThreadId(threadId);
+    if ((await platformOfAgent(agentUserId).catch(() => null)) === "email") {
+      throw new Error("b doesn't post into email threads; it replies with send_email");
+    }
+    if (!isPhotonMessageId(messageId)) throw new Error(`${messageId} isn't a Photon message id, so there is nothing to quote`);
+    const text =
+      typeof message === "string"
+        ? message
+        : "raw" in message
+          ? message.raw
+          : "markdown" in message
+            ? message.markdown
+            : "card" in message
+              ? (message.fallbackText ?? "")
+              : "";
+    if (!text.trim()) throw new Error("a quoted reply needs text to send");
+    const raw = await sendQuoted({ spaceId, senderId: agentUserId, parentId: messageId, text });
+    await setTyping(threadId, false);
+    return { id: raw.id, threadId, raw };
+  };
   adapter.markAsRead = async (threadId, messageId) => {
     const { spaceId, agentUserId } = adapter.decodeThreadId(threadId);
     await sendContent(spaceId, agentUserId, { type: "message.read" }, messageId);
@@ -106,6 +137,7 @@ export const { bot, channel, send } = chatSdkChannel({
       if (data.kind !== "text" || typeof data.value !== "string" || !channel.thread) return;
       // An email session is an event: b's text is for its own record, and it replies with send_email.
       if (session.auth.current?.attributes.via === "events") return;
+      if (NOTHING_OPEN.test(data.value)) return;
       const reply = data.phase === "reply";
       try {
         for (const text of texts(data.value)) {
@@ -172,13 +204,109 @@ function fromOwner(platform: PhotonPlatform, message: Message) {
   return isPhotonOwner(platform, message.author.userName);
 }
 
-async function handle(platform: PhotonPlatform, thread: Thread, message: Message) {
+// A direct chat exists, whoever wrote in it. Recording it is not permission to send: outbound.resolve
+// still decides who b may message (B_OUTBOUND_ALLOWLIST). But a chat scraped only from the owner's
+// messages left b unable to answer anyone else it had already heard from, and told the owner "I have
+// no whatsapp chat with them yet" about a chat that was right there.
+async function noteChat(platform: PhotonPlatform, thread: Thread, message: Message) {
   // Only direct chats: send_message DMs people, it doesn't post into groups.
-  if (thread.id.endsWith(":direct")) {
-    const { rememberChat } = await import("../lib/photon-chats.js");
-    await rememberChat(platform, message.author.userName, thread.id).catch(() => undefined);
-  }
-  await send(messageContentOf(message), {
+  if (!thread.id.endsWith(":direct")) return;
+  const { rememberChat } = await import("../lib/photon-chats.js");
+  await rememberChat(platform, message.author.userName, thread.id).catch(() => undefined);
+}
+
+// Photon's attachment lookup can come back without a content type or name, and then the file reaches
+// b as application/octet-stream that no model or tool will open. Read the type from the bytes. A
+// WhatsApp file Photon hasn't finished fetching downloads as WhatsApp's still-encrypted blob (no
+// known header), so look again a few times before giving up.
+async function nameAttachments(message: Message) {
+  const { isVague, sniff } = await import("../lib/sniff.js");
+  const unreadable = new Set<unknown>();
+  await Promise.all(
+    (message.attachments ?? []).map(async (attachment) => {
+      if (!isVague(attachment.mimeType) || !attachment.fetchData) return;
+      const id = (attachment.fetchMetadata as { attachmentId?: string } | undefined)?.attachmentId;
+      let last: Uint8Array | null = null;
+      for (const waitMs of [0, 2000, 4000, 8000]) {
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        const info = id
+          ? await photon("GET", `/attachments/${id}`)
+              .then((r) => (r.ok ? (r.json() as Promise<{ contentType?: string; filename?: string; sizeBytes?: number }>) : undefined))
+              .catch(() => undefined)
+          : undefined;
+        const data = await attachment.fetchData().catch(() => null);
+        const bytes = data && new Uint8Array(data);
+        last = bytes ?? last;
+        const found = bytes ? sniff(bytes) : undefined;
+        const type = found?.type ?? (bytes || isVague(info?.contentType) ? undefined : info?.contentType);
+        console.log(`photon_attachment ${JSON.stringify({ id, waitMs, info, bytes: bytes?.length, sniffed: found?.type })}`);
+        if (!type) continue;
+        const base = (info?.filename ?? attachment.name ?? "file").replace(/\.[^.]*$/, "");
+        Object.assign(attachment, {
+          mimeType: type,
+          type: type.startsWith("image/") ? "image" : type.startsWith("video/") ? "video" : type.startsWith("audio/") ? "audio" : "file",
+          name: found ? `${base}.${found.ext}` : (info?.filename ?? attachment.name),
+        });
+        return;
+      }
+      // A plain text file has no header either, but encrypted bytes are never valid UTF-8.
+      if (last && !isUtf8(last)) unreadable.add(attachment);
+    }),
+  );
+  // Still encrypted after every look: Photon never decrypted it. Junk bytes only confuse the model,
+  // so say what happened instead.
+  if (!unreadable.size) return;
+  message.attachments = message.attachments.filter((attachment) => !unreadable.has(attachment));
+  message.text = `${message.text ?? ""}\n[${unreadable.size === 1 ? "A file or voice note" : `${unreadable.size} files or voice notes`} in this message arrived still encrypted from WhatsApp and can't be opened. Ask them to send it again.]`.trim();
+}
+
+// A voice note reaches b as bytes, and b can't listen. Read the words before the turn starts: Photon's
+// own transcript when the sender's platform made one, and b's transcription (Fish Audio, free) when it
+// didn't. A note b can't read still arrives, described, rather than as an opaque file.
+async function audioContext(message: Message): Promise<string> {
+  const { MAX_BYTES, audioNote, describeAudio, transcribeAudio } = await import("../lib/photon-voice.js");
+  const files = (message.attachments ?? []).map((attachment) => ({
+    attachmentId: (attachment.fetchMetadata as { attachmentId?: string } | undefined)?.attachmentId,
+    kind: "audio" as const,
+    mimeType: attachment.mimeType,
+    name: attachment.name,
+    // Too big to transcribe: don't download it at all.
+    ...(attachment.fetchData && !((attachment.size ?? 0) > MAX_BYTES) && {
+      load: async () => {
+        const data = await attachment.fetchData?.().catch(() => null);
+        return data ? new Uint8Array(data) : null;
+      },
+    }),
+  }));
+  const note = audioNote((message.raw as PhotonMessage).content, files);
+  if (!note) return "";
+  const transcript = note.transcript ?? (note.load ? await note.load().then((bytes) => transcribeAudio(bytes)).catch(() => undefined) : undefined);
+  return describeAudio(note, transcript);
+}
+
+async function handle(platform: PhotonPlatform, thread: Thread, message: Message) {
+  const raw = message.raw as PhotonMessage;
+  // What a real message looks like from Photon, so a reply b was never told about is visible here.
+  console.log(`photon_inbound ${JSON.stringify({ id: raw.id, parent: raw.parentMessageId ?? null, type: raw.content?.type })}`);
+  // The parent rides on the message when Photon sends one, and personal WhatsApp sends none, so the
+  // store is asked instead. Started before the attachments, so that work covers the call's wait.
+  const parent = parentOf(raw);
+  await nameAttachments(message);
+  // WhatsApp's swipe-reply (and iMessage's) names the message it answers in the store even when the
+  // event leaves it out, and this is one call that rides only on a message b has been handed.
+  const parentId = await parent;
+  const quoted = parentId ? await replyContext(parentId, raw.receivedBy?.id ?? "") : "";
+  // What a voice note said, if this is one. Read after the attachments are named, so a note whose
+  // type had to be sniffed is recognised as audio.
+  // One deadline over the download and the transcription, so a slow file can't push send() past eve's
+  // 30s wait for this handler.
+  const heard = await Promise.race([
+    audioContext(message).catch(() => ""),
+    new Promise<string>((resolve) => setTimeout(() => resolve(""), 10_000).unref?.()),
+  ]);
+  const header = [quoted, heard].filter(Boolean).join("\n");
+  const content = messageContentOf(message);
+  await send(header ? (typeof content === "string" ? `${header}\n${content}` : [{ type: "text" as const, text: header }, ...content]) : content, {
     thread,
     auth: photonAuth(platform, message.author.userName),
     idempotencyKey: message.id,
@@ -230,6 +358,7 @@ bot.onNewMention(async (thread: Thread<{ gated?: boolean }>, message) => {
   if (email) return handleEmail(thread, message, email);
   const platform = platformOf(message);
   if (!platform) return;
+  await noteChat(platform, thread, message);
   if (!fromOwner(platform, message)) {
     // Once per chat, so b can't ping-pong with another auto-responder.
     if ((await thread.state)?.gated) return;
@@ -247,6 +376,35 @@ bot.onSubscribedMessage(async (thread, message) => {
   if (email) return handleEmail(thread, message, email);
   const platform = platformOf(message);
   if (platform && fromOwner(platform, message)) await handle(platform, thread, message);
+});
+
+// A reaction isn't a message, so eve never sees one: the adapter routes them to the Chat SDK, and this
+// is the only place a tapback can mean anything. The owner's 🐛 files the message as a bug report, the
+// same thing their Slack :bug: reaction does (lib/bug-reaction.ts).
+bot.onReaction(async (event) => {
+  const raw = event.raw as PhotonMessage | undefined;
+  let thread: PhotonThreadId;
+  try {
+    thread = adapter.decodeThreadId(event.threadId);
+  } catch {
+    return;
+  }
+  const { handlePhotonBugReaction } = await import("../lib/photon-reactions.js");
+  const result = await handlePhotonBugReaction({
+    event: {
+      added: event.added,
+      emoji: event.rawEmoji,
+      messageId: event.messageId,
+      handle: event.user.userName,
+      platform: raw?.platform,
+      spaceId: raw?.space?.id ?? thread.spaceId,
+      agentUserId: thread.agentUserId,
+    },
+  }).catch((error) => {
+    console.error("photon reaction failed", { messageId: event.messageId, error });
+    return undefined;
+  });
+  if (result) console.log(`photon_reaction ${JSON.stringify({ status: result.status, messageId: event.messageId })}`);
 });
 
 // An email with several recipients lands in a group Space, which isn't a mention, so it comes here.

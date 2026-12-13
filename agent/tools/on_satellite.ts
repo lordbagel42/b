@@ -10,16 +10,19 @@ While it works, check what it's doing with satellite_activity. To steer a runnin
     task: z.string().min(1).describe("The full job for a new helper, or guidance or a follow-up for an existing one."),
   }),
   availableInSubagents: false,
-  label: { start: ({ satellite, task }) => `${satellite}: ${task.trim().split(/(?<=[.!?])\s|\n/)[0]!.slice(0, 120)}` },
+  label: { start: ({ satellite }) => `Helper on ${satellite}` },
   async serve(receive, ctx) {
     "use workflow";
     const first = await receive();
     const sat = await bindSatellite(first.input.satellite, first.callId);
-    if ("error" in sat) return sat;
     // The live log in Slack is keyed by the first call, which the helper's session belongs to.
     const helperId = first.callId;
     const metadata = ctx.channel?.metadata ?? null;
-    await openLive(helperId, first.callId, sat.name, first.input.task, metadata);
+    await openLive(helperId, first.callId, sat.name, metadata);
+    if ("error" in sat) {
+      await closeLive(helperId, "failed");
+      return { error: sat.error };
+    }
     let jobOpen = true;
     try {
       const helper = ctx.agent("satellite");
@@ -35,10 +38,10 @@ While it works, check what it's doing with satellite_activity. To steer a runnin
         ]);
         if (event.kind === "call") {
           // Steers the running turn, so guidance lands mid-work instead of after it.
-          await noteLive(helperId, event.call.callId, event.call.input.task);
           response = await helper.send(`Guidance from b while you work: ${event.call.input.task}`, {
             signal: event.call.abortSignal,
           });
+          await noteLive(helperId, event.call.callId);
           next = receive();
           continue;
         }
@@ -49,7 +52,7 @@ While it works, check what it's doing with satellite_activity. To steer a runnin
         if (result.status === "cancelled") return result;
         // Idle until b sends a follow-up job to the same helper.
         const call = await next;
-        await openLive(helperId, call.callId, sat.name, call.input.task, metadata);
+        await openLive(helperId, call.callId, sat.name, metadata);
         jobOpen = true;
         response = await helper.send(`Follow-up from b: ${call.input.task}`, { signal: call.abortSignal });
         next = receive();
@@ -64,10 +67,7 @@ While it works, check what it's doing with satellite_activity. To steer a runnin
 const MAX_REPLY = 20_000;
 
 // Keeps a failed helper's reason, and caps the reply so a huge one (such as base64 of a file) can't sink the result.
-function helperResult(
-  satellite: string,
-  { status, reply, error }: { status: string; reply?: string | null; error?: { message: string } },
-) {
+function helperResult(satellite: string, { status, reply, error }: { status: string; reply?: string | null; error?: { message: string } }) {
   const text = reply ?? "";
   return {
     satellite,
@@ -81,16 +81,16 @@ function helperResult(
 }
 
 // Steps for the helper's live log in Slack (lib/satellite-live.ts).
-async function openLive(helperId: string, jobCallId: string, satellite: string, task: string, metadata: unknown) {
+async function openLive(helperId: string, jobCallId: string, satellite: string, metadata: unknown) {
   "use step";
   const [live, { slackThreadId }] = await Promise.all([import("../lib/satellite-live.js"), import("../lib/slack-bot.js")]);
-  await live.openLive(helperId, jobCallId, satellite, task, await slackThreadId(metadata).catch(() => null));
+  await live.openLive(helperId, jobCallId, satellite, await slackThreadId(metadata).catch(() => null));
 }
 
-async function noteLive(helperId: string, key: string, guidance: string) {
+async function noteLive(helperId: string, key: string) {
   "use step";
   const live = await import("../lib/satellite-live.js");
-  await live.noteLive(helperId, key, guidance);
+  await live.noteLive(helperId, key);
 }
 
 // Throws on a Slack or database failure so the step retries; the workflow then gives up on the
@@ -109,9 +109,9 @@ async function bindSatellite(name: string, callId: string) {
   "use step";
   const { bindCall, getSatellite, pingSatellite } = await import("../lib/satellites.js");
   const sat = await getSatellite(name);
-  if (!sat || sat.status !== "paired") return { error: `There's no paired Satellite named ${name}.` };
+  if (!sat || sat.status !== "paired") return { name: "Not paired", error: `There's no paired Satellite named ${name}.` };
   const info = await pingSatellite(sat);
-  if (!info) return { error: `Satellite ${name} is offline.` };
+  if (!info) return { name: `${sat.name} (offline)`, error: `Satellite ${name} is offline.` };
   await bindCall(callId, sat.id);
   const summary = [`${info.hostname}, ${info.arch}`, info.docker && "docker", ...info.labels].filter(Boolean).join(", ");
   return { name: sat.name, summary };

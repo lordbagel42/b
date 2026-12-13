@@ -1,0 +1,1095 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1600, height=900, initial-scale=1">
+<title>b canvas</title>
+<style>
+  :root {
+    --bg: #0a0e14;
+    --accent: #22d3ee;
+    --card: #131a22;
+    --border: #1f2a35;
+    --text: #e8edf2;
+    --body: #c9d1d9;
+    --muted: #8b98a8;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--body);
+    font-family: "DejaVu Sans", "Liberation Sans", sans-serif;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  #app { height: 100vh; height: 100dvh; width: 100vw; }
+  @keyframes b-canvas-fade { from { opacity: 0; } to { opacity: 1; } }
+  .b-root { animation: b-canvas-fade .35s ease-out; }
+  .mc-placeholder {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+    opacity: .45;
+    font-size: 15px;
+    letter-spacing: .04em;
+  }
+  #footer {
+    position: fixed;
+    right: 16px;
+    bottom: 10px;
+    z-index: 20;
+    color: var(--muted);
+    opacity: .75;
+    font-size: 13px;
+    font-family: "DejaVu Sans Mono", monospace;
+    pointer-events: none;
+    text-align: right;
+  }
+  .b-unknown {
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+    color: var(--muted);
+    padding: 12px 14px;
+    font-size: 14px;
+  }
+  img.b-image { display: block; max-width: 100%; }
+  table.b-table { border-collapse: collapse; width: 100%; font-size: 22px; }
+  table.b-table caption { caption-side: top; text-align: left; }
+</style>
+</head>
+<body>
+<div id="app"><div class="mc-placeholder">mission control</div></div>
+<div id="footer" style="display:none"></div>
+<script>
+(function () {
+  "use strict";
+  var SIZES = { xs: 14, sm: 17, md: 21, lg: 28, xl: 40, xxl: 56, huge: 84 };
+  var app = document.getElementById("app");
+  var footer = document.getElementById("footer");
+  var uid = 0;
+  var currentKey = null;      // JSON of the payload we last rendered, to skip no-op polls
+  var expiresAtMs = null;     // footer countdown source; updated without re-rendering
+  var footerTitle = "b";
+  var showingCanvas = false;
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function isNum(v) { return typeof v === "number" && isFinite(v); }
+  function num(v, fallback) { return isNum(v) ? v : (v != null && String(v).trim() !== "" && isFinite(Number(v)) ? Number(v) : fallback); }
+  function fmt(v) {
+    var n = num(v, null);
+    if (n == null) return String(v == null ? "" : v);
+    var a = Math.abs(n);
+    var s;
+    if (a >= 100 || Number.isInteger(n)) s = String(Math.round(n * 10) / 10);
+    else if (a >= 10) s = String(Math.round(n * 10) / 10);
+    else s = String(Math.round(n * 100) / 100);
+    return s;
+  }
+  function sizePx(v, fallback) {
+    if (v == null) return fallback;
+    if (isNum(v)) return v + "px";
+    var s = String(v).trim();
+    if (Object.prototype.hasOwnProperty.call(SIZES, s)) return SIZES[s] + "px";
+    if (/^\d+(\.\d+)?$/.test(s)) return s + "px";
+    return s; // px or % passed through
+  }
+  function sizeNum(v, fallback) {
+    if (v == null) return fallback;
+    if (isNum(v)) return v;
+    var s = String(v).trim();
+    if (Object.prototype.hasOwnProperty.call(SIZES, s)) return SIZES[s];
+    var n = Number(s);
+    return isFinite(n) ? n : fallback;
+  }
+  function sanitizeColor(v) {
+    if (typeof v !== "string") return null;
+    var s = v.trim();
+    if (/^#[0-9a-fA-F]{3,8}$/.test(s)) return s;
+    if (/^(rgb|rgba|hsl|hsla)\([0-9.,%\s/]+\)$/.test(s)) return s;
+    if (/^[a-zA-Z]+$/.test(s)) return s; // CSS colour name
+    return null;
+  }
+  function resolveColor(v, theme, fallback) {
+    if (v == null || v === "") return fallback || null;
+    if (v === "muted") return theme.muted || "var(--muted)";
+    if (v === "accent") return theme.accent || "var(--accent)";
+    if (v === "primary" || v === "text" || v === "white") return theme.text || "var(--text)";
+    if (v === "body") return "var(--body)";
+    return sanitizeColor(String(v)) || fallback || null;
+  }
+  function hexRgba(hex, alpha) {
+    if (typeof hex !== "string" || hex.charAt(0) !== "#") return null;
+    var h = hex.slice(1);
+    if (h.length === 3) h = h.split("").map(function (c) { return c + c; }).join("");
+    if (h.length !== 6) return null;
+    var n = parseInt(h, 16);
+    return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + alpha + ")";
+  }
+  function alphaOf(color, alpha) {
+    return hexRgba(color, alpha) || ("color-mix(in srgb, " + color + " " + Math.round(alpha * 100) + "%, transparent)");
+  }
+  function lightenTowardWhite(hex, amount) {
+    if (typeof hex !== "string" || hex.charAt(0) !== "#") return null;
+    var h = hex.slice(1);
+    if (h.length === 3) h = h.split("").map(function (c) { return c + c; }).join("");
+    if (h.length !== 6) return null;
+    var n = parseInt(h, 16);
+    function mix(c) { return Math.round(c + (255 - c) * amount); }
+    return "rgb(" + mix((n >> 16) & 255) + "," + mix((n >> 8) & 255) + "," + mix(n & 255) + ")";
+  }
+  function palette(theme) {
+    return [theme.accent || "#22d3ee", "#a78bfa", "#34d399", "#fbbf24", "#f472b6", "#60a5fa", "#fb923c", "#94a3b8"];
+  }
+  function el(tag, cls) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    return n;
+  }
+  function setPadding(node, p) {
+    if (p == null) return;
+    if (isNum(p)) { node.style.padding = p + "px"; return; }
+    if (Array.isArray(p)) {
+      var parts = p.map(function (v) { return sizePx(v, "0px"); });
+      if (parts.length === 1) node.style.padding = parts[0];
+      else if (parts.length === 2) node.style.padding = parts[0] + " " + parts[1];
+      else if (parts.length === 3) node.style.padding = parts[0] + " " + parts[1] + " " + parts[2];
+      else if (parts.length >= 4) node.style.padding = parts.slice(0, 4).join(" ");
+      return;
+    }
+    node.style.padding = sizePx(p, null);
+  }
+  function dimValue(v) {
+    if (v == null) return null;
+    if (isNum(v)) return v + "px";
+    var s = String(v).trim();
+    if (s === "fill" || s === "auto") return s === "fill" ? "100%" : "auto";
+    if (/^\d+(\.\d+)?$/.test(s)) return s + "px";
+    return s;
+  }
+  function flexToken(v) {
+    if (v == null) return null;
+    var s = String(v);
+    return { start: "flex-start", end: "flex-end", center: "center", stretch: "stretch", baseline: "baseline", "space-between": "space-between", "space-around": "space-around", "space-evenly": "space-evenly" }[s] || s;
+  }
+  function applyCommon(node, props, theme) {
+    props = props || {};
+    // Card variant defaults first; explicit props below win over them.
+    if (props.variant === "card") {
+      node.style.background = theme.card || "var(--card)";
+      node.style.border = "1px solid " + (theme.border || "var(--border)");
+      if (props.radius == null) node.style.borderRadius = "16px";
+      if (props.padding == null) node.style.padding = "20px";
+    }
+    var bg = resolveColor(props.background != null ? props.background : props.bg, theme, null);
+    if (bg) node.style.background = bg;
+    if (props.border != null && props.border !== false) {
+      if (props.border === true) node.style.border = "1px solid " + (theme.border || "var(--border)");
+      else {
+        var b = String(props.border);
+        node.style.border = /solid|dashed|dotted/.test(b) ? b : "1px solid " + (sanitizeColor(b) || b);
+      }
+    }
+    if (props.borderColor) { var bc = resolveColor(props.borderColor, theme, null); if (bc) node.style.borderColor = bc; }
+    if (props.radius != null) node.style.borderRadius = sizePx(props.radius, null);
+    var col = resolveColor(props.color, theme, null);
+    if (col && !node.__bPreserveColor) node.style.color = col;
+    if (props.opacity != null) node.style.opacity = String(props.opacity);
+    var w = dimValue(props.width); if (w) node.style.width = w;
+    var h = dimValue(props.height); if (h) node.style.height = h;
+    if (props.minWidth != null) node.style.minWidth = sizePx(props.minWidth, null);
+    if (props.minHeight != null) node.style.minHeight = sizePx(props.minHeight, null);
+    if (props.maxWidth != null) node.style.maxWidth = sizePx(props.maxWidth, null);
+    if (props.maxHeight != null) node.style.maxHeight = sizePx(props.maxHeight, null);
+    if (props.grow != null) node.style.flexGrow = String(props.grow);
+    else if (props.width === "fill" || props.height === "fill") { /* 100% dim above covers fill */ }
+    if (props.gap != null) node.style.gap = sizePx(props.gap, null);
+    if (props.padding != null) setPadding(node, props.padding);
+    if (props.align != null) node.style.alignItems = flexToken(props.align);
+    if (props.justify != null) node.style.justifyContent = flexToken(props.justify);
+    if (props.alignSelf != null) node.style.alignSelf = flexToken(props.alignSelf);
+    if (props.overflow) node.style.overflow = String(props.overflow);
+    if (node.style.minWidth === "") node.style.minWidth = "0";
+    return node;
+  }
+  function unknownNode(type) {
+    var n = el("div", "b-unknown");
+    n.textContent = "unknown element: " + (type == null || type === "" ? "unknown" : type);
+    return n;
+  }
+  function textNode(str) { return document.createTextNode(String(str == null ? "" : str)); }
+  var ICON_PATHS = {
+    thermometer: '<path d="M10 13.6V5a2 2 0 1 1 4 0v8.6a4.5 4.5 0 1 1-4 0Z"/><path d="M12 9v7"/><circle cx="12" cy="18" r="1.6"/>',
+    droplet: '<path d="M12 3.2c2.8 4.2 5.8 7.4 5.8 10.6a5.8 5.8 0 1 1-11.6 0C6.2 10.6 9.2 7.4 12 3.2Z"/><path d="M9.4 13.8a2.7 2.7 0 0 0 1.7 2.6"/>',
+    humidity: '<path d="M9 3.5c2 3 4.2 5.3 4.2 7.6a4.2 4.2 0 1 1-8.4 0C4.8 8.8 7 6.5 9 3.5Z"/><path d="M17.5 8.5c1.6 2.4 3.3 4.3 3.3 6.1a3.3 3.3 0 1 1-6.6 0c0-1.8 1.7-3.7 3.3-6.1Z"/><path d="M5 20h14"/>',
+    wind: '<path d="M3 8h9.5a2.5 2.5 0 1 0-2.4-3.2"/><path d="M2.5 12.5h13.5a2.5 2.5 0 1 1-2.4 3.2"/><path d="M4 17h6"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5 5l1.7 1.7M17.3 17.3 19 19M19 5l-1.7 1.7M6.7 17.3 5 19"/>',
+    moon: '<path d="M20 13.2A8 8 0 1 1 10.8 4a6.6 6.6 0 0 0 9.2 9.2Z"/>',
+    cloud: '<path d="M6.5 18.5a4 4 0 1 1 .6-7.95A5.5 5.5 0 0 1 18 12a3.5 3.5 0 0 1-1 6.85Z"/>',
+    rain: '<path d="M6.5 15a4 4 0 1 1 .6-7.95A5.5 5.5 0 0 1 18 8.5a3.5 3.5 0 0 1-1 6.8Z"/><path d="M8.5 18.5 7.5 21M12.5 18.5l-1 2.5M16.5 18.5l-1 2.5"/>',
+    snow: '<path d="M6.5 15a4 4 0 1 1 .6-7.95A5.5 5.5 0 0 1 18 8.5a3.5 3.5 0 0 1-1 6.8Z"/><path d="M8.5 19h.01M12.5 20h.01M16.5 19h.01M10.5 17.5h.01M14.5 17.5h.01"/>',
+    zap: '<path d="M13 2.5 4.5 13.5H11L9.8 21.5l8.7-11.2H12Z"/>',
+    clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3.2 2"/>',
+    activity: '<path d="M2.5 12h4l2.2-6 3.6 11.5 2.4-5.5h6.8"/>',
+    gauge: '<path d="M4 17.5a8.5 8.5 0 1 1 16 0"/><path d="M12 15.5 15.5 10"/><circle cx="12" cy="15.5" r="1.3"/><path d="M5.5 20.5h13"/>',
+    check: '<path d="m4.5 12.5 5 5L19.5 6.5"/>',
+    alert: '<path d="M12 3.5 21 20H3Z"/><path d="M12 10v4.2M12 17.2h.01"/>',
+    info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 7.8h.01"/>',
+    star: '<path d="m12 3.5 2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.7l-5.2 2.8 1-5.8L3.6 9.6l5.8-.8Z"/>',
+    heart: '<path d="M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0 1 12 6.7 4.3 4.3 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10Z"/>',
+    bot: '<rect x="4" y="8" width="16" height="11" rx="2.5"/><path d="M12 8V4.5M12 4.5h.01"/><circle cx="9" cy="13.5" r=".6"/><circle cx="15" cy="13.5" r=".6"/><path d="M9.5 16.5h5"/>',
+    message: '<path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v10a1.5 1.5 0 0 1-1.5 1.5H10l-5 4v-4H5.5A1.5 1.5 0 0 1 4 15.5Z"/><path d="M7.5 8.5h9M7.5 12h5.5"/>',
+    battery: '<rect x="2.5" y="8" width="17" height="8" rx="2"/><path d="M21.5 11v2"/><rect x="5" y="10.5" width="9" height="3" rx="1" fill="currentColor" stroke="none"/>'
+  };
+  var ICON_EMOJI = {
+    fire: "\u{1F525}", rocket: "\u{1F680}", leaf: "\u{1F33F}", umbrella: "\u2602\uFE0F",
+    snowflake: "\u2744\uFE0F", coffee: "\u2615", car: "\u{1F697}", plane: "\u2708\uFE0F",
+    home: "\u{1F3E0}", calendar: "\u{1F4C5}", bell: "\u{1F514}", music: "\u{1F3B5}",
+    camera: "\u{1F4F7}", mail: "\u2709\uFE0F", phone: "\u260E\uFE0F", tv: "\u{1F4FA}",
+    eye: "\u{1F441}\uFE0F", lock: "\u{1F512}", key: "\u{1F511}", globe: "\u{1F310}",
+    flower: "\u{1F338}", apple: "\u{1F34E}", cat: "\u{1F431}", dog: "\u{1F436}"
+  };
+  function iconNode(name, size, color) {
+    var wrap = el("span");
+    wrap.style.display = "inline-flex";
+    wrap.style.alignItems = "center";
+    wrap.style.justifyContent = "center";
+    wrap.style.flex = "0 0 auto";
+    var px = sizeNum(size, 24);
+    var key = String(name == null ? "" : name);
+    if (Object.prototype.hasOwnProperty.call(ICON_PATHS, key)) {
+      var col = color || "currentColor";
+      wrap.innerHTML =
+        '<svg width="' + px + '" height="' + px + '" viewBox="0 0 24 24" fill="none" stroke="' + esc(col) +
+        '" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICON_PATHS[key] + "</svg>";
+      return wrap;
+    }
+    if (Object.prototype.hasOwnProperty.call(ICON_EMOJI, key)) {
+      var s = el("span");
+      s.textContent = ICON_EMOJI[key];
+      s.style.fontSize = Math.max(14, px) + "px";
+      s.style.lineHeight = "1";
+      wrap.appendChild(s);
+      return wrap;
+    }
+    var dot = el("span");
+    dot.textContent = "\u25CF";
+    dot.style.fontSize = Math.max(8, Math.round(px * 0.35)) + "px";
+    dot.style.lineHeight = "1";
+    dot.style.color = "var(--muted)";
+    wrap.appendChild(dot);
+    return wrap;
+  }
+  function renderChildren(elm, ctx, seen) {
+    var out = [];
+    var kids = Array.isArray(elm.children) ? elm.children : [];
+    kids.forEach(function (k) {
+      var n = renderElement(String(k), ctx, seen);
+      if (n) out.push(n);
+    });
+    return out;
+  }
+  function containerNode(display, elm, ctx, seen) {
+    var n = el("div");
+    n.style.display = display;
+    n.style.minWidth = "0";
+    n.style.minHeight = "0";
+    renderChildren(elm, ctx, seen).forEach(function (c) { n.appendChild(c); });
+    return n;
+  }
+  function stackPlaceStyle(place) {
+    var s = { position: "absolute", display: "flex" };
+    switch (place) {
+      case "fill": s.top = "0"; s.left = "0"; s.right = "0"; s.bottom = "0"; break;
+      case "center": s.top = "50%"; s.left = "50%"; s.transform = "translate(-50%,-50%)"; break;
+      case "top": s.top = "0"; s.left = "50%"; s.transform = "translateX(-50%)"; break;
+      case "bottom": s.bottom = "0"; s.left = "50%"; s.transform = "translateX(-50%)"; break;
+      case "left": s.left = "0"; s.top = "50%"; s.transform = "translateY(-50%)"; break;
+      case "right": s.right = "0"; s.top = "50%"; s.transform = "translateY(-50%)"; break;
+      case "top-left": s.top = "0"; s.left = "0"; break;
+      case "top-right": s.top = "0"; s.right = "0"; break;
+      case "bottom-left": s.bottom = "0"; s.left = "0"; break;
+      case "bottom-right": s.bottom = "0"; s.right = "0"; break;
+      default: s.top = "0"; s.left = "0"; s.right = "0"; s.bottom = "0"; break;
+    }
+    return s;
+  }
+  function renderStack(elm, ctx, seen) {
+    var n = el("div");
+    n.style.position = "relative";
+    n.style.minWidth = "0"; n.style.minHeight = "0";
+    var kids = Array.isArray(elm.children) ? elm.children : [];
+    kids.forEach(function (k) {
+      var childElm = ctx.elements[String(k)];
+      var place = childElm && childElm.props ? childElm.props.place : null;
+      var child = renderElement(String(k), ctx, seen);
+      if (!child) return;
+      var wrap = el("div");
+      var st = stackPlaceStyle(place || "fill");
+      Object.keys(st).forEach(function (p) { wrap.style[p] = st[p]; });
+      if ((place || "fill") === "fill") {
+        if (!child.style.width) child.style.width = "100%";
+        if (!child.style.height) child.style.height = "100%";
+      }
+      wrap.appendChild(child);
+      n.appendChild(wrap);
+    });
+    return n;
+  }
+  function renderPages(elm, ctx, seen) {
+    var n = el("div");
+    n.style.display = "flex";
+    n.style.flexDirection = "column";
+    n.style.minWidth = "0"; n.style.minHeight = "0";
+    var kids = Array.isArray(elm.children) ? elm.children : [];
+    var active = elm.props ? elm.props.active : null;
+    var idx = -1;
+    kids.forEach(function (k, i) {
+      if (idx < 0 && (String(k) === String(active) || i === active || String(i) === String(active))) idx = i;
+    });
+    if (idx >= 0) {
+      var child = renderElement(String(kids[idx]), ctx, seen);
+      if (child) {
+        if (!child.style.width) child.style.width = "100%";
+        if (!child.style.height) child.style.height = "100%";
+        n.appendChild(child);
+      }
+    }
+    return n;
+  }
+  function labelStyle(node, props, theme) {
+    node.style.color = resolveColor(props.color, theme, "var(--muted)") || "var(--muted)";
+    node.style.fontSize = sizePx(props.size, "14px");
+    node.style.letterSpacing = ".08em";
+    node.style.textTransform = "uppercase";
+    node.style.fontWeight = "600";
+    return node;
+  }
+  var RENDERERS = {
+    column: function (elm, ctx, seen) {
+      var n = containerNode("flex", elm, ctx, seen);
+      n.style.flexDirection = "column";
+      return n;
+    },
+    row: function (elm, ctx, seen) {
+      var n = containerNode("flex", elm, ctx, seen);
+      n.style.flexDirection = "row";
+      return n;
+    },
+    grid: function (elm, ctx, seen) {
+      var n = containerNode("grid", elm, ctx, seen);
+      var cols = Math.max(1, Math.round(num(elm.props && elm.props.columns, 2) || 2));
+      n.style.gridTemplateColumns = "repeat(" + cols + ", minmax(0, 1fr))";
+      return n;
+    },
+    stack: renderStack,
+    pages: renderPages,
+    text: function (elm, ctx) {
+      var p = elm.props || {};
+      var n = el("div");
+      var v = p.text != null ? p.text : (p.value != null ? p.value : (p.content != null ? p.content : (p.label != null ? p.label : "")));
+      n.textContent = String(v);
+      n.style.fontSize = sizePx(p.size, "21px");
+      n.style.lineHeight = p.lineHeight != null ? String(p.lineHeight) : "1.3";
+      if (p.mono) n.style.fontFamily = '"DejaVu Sans Mono", monospace';
+      var c = resolveColor(p.color, ctx.theme, null);
+      if (c) n.style.color = c;
+      if (p.weight != null) n.style.fontWeight = String(p.weight);
+      else if (p.bold) n.style.fontWeight = "700";
+      if (p.align && ["left", "center", "right", "justify"].indexOf(p.align) >= 0) n.style.textAlign = p.align;
+      if (p.letterSpacing != null) n.style.letterSpacing = sizePx(p.letterSpacing, null);
+      return n;
+    },
+    icon: function (elm, ctx) {
+      var p = elm.props || {};
+      var n = iconNode(p.name, p.size, resolveColor(p.color, ctx.theme, null));
+      n.style.color = resolveColor(p.color, ctx.theme, null) || "currentColor";
+      return n;
+    },
+    image: function (elm, ctx) {
+      var p = elm.props || {};
+      var src = typeof p.src === "string" ? p.src.trim() : "";
+      if (!/^https:\/\//i.test(src) && !/^http:\/\//i.test(src)) {
+        var ph = el("div", "b-unknown");
+        ph.textContent = "image";
+        return ph;
+      }
+      var n = el("img", "b-image");
+      n.src = src;
+      n.alt = p.alt != null ? String(p.alt) : "";
+      n.loading = "lazy";
+      n.decoding = "async";
+      var fit = p.fit || "cover";
+      n.style.objectFit = fit === "fill" ? "fill" : fit; // cover | contain | none | scale-down
+      if (p.width == null) n.style.width = "100%";
+      if (p.height == null) n.style.height = "100%";
+      return n;
+    },
+    stat: function (elm, ctx) {
+      var p = elm.props || {};
+      var n = el("div");
+      n.style.display = "flex"; n.style.flexDirection = "column"; n.style.gap = "6px";
+      n.style.minWidth = "0";
+      if (p.icon) {
+        var ic = iconNode(p.icon, p.iconSize || 26, resolveColor(p.iconColor || p.color, ctx.theme, null) || ctx.theme.accent);
+        n.appendChild(ic);
+      }
+      if (p.label != null && p.label !== "") {
+        var lab = labelStyle(el("div"), { size: p.labelSize != null ? p.labelSize : 14, color: p.labelColor }, ctx.theme);
+        lab.textContent = String(p.label);
+        n.appendChild(lab);
+      }
+      var valRow = el("div");
+      valRow.style.display = "flex"; valRow.style.alignItems = "baseline"; valRow.style.gap = "8px"; valRow.style.flexWrap = "wrap";
+      var val = el("div");
+      val.textContent = p.value == null ? "" : String(p.value);
+      val.style.fontSize = sizePx(p.size || p.valueSize, "56px");
+      val.style.fontWeight = "700";
+      val.style.lineHeight = "1.05";
+      if (p.mono) val.style.fontFamily = '"DejaVu Sans Mono", monospace';
+      var vc = resolveColor(p.color, ctx.theme, null);
+      if (vc) val.style.color = vc;
+      valRow.appendChild(val);
+      if (p.unit != null && p.unit !== "") {
+        var unit = el("div");
+        unit.textContent = String(p.unit);
+        unit.style.fontSize = sizePx(p.unitSize, "24px");
+        unit.style.color = resolveColor(p.unitColor, ctx.theme, null) || "var(--muted)";
+        unit.style.fontWeight = "600";
+        valRow.appendChild(unit);
+      }
+      n.appendChild(valRow);
+      if (p.sub != null && p.sub !== "") {
+        var sub = el("div");
+        sub.textContent = String(p.sub);
+        sub.style.fontSize = sizePx(p.subSize, "17px");
+        sub.style.color = "var(--muted)";
+        n.appendChild(sub);
+      }
+      return n;
+    },
+    badge: function (elm, ctx) {
+      var p = elm.props || {};
+      var n = el("span");
+      n.style.display = "inline-flex"; n.style.alignItems = "center"; n.style.gap = "6px";
+      n.style.alignSelf = "flex-start";
+      // The badge's text colour is computed here (tint + lightened text below); keep the
+      // generic applyCommon pass from overwriting it with the raw props.color again.
+      n.__bPreserveColor = true;
+      var themeTokens = { muted: 1, accent: 1, primary: 1, text: 1, white: 1, body: 1 };
+      var explicitColor = p.color != null && p.color !== "" ? resolveColor(p.color, ctx.theme, null) : null;
+      var bg = resolveColor(p.background || p.bg, ctx.theme, null);
+      var textColor = resolveColor(p.textColor, ctx.theme, null);
+      if (explicitColor && !bg) {
+        // An explicit colour means "tint it": translucent fill, same-colour border, and
+        // text lightened toward white so a dark hex stays readable on the dark panel.
+        // A theme token instead keeps the accent for its text.
+        n.style.background = alphaOf(explicitColor, 0.18);
+        n.style.color = textColor || (themeTokens[String(p.color)] ? (ctx.theme.accent || "var(--accent)") : (lightenTowardWhite(explicitColor, 0.55) || explicitColor));
+        n.style.border = "1px solid " + alphaOf(explicitColor, 0.45);
+      } else {
+        var accent = explicitColor || ctx.theme.accent || "var(--accent)";
+        n.style.background = bg || hexRgba(ctx.theme.accent, 0.16) || "rgba(34,211,238,.16)";
+        n.style.color = textColor || (bg ? "#fff" : accent);
+        if (!bg) n.style.border = "1px solid " + (hexRgba(ctx.theme.accent, 0.45) || "rgba(34,211,238,.45)");
+      }
+      n.style.borderRadius = sizePx(p.radius, "999px");
+      n.style.padding = p.padding != null ? sizePx(p.padding, null) : "4px 12px";
+      n.style.fontSize = sizePx(p.size, "15px");
+      n.style.fontWeight = "700";
+      n.style.letterSpacing = ".03em";
+      n.style.whiteSpace = "nowrap";
+      var t = p.text != null ? p.text : (p.label != null ? p.label : (p.value != null ? p.value : ""));
+      n.textContent = String(t);
+      return n;
+    },
+    divider: function (elm, ctx) {
+      var p = elm.props || {};
+      var n = el("div");
+      var col = resolveColor(p.color, ctx.theme, null) || "var(--border)";
+      if (p.orientation === "vertical") {
+        n.style.width = "1px"; n.style.height = p.height != null ? sizePx(p.height, null) : "100%"; n.style.flex = "0 0 auto";
+        n.style.background = col;
+      } else {
+        n.style.height = p.thickness != null ? sizePx(p.thickness, "1px") : "1px";
+        n.style.width = "100%"; n.style.flex = "0 0 auto"; n.style.background = col;
+      }
+      return n;
+    },
+    spacer: function (elm) {
+      var p = elm.props || {};
+      var n = el("div");
+      var s = num(p.size, 24);
+      n.style.width = s + "px"; n.style.height = s + "px"; n.style.flex = "0 0 auto";
+      return n;
+    },
+    progress: function (elm, ctx) {
+      var p = elm.props || {};
+      var n = el("div");
+      n.style.display = "flex"; n.style.flexDirection = "column"; n.style.gap = "8px"; n.style.width = "100%";
+      var min = num(p.min, 0), max = num(p.max, 100);
+      if (max <= min) max = min + 1;
+      var pct = Math.max(0, Math.min(100, ((num(p.value, 0) - min) / (max - min)) * 100));
+      if (p.label != null && p.label !== "") {
+        var row = el("div");
+        row.style.display = "flex"; row.style.justifyContent = "space-between"; row.style.alignItems = "baseline";
+        var lab = el("span"); lab.textContent = String(p.label);
+        lab.style.fontSize = sizePx(p.labelSize, "15px"); lab.style.color = "var(--muted)";
+        lab.style.letterSpacing = ".06em"; lab.style.textTransform = "uppercase"; lab.style.fontWeight = "600";
+        var pv = el("span"); pv.textContent = Math.round(pct) + "%";
+        pv.style.fontSize = sizePx(p.labelSize, "15px"); pv.style.color = "var(--muted)";
+        pv.style.fontFamily = '"DejaVu Sans Mono", monospace';
+        row.appendChild(lab); row.appendChild(pv);
+        n.appendChild(row);
+      }
+      var track = el("div");
+      track.style.height = sizePx(p.thickness, "12px");
+      track.style.borderRadius = "999px";
+      track.style.background = resolveColor(p.trackColor, ctx.theme, null) || "var(--border)";
+      track.style.overflow = "hidden";
+      var fill = el("div");
+      fill.style.height = "100%"; fill.style.width = pct + "%"; fill.style.borderRadius = "999px";
+      fill.style.background = resolveColor(p.color, ctx.theme, null) || ctx.theme.accent;
+      fill.style.transition = "width .5s ease";
+      track.appendChild(fill);
+      n.appendChild(track);
+      return n;
+    },
+    gauge: function (elm, ctx) { return gaugeNode(elm.props || {}, ctx); },
+    sparkline: function (elm, ctx) { return sparklineNode(elm.props || {}, ctx); },
+    chart: function (elm, ctx) { return chartNode(elm.props || {}, ctx); },
+    table: function (elm, ctx) {
+      var p = elm.props || {};
+      var n = el("div");
+      n.style.width = "100%"; n.style.minWidth = "0";
+      var table = el("table", "b-table");
+      if (p.caption != null && p.caption !== "") {
+        var cap = el("caption");
+        cap.textContent = String(p.caption);
+        cap.style.fontSize = sizePx(p.captionSize, "17px");
+        cap.style.color = "var(--muted)";
+        cap.style.paddingBottom = "8px";
+        table.appendChild(cap);
+      }
+      var align = Array.isArray(p.align) ? p.align : null;
+      function cellAlign(i, v) {
+        if (align && align[i]) return align[i] === "right" || align[i] === "center" ? align[i] : "left";
+        return isNum(v) ? "right" : "left";
+      }
+      var headers = Array.isArray(p.headers) ? p.headers : [];
+      if (headers.length) {
+        var thead = el("thead"), htr = el("tr");
+        headers.forEach(function (h, i) {
+          var th = el("th");
+          th.textContent = String(h);
+          th.style.textAlign = align && align[i] ? align[i] : "left";
+          th.style.color = "var(--muted)";
+          th.style.fontSize = "14px"; th.style.letterSpacing = ".08em"; th.style.textTransform = "uppercase"; th.style.fontWeight = "600";
+          th.style.padding = "10px 12px"; th.style.borderBottom = "1px solid var(--border)";
+          htr.appendChild(th);
+        });
+        thead.appendChild(htr); table.appendChild(thead);
+      }
+      var tbody = el("tbody");
+      var rows = Array.isArray(p.rows) ? p.rows.slice(0, 10) : [];
+      rows.forEach(function (row) {
+        var tr = el("tr");
+        (Array.isArray(row) ? row : [row]).forEach(function (v, i) {
+          var td = el("td");
+          td.textContent = v == null ? "" : String(v);
+          td.style.textAlign = cellAlign(i, v);
+          td.style.padding = "10px 12px";
+          td.style.borderBottom = "1px solid var(--border)";
+          td.style.color = "var(--body)";
+          if (isNum(v) || (typeof v === "string" && /^-?[\d.,]+%?$/.test(v.trim()))) td.style.fontVariantNumeric = "tabular-nums";
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+      table.appendChild(tbody);
+      n.appendChild(table);
+      return n;
+    },
+    fields: function (elm, ctx) {
+      var p = elm.props || {};
+      var n = el("div");
+      n.style.display = "grid";
+      var cols = Math.max(1, Math.round(num(p.columns, 2) || 2));
+      n.style.gridTemplateColumns = "repeat(" + cols + ", minmax(0, 1fr))";
+      n.style.gap = p.gap != null ? sizePx(p.gap, "16px") : "16px";
+      n.style.width = "100%";
+      var items = [];
+      if (Array.isArray(p.items)) items = p.items;
+      else if (p.items && typeof p.items === "object") items = Object.keys(p.items).map(function (k) { return { label: k, value: p.items[k] }; });
+      items.forEach(function (it) {
+        if (!it || typeof it !== "object") return;
+        var cell = el("div");
+        cell.style.display = "flex"; cell.style.flexDirection = "column"; cell.style.gap = "4px"; cell.style.minWidth = "0";
+        var lab = el("div"); lab.textContent = String(it.label == null ? "" : it.label);
+        lab.style.color = "var(--muted)"; lab.style.fontSize = sizePx(p.labelSize, "14px");
+        lab.style.letterSpacing = ".08em"; lab.style.textTransform = "uppercase"; lab.style.fontWeight = "600";
+        var val = el("div"); val.textContent = it.value == null ? "" : String(it.value);
+        val.style.fontSize = sizePx(p.valueSize || p.size, "21px"); val.style.fontWeight = "600"; val.style.color = "var(--text)";
+        if (p.mono) val.style.fontFamily = '"DejaVu Sans Mono", monospace';
+        cell.appendChild(lab); cell.appendChild(val);
+        n.appendChild(cell);
+      });
+      return n;
+    }
+  };
+  function renderElement(key, ctx, seen) {
+    var elm = ctx.elements ? ctx.elements[key] : null;
+    if (!elm || typeof elm !== "object") return unknownNode(key);
+    if (elm.visible === false) return null;
+    if (seen.indexOf(key) >= 0 || seen.length > 60) return unknownNode(elm.type);
+    var renderer = RENDERERS[elm.type];
+    if (!renderer) return unknownNode(elm.type);
+    var node;
+    try {
+      node = renderer(elm, ctx, seen.concat([key]));
+    } catch (err) {
+      return unknownNode(elm.type);
+    }
+    if (!node) return null;
+    applyCommon(node, elm.props || {}, ctx.theme);
+    return node;
+  }
+  function polar(cx, cy, r, deg) {
+    var rad = (deg * Math.PI) / 180;
+    return [cx + r * Math.cos(rad), cy + r * Math.sin(rad)];
+  }
+  function arcPath(cx, cy, r, startDeg, endDeg) {
+    var s = polar(cx, cy, r, startDeg), e = polar(cx, cy, r, endDeg);
+    var large = endDeg - startDeg > 180 ? 1 : 0;
+    return "M " + s[0].toFixed(2) + " " + s[1].toFixed(2) + " A " + r + " " + r + " 0 " + large + " 1 " + e[0].toFixed(2) + " " + e[1].toFixed(2);
+  }
+  function smoothPath(pts) {
+    if (!pts.length) return "";
+    if (pts.length === 1) return "M " + pts[0][0].toFixed(1) + " " + pts[0][1].toFixed(1);
+    var d = "M " + pts[0][0].toFixed(1) + " " + pts[0][1].toFixed(1);
+    for (var i = 0; i < pts.length - 1; i++) {
+      var p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(pts.length - 1, i + 2)];
+      var c1x = p1[0] + (p2[0] - p0[0]) / 6, c1y = p1[1] + (p2[1] - p0[1]) / 6;
+      var c2x = p2[0] - (p3[0] - p1[0]) / 6, c2y = p2[1] - (p3[1] - p1[1]) / 6;
+      d += " C " + c1x.toFixed(1) + " " + c1y.toFixed(1) + ", " + c2x.toFixed(1) + " " + c2y.toFixed(1) + ", " + p2[0].toFixed(1) + " " + p2[1].toFixed(1);
+    }
+    return d;
+  }
+  function runsFromValues(values) {
+    var runs = [], cur = null;
+    values.forEach(function (v, i) {
+      if (v == null) { if (cur) { runs.push(cur); cur = null; } return; }
+      if (!cur) cur = [];
+      cur.push([i, v]);
+    });
+    if (cur) runs.push(cur);
+    return runs;
+  }
+  function niceScale(loIn, hiIn) {
+    var lo = loIn, hi = hiIn;
+    if (!isFinite(lo) || !isFinite(hi)) { lo = 0; hi = 1; }
+    if (lo === hi) { lo -= 1; hi += 1; }
+    var span = hi - lo;
+    var rawStep = span / 4;
+    var mag = Math.pow(10, Math.floor(Math.log10(rawStep)));
+    var norm = rawStep / mag;
+    var stepMul = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10;
+    var step = stepMul * mag;
+    var ticks = [];
+    for (var t = Math.ceil(lo / step) * step; t <= hi + step * 1e-9; t += step) ticks.push(Math.round(t * 1e10) / 1e10);
+    return { lo: lo, hi: hi, ticks: ticks, step: step };
+  }
+  function seriesList(p, categories) {
+    var raw = [];
+    if (Array.isArray(p.series)) raw = p.series;
+    else if (p.series && typeof p.series === "object") raw = [p.series];
+    else if (Array.isArray(p.values)) raw = [{ name: p.name || "", values: p.values }];
+    else if (Array.isArray(p.data)) raw = [{ name: p.name || "", values: p.data }];
+    var limit = categories && categories.length ? categories.length : Infinity;
+    return raw.map(function (s, i) {
+      if (!s || typeof s !== "object") return null;
+      var vals = Array.isArray(s.values) ? s.values : (Array.isArray(s.data) ? s.data : []);
+      var values = vals.slice(0, limit).map(function (v) { return num(v, null); });
+      return { name: s.name != null ? String(s.name) : "Series " + (i + 1), values: values, color: s.color };
+    }).filter(Boolean);
+  }
+  function dataExtent(series) {
+    var lo = Infinity, hi = -Infinity;
+    series.forEach(function (s) { s.values.forEach(function (v) { if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }); });
+    return isFinite(lo) ? [lo, hi] : [0, 1];
+  }
+  function gaugeNode(p, ctx) {
+    var wrap = el("div");
+    var size = num(p.size, 190);
+    wrap.style.position = "relative";
+    wrap.style.width = size + "px"; wrap.style.height = size + "px"; wrap.style.maxWidth = "100%"; wrap.style.flex = "0 0 auto";
+    var min = num(p.min, 0), max = num(p.max, 100);
+    if (max <= min) max = min + 1;
+    var frac = Math.max(0, Math.min(1, (num(p.value, min) - min) / (max - min)));
+    var color = resolveColor(p.color, ctx.theme, null) || ctx.theme.accent;
+    var cx = 100, cy = 100, r = 76, start = 135, sweep = 270;
+    var svg = '<svg viewBox="0 0 200 200" width="100%" height="100%" style="display:block" aria-hidden="true">';
+    svg += '<path d="' + arcPath(cx, cy, r, start, start + sweep) + '" fill="none" stroke="#1f2a35" stroke-width="16" stroke-linecap="round"/>';
+    if (frac > 0) svg += '<path d="' + arcPath(cx, cy, r, start, start + sweep * frac) + '" fill="none" stroke="' + esc(color) + '" stroke-width="16" stroke-linecap="round"/>';
+    var pMin = polar(cx, cy, r + 20, start), pMax = polar(cx, cy, r + 20, start + sweep);
+    svg += '<text x="' + pMin[0] + '" y="' + (pMin[1] + 4) + '" text-anchor="middle" font-size="12" fill="#8b98a8">' + esc(fmt(min)) + "</text>";
+    svg += '<text x="' + pMax[0] + '" y="' + (pMax[1] + 4) + '" text-anchor="middle" font-size="12" fill="#8b98a8">' + esc(fmt(max)) + "</text>";
+    svg += "</svg>";
+    wrap.innerHTML = svg;
+    var center = el("div");
+    center.style.position = "absolute"; center.style.inset = "0";
+    center.style.display = "flex"; center.style.flexDirection = "column"; center.style.alignItems = "center"; center.style.justifyContent = "center";
+    center.style.gap = "2px"; center.style.pointerEvents = "none"; center.style.textAlign = "center";
+    var val = el("div");
+    val.textContent = fmt(p.value) + (p.unit ? " " + String(p.unit) : "");
+    val.style.fontSize = sizePx(p.valueSize, "34px"); val.style.fontWeight = "700"; val.style.color = "var(--text)"; val.style.lineHeight = "1.1";
+    center.appendChild(val);
+    if (p.label != null && p.label !== "") {
+      var lab = el("div"); lab.textContent = String(p.label);
+      lab.style.fontSize = "13px"; lab.style.color = "var(--muted)"; lab.style.letterSpacing = ".08em"; lab.style.textTransform = "uppercase"; lab.style.fontWeight = "600";
+      center.appendChild(lab);
+    }
+    wrap.appendChild(center);
+    return wrap;
+  }
+  function sparklineNode(p, ctx) {
+    var wrap = el("div");
+    wrap.style.width = "100%"; wrap.style.minWidth = "0";
+    var series = [];
+    if (Array.isArray(p.data)) series = [p.data];
+    else if (Array.isArray(p.series)) {
+      p.series.forEach(function (s) {
+        if (Array.isArray(s)) series.push(s);
+        else if (s && Array.isArray(s.values)) series.push(s.values);
+        else if (s && Array.isArray(s.data)) series.push(s.data);
+      });
+    }
+    if (!series.length && p.series && !Array.isArray(p.series) && Array.isArray(p.series.values)) series = [p.series.values];
+    if (!series.length && Array.isArray(p.values)) series = [p.values];
+    series = series.map(function (vs) { return vs.map(function (v) { return num(v, null); }); }).filter(function (vs) { return vs.some(function (v) { return v != null; }); });
+    if (!series.length) {
+      var empty = el("div"); empty.style.height = sizePx(p.height, "48px"); empty.style.borderBottom = "1px solid var(--border)";
+      wrap.appendChild(empty); return wrap;
+    }
+    var pal = palette(ctx.theme);
+    var all = [];
+    series.forEach(function (vs) { vs.forEach(function (v) { if (v != null) all.push(v); }); });
+    var lo = p.min != null ? num(p.min, Math.min.apply(null, all)) : Math.min.apply(null, all);
+    var hi = p.max != null ? num(p.max, Math.max.apply(null, all)) : Math.max.apply(null, all);
+    if (hi <= lo) { hi = lo + 1; }
+    var pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+    var W = 300, H = 80, gid = "bspark" + (++uid);
+    var color = resolveColor(p.color, ctx.theme, null) || ctx.theme.accent;
+    var svg = '<svg viewBox="0 0 ' + W + " " + H + '" width="100%" height="' + sizeNum(p.height, 52) + '" preserveAspectRatio="none" style="display:block" aria-hidden="true">';
+    svg += '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + esc(color) + '" stop-opacity=".35"/><stop offset="1" stop-color="' + esc(color) + '" stop-opacity="0"/></linearGradient></defs>';
+    series.forEach(function (vals, si) {
+      var col = si === 0 ? color : pal[si % pal.length];
+      var pts = vals.map(function (v, i) { return v == null ? null : [vals.length === 1 ? W / 2 : (i / (vals.length - 1)) * (W - 4) + 2, H - 4 - ((v - lo) / (hi - lo)) * (H - 10)]; }).filter(Boolean);
+      if (pts.length < 1) return;
+      var line = smoothPath(pts);
+      if (si === 0) svg += '<path d="' + line + " L " + pts[pts.length - 1][0].toFixed(1) + " " + H + " L " + pts[0][0].toFixed(1) + " " + H + ' Z" fill="url(#' + gid + ')" stroke="none"/>';
+      svg += '<path d="' + line + '" fill="none" stroke="' + esc(col) + '" stroke-width="2.2" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round"' + (si > 0 ? ' opacity=".55"' : "") + "/>";
+      var last = pts[pts.length - 1];
+      svg += '<circle cx="' + last[0].toFixed(1) + '" cy="' + last[1].toFixed(1) + '" r="3.2" fill="' + esc(col) + '" stroke="#0a0e14" stroke-width="1.4" vector-effect="non-scaling-stroke"/>';
+    });
+    svg += "</svg>";
+    wrap.innerHTML = svg;
+    return wrap;
+  }
+  function legendRow(items, theme) {
+    var row = el("div");
+    row.style.display = "flex"; row.style.flexWrap = "wrap"; row.style.gap = "14px"; row.style.alignItems = "center";
+    items.forEach(function (it) {
+      var item = el("span");
+      item.style.display = "inline-flex"; item.style.alignItems = "center"; item.style.gap = "7px";
+      item.style.fontSize = "15px"; item.style.color = "var(--muted)";
+      var sw = el("span");
+      sw.style.width = it.shape === "rect" ? "12px" : "22px";
+      sw.style.height = it.shape === "rect" ? "12px" : "4px";
+      sw.style.borderRadius = it.shape === "circle" ? "50%" : "999px";
+      sw.style.background = it.color; sw.style.flex = "0 0 auto";
+      item.appendChild(sw); item.appendChild(textNode(it.label));
+      row.appendChild(item);
+    });
+    return row;
+  }
+  function chartNode(p, ctx) {
+    var wrap = el("div");
+    wrap.style.display = "flex"; wrap.style.flexDirection = "column"; wrap.style.gap = "10px";
+    wrap.style.width = "100%"; wrap.style.minWidth = "0"; wrap.style.minHeight = "0";
+    var pal = palette(ctx.theme);
+    var kind = p.kind || "line";
+    var categories = (Array.isArray(p.categories) ? p.categories : []).map(function (c) { return String(c); });
+    var series = seriesList(p, categories);
+    var showLegend = p.legend != null ? !!p.legend : ((kind === "pie" || kind === "donut") ? true : series.length > 1);
+    var header = el("div");
+    header.style.display = "flex"; header.style.alignItems = "baseline"; header.style.justifyContent = "space-between"; header.style.gap = "16px"; header.style.flexWrap = "wrap";
+    if (p.title != null && p.title !== "") {
+      var t = el("div"); t.textContent = String(p.title);
+      t.style.fontSize = sizePx(p.titleSize, "21px"); t.style.fontWeight = "600"; t.style.color = "var(--text)";
+      header.appendChild(t);
+    }
+    var svgWrap = el("div");
+    svgWrap.style.flex = "1 1 auto"; svgWrap.style.minHeight = "0"; svgWrap.style.width = "100%";
+    wrap.appendChild(header); wrap.appendChild(svgWrap);
+
+    if (kind === "pie" || kind === "donut") {
+      var segs = (Array.isArray(p.segments) ? p.segments : []).filter(function (s) { return s && num(s.value, 0) > 0; })
+        .map(function (s, i) { return { label: String(s.label != null ? s.label : "Segment " + (i + 1)), value: num(s.value, 0), color: resolveColor(s.color, ctx.theme, null) || pal[i % pal.length] }; });
+      var total = segs.reduce(function (a, s) { return a + s.value; }, 0);
+      var W = 800, H = 340, cx = 400, cy = 170, R = 138, rIn = kind === "donut" ? Math.round(R * 0.62) : 0;
+      var svg = '<svg viewBox="0 0 ' + W + " " + H + '" width="100%" height="100%" preserveAspectRatio="xMidYMid meet" style="display:block" aria-hidden="true">';
+      if (!segs.length || total <= 0) {
+        svg += '<text x="400" y="170" text-anchor="middle" font-size="17" fill="#8b98a8">no data</text>';
+      } else {
+        var ang = -90;
+        segs.forEach(function (s) {
+          var frac = s.value / total, sweepA = frac * 360, a1 = ang + sweepA;
+          var d;
+          if (frac >= 0.9999) {
+            d = kind === "donut"
+              ? "M " + (cx - R) + " " + cy + " A " + R + " " + R + " 0 1 0 " + (cx + R) + " " + cy + " A " + R + " " + R + " 0 1 0 " + (cx - R) + " " + cy + " M " + (cx - rIn) + " " + cy + " A " + rIn + " " + rIn + " 0 1 1 " + (cx + rIn) + " " + cy + " A " + rIn + " " + rIn + " 0 1 1 " + (cx - rIn) + " " + cy + " Z"
+              : "M " + (cx - R) + " " + cy + " A " + R + " " + R + " 0 1 0 " + (cx + R) + " " + cy + " A " + R + " " + R + " 0 1 0 " + (cx - R) + " " + cy + " Z";
+          } else {
+            var large = sweepA > 180 ? 1 : 0;
+            var p0 = polar(cx, cy, R, ang), p1 = polar(cx, cy, R, a1);
+            if (kind === "donut") {
+              var q1 = polar(cx, cy, rIn, a1), q0 = polar(cx, cy, rIn, ang);
+              d = "M " + p0[0].toFixed(2) + " " + p0[1].toFixed(2) + " A " + R + " " + R + " 0 " + large + " 1 " + p1[0].toFixed(2) + " " + p1[1].toFixed(2) + " L " + q1[0].toFixed(2) + " " + q1[1].toFixed(2) + " A " + rIn + " " + rIn + " 0 " + large + " 0 " + q0[0].toFixed(2) + " " + q0[1].toFixed(2) + " Z";
+            } else {
+              d = "M " + cx + " " + cy + " L " + p0[0].toFixed(2) + " " + p0[1].toFixed(2) + " A " + R + " " + R + " 0 " + large + " 1 " + p1[0].toFixed(2) + " " + p1[1].toFixed(2) + " Z";
+            }
+          }
+          svg += '<path d="' + d + '" fill="' + esc(s.color) + '" stroke="#0a0e14" stroke-width="2"/>';
+          var pct = (frac * 100);
+          if (pct >= 8 && frac < 0.9999) {
+            var mid = polar(cx, cy, kind === "donut" ? (R + rIn) / 2 : R * 0.62, ang + sweepA / 2);
+            svg += '<text x="' + mid[0].toFixed(1) + '" y="' + (mid[1] + 5).toFixed(1) + '" text-anchor="middle" font-size="15" font-weight="700" fill="#0a0e14">' + Math.round(pct) + "%</text>";
+          }
+          ang = a1;
+        });
+        if (kind === "donut") {
+          svg += '<text x="' + cx + '" y="' + (cy + 2) + '" text-anchor="middle" font-size="32" font-weight="700" fill="#e8edf2">' + esc(fmt(total) + (p.unit ? String(p.unit) : "")) + "</text>";
+          svg += '<text x="' + cx + '" y="' + (cy + 26) + '" text-anchor="middle" font-size="12" letter-spacing="2" fill="#8b98a8">TOTAL</text>';
+        }
+      }
+      svg += "</svg>";
+      svgWrap.innerHTML = svg;
+      if (showLegend && segs.length) {
+        header.appendChild(legendRow(segs.map(function (s) {
+          return { color: s.color, shape: "circle", label: s.label + " \u00B7 " + fmt(s.value) + (p.unit ? String(p.unit) : "") };
+        }), ctx.theme));
+      }
+      return wrap;
+    }
+
+    if (!series.length) {
+      svgWrap.innerHTML = '<svg viewBox="0 0 800 200" width="100%" height="100%" style="display:block"><text x="400" y="105" text-anchor="middle" font-size="17" fill="#8b98a8">no data</text></svg>';
+      return wrap;
+    }
+    series.forEach(function (s, i) { s._color = resolveColor(s.color, ctx.theme, null) || pal[i % pal.length]; });
+    var ext = dataExtent(series);
+    var lo = p.min != null ? num(p.min, ext[0]) : ext[0];
+    var hi = p.max != null ? num(p.max, ext[1]) : ext[1];
+    // Pad each auto side of the domain by ~6% of the span so a series (and its
+    // last-point label) never runs into the frame or the top gridline. An explicit
+    // min/max is still honoured exactly on the side it was given.
+    var domainSpan = hi - lo;
+    if (domainSpan > 0) {
+      if (p.min == null) lo -= domainSpan * 0.06;
+      if (p.max == null) hi += domainSpan * 0.06;
+    }
+    var n = Math.max(categories.length, 1);
+    series.forEach(function (s) { n = Math.max(n, s.values.length); });
+    if (!categories.length) categories = Array.from({ length: n }, function (_, i) { return String(i); });
+    var scale = niceScale(lo, hi);
+    var H = Math.max(180, Math.min(560, num(p.height, 320) || 320));
+    var W = 800;
+    var left = p.yLabel ? 74 : 56, right = 20, top = 26, bottom = p.xLabel ? 54 : 36;
+    var plotW = W - left - right, plotH = H - top - bottom;
+    var xFor = function (i) { return n <= 1 ? left + plotW / 2 : left + (i / (n - 1)) * plotW; };
+    var yFor = function (v) { return top + (1 - (v - scale.lo) / (scale.hi - scale.lo)) * plotH; };
+    var plotBottom = top + plotH, plotTop = top;
+    var svg = '<svg viewBox="0 0 ' + W + " " + H + '" width="100%" height="100%" preserveAspectRatio="xMidYMid meet" style="display:block" aria-hidden="true">';
+    scale.ticks.forEach(function (t) {
+      var y = yFor(t);
+      svg += '<line x1="' + left + '" x2="' + (left + plotW) + '" y1="' + y.toFixed(1) + '" y2="' + y.toFixed(1) + '" stroke="#1f2a35" stroke-width="1"/>';
+      svg += '<text x="' + (left - 10) + '" y="' + (y + 5).toFixed(1) + '" text-anchor="end" font-size="14" fill="#8b98a8">' + esc(fmt(t)) + "</text>";
+    });
+    svg += '<line x1="' + left + '" x2="' + (left + plotW) + '" y1="' + plotBottom + '" y2="' + plotBottom + '" stroke="#2a3644" stroke-width="1"/>';
+    if (p.yLabel) {
+      svg += '<text x="16" y="' + (plotTop + plotH / 2) + '" text-anchor="middle" transform="rotate(-90 16 ' + (plotTop + plotH / 2) + ')" font-size="13" fill="#8b98a8">' + esc(p.yLabel) + "</text>";
+    }
+    if (p.xLabel) svg += '<text x="' + (left + plotW / 2) + '" y="' + (H - 6) + '" text-anchor="middle" font-size="13" fill="#8b98a8">' + esc(p.xLabel) + "</text>";
+    // X labels, thinned so they never overlap.
+    var maxLabels = Math.max(1, Math.floor(plotW / 86));
+    var step = Math.max(1, Math.ceil(n / maxLabels));
+    var labelIdx = [];
+    for (var li = 0; li < n; li += step) labelIdx.push(li);
+    if (n > 1 && labelIdx[labelIdx.length - 1] !== n - 1 && (n - 1 - labelIdx[labelIdx.length - 1]) >= Math.ceil(step / 2)) labelIdx.push(n - 1);
+    labelIdx.forEach(function (i) {
+      svg += '<text x="' + xFor(i).toFixed(1) + '" y="' + (plotBottom + 22) + '" text-anchor="middle" font-size="14" fill="#8b98a8">' + esc(categories[i] != null ? categories[i] : String(i)) + "</text>";
+    });
+
+    if (kind === "bar") {
+      var zeroVal = Math.max(scale.lo, Math.min(scale.hi, 0));
+      var zeroY = yFor(zeroVal);
+      var groupW = n > 0 ? plotW / n : plotW;
+      var m = series.length;
+      var barW = Math.max(3, Math.min(56, (groupW * 0.72 - (m - 1) * 3) / m));
+      var groupTotal = m * barW + (m - 1) * 3;
+      series.forEach(function (s, si) {
+        for (var i = 0; i < n; i++) {
+          var v = s.values[i];
+          if (v == null) continue;
+          var cxB = left + groupW * i + groupW / 2;
+          var x = cxB - groupTotal / 2 + si * (barW + 3);
+          var yv = yFor(v);
+          var topY = Math.min(yv, zeroY), botY = Math.max(yv, zeroY);
+          var hgt = Math.max(1, botY - topY), r = Math.min(6, barW / 2, hgt);
+          var d2 = "M " + x.toFixed(1) + " " + botY.toFixed(1) + " L " + x.toFixed(1) + " " + (topY + r).toFixed(1) + " Q " + x.toFixed(1) + " " + topY.toFixed(1) + " " + (x + r).toFixed(1) + " " + topY.toFixed(1) + " L " + (x + barW - r).toFixed(1) + " " + topY.toFixed(1) + " Q " + (x + barW).toFixed(1) + " " + topY.toFixed(1) + " " + (x + barW).toFixed(1) + " " + (topY + r).toFixed(1) + " L " + (x + barW).toFixed(1) + " " + botY.toFixed(1) + " Z";
+          svg += '<path d="' + d2 + '" fill="' + esc(s._color) + '"/>';
+          if (m === 1 && n <= 12) {
+            svg += '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + (topY - 7).toFixed(1) + '" text-anchor="middle" font-size="14" font-weight="600" fill="#c9d1d9">' + esc(fmt(v)) + "</text>";
+          }
+        }
+      });
+    } else {
+      series.forEach(function (s, si) {
+        var col = s._color;
+        var gid = "barea" + (++uid);
+        if (kind === "area") {
+          svg += '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + esc(col) + '" stop-opacity=".32"/><stop offset="1" stop-color="' + esc(col) + '" stop-opacity="0"/></linearGradient></defs>';
+        }
+        runsFromValues(s.values).forEach(function (run) {
+          var pts = run.map(function (pair) { return [xFor(pair[0]), yFor(pair[1])]; });
+          var line = smoothPath(pts);
+          if (kind === "area") {
+            svg += '<path d="' + line + " L " + pts[pts.length - 1][0].toFixed(1) + " " + plotBottom + " L " + pts[0][0].toFixed(1) + " " + plotBottom + ' Z" fill="url(#' + gid + ')" stroke="none"/>';
+          }
+          svg += '<path d="' + line + '" fill="none" stroke="' + esc(col) + '" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>';
+        });
+        // Dot + label on the series' last point.
+        for (var j = s.values.length - 1; j >= 0; j--) {
+          if (s.values[j] != null) {
+            var lx = xFor(j), ly = yFor(s.values[j]);
+            var label = fmt(s.values[j]) + (p.unit ? String(p.unit) : "");
+            var anchorEnd = lx > left + plotW - 110;
+            // Keep the label inside the plot: clamped below the top edge (never above
+            // `top`, where the card padding would clip it) and above the x-axis labels.
+            // The padded domain already keeps the point itself off both edges.
+            var labelY = Math.max(plotTop + 13, Math.min(plotBottom - 4, ly - 10));
+            svg += '<circle cx="' + lx.toFixed(1) + '" cy="' + ly.toFixed(1) + '" r="5" fill="' + esc(col) + '" stroke="#0a0e14" stroke-width="2"/>';
+            svg += '<text x="' + (lx + (anchorEnd ? -9 : 9)).toFixed(1) + '" y="' + labelY.toFixed(1) + '" text-anchor="' + (anchorEnd ? "end" : "start") + '" font-size="15" font-weight="700" fill="' + esc(col) + '">' + esc(label) + "</text>";
+            break;
+          }
+        }
+      });
+    }
+    svg += "</svg>";
+    svgWrap.innerHTML = svg;
+    if (showLegend && series.length) {
+      header.appendChild(legendRow(series.map(function (s) { return { color: s._color, shape: kind === "bar" ? "rect" : "line", label: s.name }; }), ctx.theme));
+    }
+    void plotTop;
+    return wrap;
+  }
+  function themeFromSpec(spec, themeIn) {
+    var t = themeIn && typeof themeIn === "object" ? themeIn : {};
+    function pick(key, fb) {
+      var v = sanitizeColor(t[key] != null ? String(t[key]) : "") || sanitizeColor(fb);
+      return v || fb;
+    }
+    return {
+      accent: pick("accent", "#22d3ee"),
+      bg: pick("bg", "#0a0e14"),
+      card: pick("card", "#131a22"),
+      border: pick("border", "#1f2a35"),
+      text: pick("text", "#e8edf2"),
+      muted: pick("muted", "#8b98a8")
+    };
+  }
+  function applyTheme(theme) {
+    var root = document.documentElement;
+    root.style.setProperty("--bg", theme.bg);
+    root.style.setProperty("--accent", theme.accent);
+    root.style.setProperty("--card", theme.card);
+    root.style.setProperty("--border", theme.border);
+    root.style.setProperty("--text", theme.text);
+    root.style.setProperty("--muted", theme.muted);
+    document.body.style.background = theme.bg;
+  }
+  function showPlaceholder() {
+    showingCanvas = false;
+    footer.style.display = "none";
+    app.innerHTML = "";
+    var ph = el("div", "mc-placeholder");
+    ph.textContent = "mission control";
+    app.appendChild(ph);
+  }
+  function updateFooter() {
+    if (!showingCanvas) { footer.style.display = "none"; return; }
+    var mins = null;
+    if (expiresAtMs != null && isFinite(expiresAtMs)) mins = Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 60000));
+    footer.textContent = footerTitle + " \u00B7 canvas" + (mins != null ? " \u00B7 " + mins + "m" : "");
+    footer.style.display = "block";
+  }
+  function renderPayload(payload) {
+    if (!payload || payload.view !== "canvas" || !payload.spec || typeof payload.spec !== "object") {
+      currentKey = "mc";
+      expiresAtMs = null;
+      showPlaceholder();
+      return;
+    }
+    var spec = payload.spec;
+    var key = JSON.stringify({ v: payload.view, e: payload.expires_at || null, t: payload.title || null, s: spec });
+    expiresAtMs = payload.expires_at ? Date.parse(payload.expires_at) : null;
+    var rootElm = spec.elements && spec.root ? spec.elements[spec.root] : null;
+    footerTitle = String(payload.title || spec.title || (spec.props && spec.props.title) || (rootElm && rootElm.props && rootElm.props.title) || "b");
+    if (key === currentKey) { updateFooter(); return; }
+    var theme = themeFromSpec(spec, spec.theme);
+    var ctx = { elements: (spec.elements && typeof spec.elements === "object") ? spec.elements : {}, theme: theme };
+    var built;
+    try {
+      built = renderElement(String(spec.root), ctx, []);
+      if (!built) built = unknownNode(spec.root);
+    } catch (err) {
+      return; // keep the previous frame
+    }
+    applyTheme(theme);
+    app.innerHTML = "";
+    var rootWrap = el("div", "b-root");
+    rootWrap.style.width = "100%"; rootWrap.style.height = "100%";
+    rootWrap.style.display = "flex"; rootWrap.style.flexDirection = "column";
+    if (!built.style.width) built.style.width = "100%";
+    if (!built.style.height) built.style.height = "100%";
+    if (built.style.flexGrow === "") built.style.flexGrow = "1";
+    rootWrap.appendChild(built);
+    app.appendChild(rootWrap);
+    showingCanvas = true;
+    currentKey = key;
+    updateFooter();
+  }
+  function poll() {
+    fetch("/spec.json", { cache: "no-store" })
+      .then(function (res) {
+        if (!res.ok) throw new Error("spec.json " + res.status);
+        return res.json();
+      })
+      .then(function (payload) { renderPayload(payload); })
+      .catch(function () { /* malformed JSON or network error: keep the previous frame */ });
+  }
+  applyTheme(themeFromSpec({}, {}));
+  poll();
+  setInterval(poll, 4000);
+  setInterval(updateFooter, 1000);
+})();
+</script>
+</body>
+</html>

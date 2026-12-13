@@ -1,0 +1,36 @@
+# One workflow per check, each with one job: vercel/repository-dispatch/actions/status reports the
+# first job of its run, so a shared multi-job workflow would report the wrong job under this name.
+name: typecheck
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: read # the status action reads this job's step results
+  statuses: write # and writes them to the commit as a status Vercel Deployment Checks can require
+
+# A new push to a PR supersedes that PR's old run. Main runs are grouped by commit, so a burst of merges
+# never cancels or drops a queued run: a main commit without its check can never be promoted.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Keep this first: it marks the commit pending now, and its post step runs last and reports the job's result.
+      # Fork PRs get a read-only token, so they skip it.
+      - name: notify vercel
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: vercel/repository-dispatch/actions/status@v1
+        with:
+          name: 'Vercel - b: typecheck'
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: typecheck
+        run: pnpm run typecheck

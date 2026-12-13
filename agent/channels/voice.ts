@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 
-import { defineChannel, POST, type RouteHandlerArgs } from "eve/channels";
+import { SessionStrandedError, defineChannel, POST, type RouteHandlerArgs } from "eve/channels";
+import { SessionNotActiveError, type Session } from "eve/sessions";
 
-import { UNSENT_PROMISE_MARKER } from "../lib/call-ends";
+import { UNSENT_PROMISE_MARKER, callEnded, sessionHistory, wakeSession } from "../lib/call-ends";
 import { bearerMatches, delegateAuth } from "../lib/owner";
 
 // An OpenAI-compatible Chat Completions endpoint for the ElevenLabs phone agent's Custom LLM, so a
@@ -54,18 +55,14 @@ type Device = keyof typeof FILLER;
 
 // The wake-up a call gets once it has gone quiet: nobody hears this turn, so promises made on the
 // call are kept through other apps. ElevenLabs never tells b a call ended, so silence stands in.
-const CALL_ENDED = [
-  "[The voice conversation above (a phone call, or the speaker in his room) has ended: nothing has been said on it for a few minutes. Nobody hears what you write in this turn.]",
-  "If you told your owner during it that you'd text him, send details, or do something afterwards, do it now:",
-  'text him with send_message (channel "imessage", to ""), and start any work you promised.',
-  "If nothing was left open, do nothing and reply with just: nothing open.",
-].join("\n");
+const CALL_ENDED = callEnded();
 
 // Starts with the marker memory.ts checks, so this turn is never flagged again.
 const UNSENT_PROMISE = [
   `${UNSENT_PROMISE_MARKER} (like "texting you now"), but you never called send_message or post_file, so nothing was sent.]`,
-  "Send it now with send_message on the channel you promised. Nobody sees your reply to this turn, only what you send.",
-  "If it was already handled or you didn't actually promise one, reply with just: nothing open.",
+  "Send it now with send_message on the channel you promised, then reply with exactly: nothing open. Any other reply to this turn is posted in the chat.",
+  "Only an imminent send counts (\"texting you now\", \"sending that over\"). A promise about a later event (\"PR when the worker's back\", \"I'll tell you when the print finishes\") isn't one: that gets kept when the event happens.",
+  "If it was already handled or you didn't actually promise one, reply with exactly: nothing open. That reply is dropped, so nobody sees it.",
 ].join("\n");
 
 const completions =
@@ -151,25 +148,53 @@ const completions =
 export default defineChannel({
   routes: [
     // Called every couple of minutes by the call-ends schedule.
-    POST("/eve/v1/voice/ended", async (request, { attachSession }) => {
+    POST("/eve/v1/voice/ended", async (request, { attachSession, from }) => {
       if (!bearerMatches(request, process.env.B_VOICE_TOKEN)) return new Response("unauthorized", { status: 401 });
       const { endedCalls, markHandled } = await import("../lib/call-ends.js");
+      // Delivers a wake-up turn into a session. attachSession is fixed to one eve session id and
+      // never creates or follows a replacement, so once that session's run is gone (ended,
+      // expired, or on a deleted deployment) its send() throws SessionNotActiveError (or
+      // SessionStrandedError) forever — eve has no resume/reactivate for an exact session id.
+      // from(address).send() is the channel operation that creates a session when nobody owns
+      // the address; the old session id is a stable address nobody else uses. The fresh session
+      // starts with no eve history, so seed it with the ended conversation from b_transcript
+      // (for a call, what was promised on it) before the wake-up message. The idempotency key
+      // makes a retry of a delivery that secretly landed fail soft instead of doubling the turn.
+      type WakeAuth = Parameters<Session["send"]>[1]["auth"];
+      const deliverWake = async (sessionId: string, message: string, auth: WakeAuth, idempotencyKey: string) => {
+        try {
+          await attachSession(sessionId).send(message, { auth, idempotencyKey });
+          return;
+        } catch (error) {
+          const gone = SessionStrandedError.is(error) || (SessionNotActiveError.is(error) && !error.retryable);
+          if (!gone) throw error;
+          const history = await sessionHistory(sessionId).catch(() => []);
+          await from(sessionId).send(message, { auth, idempotencyKey, ...(history.length ? { history } : {}) });
+        }
+      };
       const woken: string[] = [];
       for (const sessionId of await endedCalls()) {
-        // Marked first, so a slow or failed wake-up is never repeated into a loop.
+        // Marked first (the claim), then retried a bounded number of times inside this sweep by
+        // wakeSession, so a failed wake-up is never repeated into a loop by a later sweep.
         if (!(await markHandled(sessionId))) continue;
-        await attachSession(sessionId)
-          .send(CALL_ENDED, { auth: delegateAuth("voice") })
-          .then(() => woken.push(sessionId))
-          .catch((error) => console.error("call-end wake-up failed", sessionId, error));
+        const sent = await wakeSession(
+          sessionId,
+          () => deliverWake(sessionId, CALL_ENDED, delegateAuth("voice"), `call-end-wake:${sessionId}`),
+          { label: "call-end wake-up failed" },
+        );
+        if (sent) woken.push(sessionId);
       }
       // Same sweep for text turns that promised a message and sent none (memory.ts flags them).
+      // claimUnsentPromises claims each promise once (woken_at), so the same bounded in-sweep
+      // retry and gone-session fallback apply here; the message text itself is unchanged.
       const { claimUnsentPromises } = await import("../lib/call-ends.js");
       for (const p of await claimUnsentPromises()) {
-        await attachSession(p.session_id)
-          .send(`${UNSENT_PROMISE}\nWhat you said: "${p.said}"`, { auth: p.auth as never })
-          .then(() => woken.push(p.session_id))
-          .catch((error) => console.error("unsent-promise wake-up failed", p.session_id, error));
+        const message = `${UNSENT_PROMISE}\nWhat you said: "${p.said}"`;
+        const key = `unsent-promise-wake:${p.session_id}:${createHash("sha256").update(message).digest("hex").slice(0, 16)}`;
+        const sent = await wakeSession(p.session_id, () => deliverWake(p.session_id, message, p.auth as never, key), {
+          label: "unsent-promise wake-up failed",
+        });
+        if (sent) woken.push(p.session_id);
       }
       return Response.json({ woken });
     }),
@@ -178,4 +203,14 @@ export default defineChannel({
     // The "Hey B" speaker on the Inspiron (speaker/ in this repo), through its own ElevenLabs agent.
     POST("/eve/v1/speaker/chat/completions", completions("speaker")),
   ],
+  // Approvals, choices, and sign-ins a call can't show are texted to the owner (lib/call-handoff.ts).
+  events: {
+    "interaction.opened"(event, ctx) {
+      ctx.waitUntil(
+        import("../lib/call-handoff.js")
+          .then(({ handOff }) => handOff(ctx.session.id, event.data))
+          .catch((error) => console.error("call handoff failed", error)),
+      );
+    },
+  },
 });
