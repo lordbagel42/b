@@ -13,6 +13,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 type StubConfig = {
+  reach?: { sessions: number; latest: string | null };
   // Every requested chunk id is already in memory_chunk, with this embedding.
   haveAll?: boolean;
   embedding?: number[];
@@ -96,15 +97,25 @@ export async function db() {
 }
 `;
 
+const transcriptsStubSource = `
+export async function related() { return []; }
+export async function reach() {
+  const s = globalThis.__recallStub;
+  return s.cfg.reach ?? { sessions: 0, latest: null };
+}
+`;
+
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "ai") return { url: "recall-test:ai", shortCircuit: true };
     if (/(^|\/)db\.(js|ts)$/.test(specifier)) return { url: "recall-test:db", shortCircuit: true };
+    if (/(^|\/)transcripts\.(js|ts)$/.test(specifier)) return { url: "recall-test:transcripts", shortCircuit: true };
     return nextResolve(specifier, context);
   },
   load(url, context, nextLoad) {
     if (url === "recall-test:ai") return { format: "module", source: aiStubSource, shortCircuit: true };
     if (url === "recall-test:db") return { format: "module", source: dbStubSource, shortCircuit: true };
+    if (url === "recall-test:transcripts") return { format: "module", source: transcriptsStubSource, shortCircuit: true };
     return nextLoad(url, context);
   },
 });
@@ -128,7 +139,7 @@ const notes = [
 const expected =
   "Notes from your memory that match this message, picked by keyword, so check they fit. " +
   "They're already here: use them directly instead of searching your notes for the same thing.\n" +
-  "- notes/lights.md › Lights: - The lanterns glow on the porch every evening.";
+  "- notes/lights.md:2 (Lights) - The lanterns glow on the porch every evening.";
 
 // A rejected embedding the way the real helper hands it over: a settle handler is
 // already attached, so an unawaited rejection is handled, but awaiting it still throws.
@@ -395,7 +406,7 @@ test("with nothing missing, the same single hybrid result and phase keys as befo
     result,
     "Notes from your memory that match this message, picked by meaning and keyword, so check they fit. " +
       "They're already here: use them directly instead of searching your notes for the same thing.\n" +
-      "- notes/lights.md › Lights: - The lanterns glow on the porch every evening.",
+      "- notes/lights.md:2 (Lights) - The lanterns glow on the porch every evening.",
   );
   assert.deepEqual(state.embedCalls, []);
   assert.deepEqual(state.inserts, []);
@@ -507,4 +518,58 @@ test("on the no query vector path, a slice is not started when less than 1200ms 
     state.inserts.map((ids) => ids.length),
     [31],
   );
+});
+
+test("the depth line is absent when reach finds no other sessions, and each picked chunk is one pointer line", async () => {
+  resetStub();
+  const phases: Record<string, number> = {};
+  const { result } = await captureErrors(() =>
+    relevantFor("lanterns glow porch", notes, {
+      sessionId: "test-session",
+      signal: new AbortController().signal,
+      queryEmbedding: rejectedEmbedding(),
+      phraseLookup: Promise.resolve(null),
+      phases,
+    }),
+  );
+  assert.equal(typeof phases.reach, "number");
+  assert.equal(result.includes("The raw record is deeper here"), false);
+  const lines = result.split("\n");
+  const pointerLines = lines.filter((line) => line.startsWith("- notes/"));
+  assert.deepEqual(pointerLines, ["- notes/lights.md:2 (Lights) - The lanterns glow on the porch every evening."]);
+});
+
+test("the depth line names the other sessions when reach finds them, directly after the picked lines", async () => {
+  resetStub({ reach: { sessions: 6, latest: "2026-12-11T12:00:00.000Z" } });
+  const phases: Record<string, number> = {};
+  const { result } = await captureErrors(() =>
+    relevantFor("lanterns glow porch", notes, {
+      sessionId: "test-session",
+      signal: new AbortController().signal,
+      queryEmbedding: rejectedEmbedding(),
+      phraseLookup: Promise.resolve(null),
+      phases,
+    }),
+  );
+  assert.equal(typeof phases.reach, "number");
+  const depth =
+    "The raw record is deeper here: 6 other sessions mention this (latest 2026-12-11). Use memory__search_conversations or memory__read_log_window to read them.";
+  assert.ok(result.includes(depth));
+  assert.ok(result.includes(`- notes/lights.md:2 (Lights) - The lanterns glow on the porch every evening.\n${depth}`));
+});
+
+test("a note with no headings renders its pointer without heading parens", async () => {
+  resetStub();
+  const { result } = await captureErrors(() =>
+    relevantFor("lanterns glow porch", [{ path: "notes/plain.md", content: "- The lanterns glow on the porch every evening." }], {
+      sessionId: "test-session",
+      signal: new AbortController().signal,
+      queryEmbedding: rejectedEmbedding(),
+      phraseLookup: Promise.resolve(null),
+      phases: {},
+    }),
+  );
+  const lines = result.split("\n").filter((line) => line.startsWith("- notes/"));
+  assert.deepEqual(lines, ["- notes/plain.md:1 - The lanterns glow on the porch every evening."]);
+  assert.equal(lines[0]?.startsWith("- notes/plain.md:1 "), true);
 });

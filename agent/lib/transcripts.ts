@@ -124,6 +124,32 @@ export async function search(
   return { hits: await run(anyOf.join(" or ")), matched: "any word" };
 }
 
+// how much of the raw record sits behind a query, so recall can hint that deeper reading exists
+// without pulling those lines in: distinct other sessions matching the same terms related() uses.
+export async function reach(query: { text: string; excludeSession: string; terms: string }) {
+  const { words: meaningful } = await import("./relevant.js");
+  const source = query.terms?.trim() ? query.terms : query.text;
+  const words = [...new Set(meaningful(source))];
+  if (words.length < 2) return { sessions: 0, latest: null as string | null };
+  const client = await db();
+  const { rows } = await client.query(
+    `SELECT count(DISTINCT session_id) AS sessions, max(created_at) AS latest
+     FROM b_transcript, plainto_tsquery('english', $1) q
+     WHERE search @@ q
+       AND session_id <> $2
+       AND created_at > now() - interval '90 days'
+       AND (app IS NULL OR app NOT IN ('worker', 'worker-report', 'events', 'mcp', 'eval'))
+       AND (role = 'assistant' OR author LIKE '%(owner)' OR author LIKE 'voice:owner %')`,
+    [words.join(" "), query.excludeSession],
+  );
+  const row = rows[0] ?? {};
+  const latest = row.latest;
+  return {
+    sessions: Number(row.sessions ?? 0),
+    latest: latest instanceof Date ? latest.toISOString() : latest ? new Date(latest as string).toISOString() : null,
+  };
+}
+
 // Lines from other conversations that contain every meaningful word of `text`, for recall. Only the
 // owner's own words and b's replies: not workers, webhooks, their coding agent, or guests.
 export async function related(query: { text: string; excludeSession: string; limit: number }, signal?: AbortSignal) {
