@@ -159,7 +159,15 @@ const READ_CONCURRENCY = 20;
 /** The contents of listed files, from the cache where possible. */
 export async function readListed(files: { path: string; sha: string }[], signal?: AbortSignal) {
   const { repo } = config();
-  const missing = files.filter((file) => !blobs.has(file.sha));
+  // A fresh instance has an empty `blobs`; one query against the shared store saves it the whole
+  // repo's worth of GitHub round trips (see lib/blob-store.ts for the measurement).
+  let missing = files.filter((file) => !blobs.has(file.sha));
+  if (missing.length) {
+    const { readBlobs } = await import("./blob-store.js");
+    for (const [sha, text] of await readBlobs(missing.map((file) => file.sha))) blobs.set(sha, text);
+    missing = missing.filter((file) => !blobs.has(file.sha));
+  }
+  const fetched: { sha: string; text: string }[] = [];
   let next = 0;
   let failed = false;
   const workers = Array.from({ length: Math.min(READ_CONCURRENCY, missing.length) }, async () => {
@@ -167,7 +175,9 @@ export async function readListed(files: { path: string; sha: string }[], signal?
       const file = missing[next++]!;
       try {
         const blob = await json<{ content: string }>(await github(`/repos/${repo}/git/blobs/${file.sha}`, { signal }), `Reading ${file.path}`);
-        blobs.set(file.sha, Buffer.from(blob.content, "base64").toString("utf8"));
+        const text = Buffer.from(blob.content, "base64").toString("utf8");
+        blobs.set(file.sha, text);
+        fetched.push({ sha: file.sha, text });
       } catch (error) {
         // Stop handing out new fetches; fetches already in flight still settle (and cache).
         failed = true;
@@ -176,6 +186,12 @@ export async function readListed(files: { path: string; sha: string }[], signal?
     }
   });
   await Promise.all(workers);
+  if (fetched.length) {
+    // Only what GitHub just gave us: the rest already came from the store. Not in the turn's way
+    // much (300 ms cap), and a lost write is only a miss on the next cold instance.
+    const { saveBlobs } = await import("./blob-store.js");
+    await saveBlobs(fetched);
+  }
   return files.map((file) => ({ path: file.path, content: blobs.get(file.sha)! }));
 }
 
