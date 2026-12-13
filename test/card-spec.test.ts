@@ -18,7 +18,13 @@ const orphanSpec = (): CardSpec => ({
     field2: { type: "Field", props: { label: "Top rated", value: "Koco Bell on Lakeharbor" }, children: [] },
     table: {
       type: "Table",
-      props: { headers: ["place", "stars"], rows: [["Island Sushi", "4.7"], ["Koco Bell", "5.0"]] },
+      props: {
+        headers: ["place", "stars"],
+        rows: [
+          ["Island Sushi", "4.7"],
+          ["Koco Bell", "5.0"],
+        ],
+      },
       children: [],
     },
     divider: { type: "Divider", props: {}, children: [] },
@@ -85,11 +91,7 @@ test("a short table row is padded and a long row is truncated to the header leng
         type: "Table",
         props: {
           headers: ["place", "where", "stars"],
-          rows: [
-            ["Island Sushi"],
-            ["Koco Bell", "2999 N Lakeharbor", "5.0", "one cell too many"],
-            [],
-          ],
+          rows: [["Island Sushi"], ["Koco Bell", "2999 N Lakeharbor", "5.0", "one cell too many"], []],
         },
         children: [],
       },
@@ -109,7 +111,17 @@ test("numeric header and cell values become strings", () => {
     root: "card",
     elements: {
       card: { type: "Card", props: { title: "t" }, children: ["table"] },
-      table: { type: "Table", props: { headers: ["day", 2026], rows: [["mon", 12], ["tue", 0]] }, children: [] },
+      table: {
+        type: "Table",
+        props: {
+          headers: ["day", 2026],
+          rows: [
+            ["mon", 12],
+            ["tue", 0],
+          ],
+        },
+        children: [],
+      },
     },
   };
   const repaired = repairSpec(spec);
