@@ -203,3 +203,37 @@ test("body text written as a Card or Section prop renders as a Text block below 
     ["hi niko", "this is step two: title plus some text", "inside a section"],
   );
 });
+
+test("withoutImages drops the picture and keeps the rest of the card", async () => {
+  const { toCard } = await import("@json-render/chat");
+  const { cardToBlockKit } = await import("@chat-adapter/slack");
+  const { withoutImages } = await import("../agent/lib/card-spec.ts");
+  // The card Slack refused on 2026-12-13: an .svg banner it could not download.
+  const spec: CardSpec = {
+    root: "card",
+    elements: {
+      card: { type: "Card", props: { title: "Hack Club", imageUrl: "https://assets.hackclub.com/banners/2025.svg" }, children: ["ctx", "img", "fields", "actions"] },
+      ctx: { type: "Text", props: { content: "hackclub.com" }, children: [] },
+      img: { type: "Image", props: { url: "https://assets.hackclub.com/banners/2025.svg", alt: "Hack Club" }, children: [] },
+      fields: { type: "Fields", props: {}, children: ["f1"] },
+      f1: { type: "Field", props: { label: "Served as", value: "markdown" }, children: [] },
+      actions: { type: "Actions", props: {}, children: ["open"] },
+      open: { type: "LinkButton", props: { label: "Open hackclub.com", url: "https://hackclub.com" }, children: [] },
+    },
+  };
+  const images = (blocks: any[]) => blocks.filter((block) => block.type === "image" || block.accessory?.type === "image").length;
+  assert.equal(images(cardToBlockKit(toCard(repairSpec(spec)))), 2);
+
+  const stripped = repairSpec(withoutImages(spec));
+  const blocks = cardToBlockKit(toCard(stripped));
+  assert.equal(images(blocks), 0);
+  // Nothing else was lost: the title, the text, the field and the button are all still there.
+  const flat = JSON.stringify(blocks);
+  for (const kept of ["Hack Club", "hackclub.com", "Served as", "Open hackclub.com"]) assert.match(flat, new RegExp(kept));
+  assert.deepEqual(stripped.elements.card?.props, { title: "Hack Club" });
+  assert.deepEqual(stripped.elements.card?.children, ["ctx", "fields", "actions"]);
+  assert.equal(stripped.elements.img, undefined);
+  // The input spec is untouched.
+  assert.equal(spec.elements.img?.type, "Image");
+  assert.equal(spec.elements.card?.props.imageUrl, "https://assets.hackclub.com/banners/2025.svg");
+});

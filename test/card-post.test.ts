@@ -128,3 +128,74 @@ test("a thrown error from postText returns ok:false with that error", async () =
   assert.equal(logs.length, 2);
   assert.match(logs[1]!.message, /not_in_channel/);
 });
+
+test("an image refusal is retried without the pictures before falling back to text", async () => {
+  const { logs, log } = recorder();
+  const refusal = 'Slack rejected blocks (invalid_blocks): ["downloading image failed [json-pointer:/blocks/2/image_url]"]';
+  let textCalls = 0;
+  const result = await postCardWithFallback({
+    postCard: async () => ({ ok: false, error: refusal }),
+    postCardWithoutImages: async () => ({ id: "1796973139.900001" }),
+    postText: async () => {
+      textCalls += 1;
+      return { id: "should-not-post" };
+    },
+    text: "Hack Club",
+    log,
+  });
+  assert.deepEqual(result, { ok: true, id: "1796973139.900001", fallback: false, imagesDropped: true });
+  assert.equal(textCalls, 0);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0]!.message, /posted it again without its pictures/);
+});
+
+test("a refusal that names no image goes straight to the text fallback", async () => {
+  const { logs, log } = recorder();
+  let strippedCalls = 0;
+  const result = await postCardWithFallback({
+    postCard: async () => ({ ok: false, error: "invalid_blocks: uneven_table_rows_not_allowed" }),
+    postCardWithoutImages: async () => {
+      strippedCalls += 1;
+      return { id: "unexpected" };
+    },
+    postText: async () => ({ id: "5.5" }),
+    text: "hello",
+    log,
+  });
+  assert.deepEqual(result, { ok: true, id: "5.5", fallback: true });
+  assert.equal(strippedCalls, 0);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0]!.message, /posting its text instead/);
+});
+
+test("a stripped retry Slack refuses too still falls back to the text", async () => {
+  const { logs, log } = recorder();
+  const result = await postCardWithFallback({
+    postCard: async () => ({ ok: false, error: "downloading image failed" }),
+    postCardWithoutImages: async () => ({ ok: false, error: "invalid_blocks" }),
+    postText: async () => ({ id: "6.6" }),
+    text: "hello",
+    log,
+  });
+  assert.deepEqual(result, { ok: true, id: "6.6", fallback: true });
+  assert.equal(logs.length, 2);
+  assert.match(logs[0]!.message, /without its pictures was refused too/);
+  assert.match(logs[1]!.message, /invalid_blocks/);
+});
+
+test("a stripped retry that throws still falls back to the text", async () => {
+  const { logs, log } = recorder();
+  const result = await postCardWithFallback({
+    postCard: async () => ({ error: "downloading image failed [json-pointer:/blocks/2/image_url]" }),
+    postCardWithoutImages: async () => {
+      throw new Error("rate_limited");
+    },
+    postText: async () => ({ id: "8.8" }),
+    text: "hello",
+    log,
+  });
+  assert.deepEqual(result, { ok: true, id: "8.8", fallback: true });
+  assert.equal(logs.length, 2);
+  assert.match(logs[1]!.message, /rate_limited/);
+});
+

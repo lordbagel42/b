@@ -2,7 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { postCardWithFallback } from "../lib/card-post";
-import { repairSpec } from "../lib/card-spec";
+import { repairSpec, withoutImages, type CardSpec } from "../lib/card-spec";
 import { isOwner } from "../lib/owner";
 
 const element = z.object({
@@ -28,7 +28,7 @@ Components and props:
 - Table { headers: string[], rows: (string|number)[][], align?: ("left"|"center"|"right")[], caption? }: at most 1 per card. Keep cells short (a table is for a handful of rows, not a report).
 - Chart { title, chart }: at most 2 per card. chart is { type: "pie", segments: [{ label, value }] } or { type: "bar"|"line"|"area", categories: string[], series: [{ name, values: number[] }], xLabel?, yLabel? }.
 - Divider {}
-- Image { url, alt }
+- Image { url, alt }: needs a raster URL (png, jpg, gif) Slack can download; an .svg is refused, so leave it out rather than risk the picture.
 - Actions {}: holds Button and LinkButton children.
 - Button { id, label, style?: "default"|"primary"|"danger", value? }: when clicked, you get a message saying which button was pressed.
 - LinkButton { label, url }
@@ -88,18 +88,23 @@ Text and Field content takes Slack markdown, so name a channel as <#C08T6CY7S10>
 
     const bot = await slackBot();
     // The card posts through the Chat SDK exactly as built: the Slack adapter turns it into native
-    // blocks, Table and Chart included. If Slack refuses the card, the text fallback posts instead.
+    // blocks, Table and Chart included. If Slack refuses the card, it is posted again without its
+    // pictures (one unfetchable image must not cost the layout), and then as text if that fails too.
     const { cardText, rememberPost } = await import("../lib/slack-outbound.js");
-    const text = cardText(repairedSpec);
+    const strippedSpec = (): CardSpec => repairSpec(withoutImages(repairedSpec));
     const result = await postCardWithFallback({
       postCard: () => bot.thread(threadId).post(card),
+      postCardWithoutImages: () =>
+        bot.thread(threadId).post(toCard(strippedSpec(), { limits: { tables: 1, charts: 2 } })),
       postText: (text) => bot.thread(threadId).post(text),
-      text,
+      text: cardText(repairedSpec),
     });
     if (!result.ok) return { posted: false, issues: [result.error] };
     // The card is its own message in the conversation, so the next turn over it has to know what it
     // said. Its words go in the record, not its layout (lib/slack-outbound.ts).
-    await rememberPost({ threadId, ts: result.id, text: cardText(repairedSpec), source: "a card you posted" });
+    const posted = result.imagesDropped ? strippedSpec() : repairedSpec;
+    await rememberPost({ threadId, ts: result.id, text: cardText(posted), source: "a card you posted" });
+    if (result.imagesDropped) return { posted: true, messageId: result.id, imagesDropped: true, issue: "Slack could not fetch a picture on this card, so it posted without any pictures. Use a raster URL (png, jpg, gif) instead of an .svg, or leave the image out." };
     return result.fallback ? { posted: true, messageId: result.id, fallback: true } : { posted: true, messageId: result.id };
   },
 });
