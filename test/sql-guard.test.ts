@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { guardSql, wrappedSql } from "../agent/lib/sql-guard.ts";
+import { guardSql, runReadOnly, wrappedSql, type Connector } from "../agent/lib/sql-guard.ts";
 
 test("writes and DDL are rejected", () => {
   const rejected = [
@@ -57,6 +57,64 @@ test("a plain SELECT is allowed and wrapped with a limit parameter", () => {
 test("a trailing semicolon is allowed and stripped", () => {
   assert.deepEqual(guardSql("select 1;"), { ok: true, sql: "select 1" });
   assert.deepEqual(guardSql("  select 1 ;  "), { ok: true, sql: "select 1" });
+});
+
+function fakePool(opts: { failWrapped?: boolean } = {}) {
+  const calls: { sql: string; params?: unknown[] }[] = [];
+  let released = false;
+  const pool: Connector = {
+    async connect() {
+      return {
+        async query(sql: string, params?: unknown[]) {
+          calls.push({ sql, params });
+          if (opts.failWrapped && sql === wrappedSql("select 1")) throw new Error("boom");
+          return { rows: [{ id: 1 }] };
+        },
+        release() {
+          released = true;
+        },
+      };
+    },
+  };
+  return { pool, calls, wasReleased: () => released };
+}
+
+test("runReadOnly issues the exact read-only statement sequence and releases the client", async () => {
+  const fake = fakePool();
+  const rows = await runReadOnly(fake.pool, "select 1", 7);
+  assert.deepEqual(rows, [{ id: 1 }]);
+  assert.deepEqual(
+    fake.calls.map((c) => c.sql),
+    ["BEGIN TRANSACTION READ ONLY", "SET LOCAL statement_timeout = '5s'", wrappedSql("select 1"), "ROLLBACK"],
+  );
+  assert.deepEqual(fake.calls[2]?.params, [7]);
+  assert.equal(fake.wasReleased(), true);
+});
+
+test("runReadOnly still rolls back and releases when the wrapped query throws, and the error propagates", async () => {
+  const fake = fakePool({ failWrapped: true });
+  await assert.rejects(runReadOnly(fake.pool, "select 1", 5), /boom/);
+  assert.deepEqual(
+    fake.calls.map((c) => c.sql),
+    ["BEGIN TRANSACTION READ ONLY", "SET LOCAL statement_timeout = '5s'", wrappedSql("select 1"), "ROLLBACK"],
+  );
+  assert.equal(fake.wasReleased(), true);
+});
+
+test("runReadOnly never commits and sends no statement beyond the four expected ones", async () => {
+  for (const fake of [fakePool(), fakePool({ failWrapped: true })]) {
+    await runReadOnly(fake.pool, "select 1", 5).catch(() => []);
+    const expected = ["BEGIN TRANSACTION READ ONLY", "SET LOCAL statement_timeout = '5s'", wrappedSql("select 1"), "ROLLBACK"];
+    assert.deepEqual(
+      fake.calls.map((c) => c.sql),
+      expected,
+    );
+    assert.equal(
+      fake.calls.some((c) => /\bcommit\b/i.test(c.sql)),
+      false,
+    );
+    assert.ok(fake.calls.every((c) => expected.includes(c.sql)));
+  }
 });
 
 test("the guard never throws on odd input and always reports ok", () => {
