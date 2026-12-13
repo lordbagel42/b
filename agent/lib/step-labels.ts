@@ -1,7 +1,11 @@
-// Human one-line titles for a turn's steps on the Slack steps card (lib/steps-card.ts).
-// eve's own labels say what a call did in command form ("Run df -h"); the card reads better in the
-// present continuous ("Running a command on a Satellite: df -h"), so known tools get a phrase here
-// and anything else keeps eve's label.
+// Human one-line titles for a turn's steps, on the reply's own step list (lib/steps-card.ts) and on a
+// worker's progress card (channels/workers.ts). eve's own labels say what a call did in command form
+// ("Run df -h"); the card reads better in the present continuous ("Running a command on a Satellite:
+// df -h"), so known tools get a phrase here and anything else keeps eve's label.
+//
+// The detail after the colon comes from the call's own input first: eve's label for a tool is often
+// just its description, which left rows reading "Running a command on a Satellite" with no hint of
+// which command. Both lists ask this function, so they say the same thing.
 
 /** One line, whitespace flattened, cut with an ellipsis when it runs past `max` characters. */
 export function clip(text: string, max: number): string {
@@ -56,15 +60,63 @@ const PHRASES: Record<string, string> = {
 // rest is appended as detail. One only: "Run something about reading" keeps its second verb.
 const LEADING_VERB = /^(?:run|read|fetch|search|look up|sending|posting)\s+/i;
 
+// The one argument that names a call's work, most specific first: the command it ran, the URL it
+// fetched, the brief it was given. A key that isn't there is skipped.
+const DETAIL_KEYS = [
+  "command",
+  "cmd",
+  "script",
+  "query",
+  "q",
+  "url",
+  "path",
+  "pattern",
+  "title",
+  "task",
+  "instruction",
+  "question",
+  "prompt",
+  "text",
+  "subject",
+  "to",
+  "repo",
+  "branch",
+  "satellite",
+];
+
+// A step list is shown where the reply was posted, which can be a shared channel, so a call whose
+// argument looks like it carries a credential keeps the plain phrase rather than the argument.
+const SECRET = /\b(?:token|secret|password|passwd|api[_-]?key|authorization|bearer|cookie|credential)\b/i;
+
+/** The argument that names a call's work, one clipped line, or "" when there isn't a safe one. */
+export function detailFor(input: unknown): string {
+  if (typeof input === "string") return safe(input);
+  if (!input || typeof input !== "object" || Array.isArray(input)) return "";
+  const record = input as Record<string, unknown>;
+  for (const key of DETAIL_KEYS) {
+    const value = record[key];
+    if (typeof value !== "string") continue;
+    const detail = safe(value);
+    if (detail) return detail;
+  }
+  return "";
+}
+
+function safe(text: string): string {
+  const detail = clip(text, 200);
+  return SECRET.test(detail) ? "" : detail;
+}
+
 /** The step's title: a phrase for known tools, eve's label otherwise, clipped to one short line. */
-export function titleFor(call: { name: string; label?: string; kind?: string }): string {
+export function titleFor(call: { name: string; label?: string; kind?: string; input?: unknown }): string {
   const label = typeof call.label === "string" ? call.label.trim().replace(/\s+/g, " ") : "";
   const phrase = PHRASES[call.name];
   if (!phrase) {
     if (call.kind === "agent") return "Starting a helper";
     return clip(label || call.name.replace(/_/g, " "), 80);
   }
-  const detail = label.replace(LEADING_VERB, "").trim();
+  // What the call is doing beats what the tool is called: the command, the URL, the brief.
+  const detail = detailFor(call.input) || label.replace(LEADING_VERB, "").trim();
   if (!detail || detail.toLowerCase() === phrase.toLowerCase()) return phrase;
   return clip(`${phrase}: ${detail}`, 80);
 }
