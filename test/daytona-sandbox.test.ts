@@ -16,7 +16,7 @@ const notFound = () => Object.assign(new Error("Not found"), { status: 404 });
 function fakeSandbox(sandboxName: string) {
   const files = new Map<string, Buffer>();
   const sessions = new Map<string, { command: string }>();
-  const control = { state: "started", exitCode: 0, hang: false, stdout: "OUT\n", stderr: "ERR\n" };
+  const control = { state: "started", exitCode: 0, hang: false, streamStalls: false, stdout: "OUT\n", stderr: "ERR\n" };
   const record = {
     commands: [] as string[],
     sessionCommands: [] as string[],
@@ -56,6 +56,8 @@ function fakeSandbox(sandboxName: string) {
       async getSessionCommandLogs(id: string, _cmd: string, onOut?: (chunk: string) => void, onErr?: (chunk: string) => void) {
         if (!sessions.has(id)) throw new Error(`no session ${id}`);
         if (onOut) {
+          // Real Daytona can hold the stream open well past the command's end.
+          if (control.streamStalls) return new Promise<void>(() => {});
           onOut(control.stdout);
           onErr?.(control.stderr);
           return;
@@ -285,9 +287,23 @@ test("spawn runs the command as a login shell in the workspace and reports its o
   assert.equal(await new Response(process.stderr).text(), "ERR\n");
   assert.deepEqual(await process.wait(), { exitCode: 0 });
 
-  assert.deepEqual(sandbox.record.sessionCommands, ["cd '/workspace'\nexec bash -lc 'echo hi'"]);
+  // A child shell, never `exec`: replacing the session shell leaves real Daytona without an exit code.
+  assert.deepEqual(sandbox.record.sessionCommands, ["cd '/workspace' && bash -lc 'echo hi'"]);
   // The session is what bounds the command's process tree, so it goes away with it.
   assert.equal(sandbox.record.sessionsDeleted, 1);
+});
+
+test("spawn finishes on the exit code even while the log stream is still open", async () => {
+  const fake = fakeDaytona();
+  fake.snapshots.add("eve-tpl-deadbeef");
+  const { connection } = await provider(fake).start(sessionContext, undefined, { snapshotId: "eve-tpl-deadbeef" });
+  fake.sandboxes.get(sessionName("session-1"))!.control.streamStalls = true;
+
+  const process = await connection.spawn({ command: "echo hi", env: {}, workingDirectory: "/workspace" });
+  // The output the stream never delivered still arrives, from the full logs, exactly once.
+  assert.equal(await new Response(process.stdout).text(), "OUT\n");
+  assert.equal(await new Response(process.stderr).text(), "ERR\n");
+  assert.deepEqual(await process.wait(), { exitCode: 0 });
 });
 
 test("spawn reports a non-zero exit code", async () => {

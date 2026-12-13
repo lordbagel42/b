@@ -156,7 +156,7 @@ export function daytonaEnvironment(options: DaytonaSandboxOptions = {}) {
           provider: "daytona",
           version: TEMPLATE_VERSION,
           base: options.snapshot ?? image,
-          resources,
+          size: resources,
           root,
           prepare: options.prepareKey ?? "",
         })
@@ -182,6 +182,7 @@ export function daytonaEnvironment(options: DaytonaSandboxOptions = {}) {
         { timeout: 900 },
       );
       try {
+        await ensureSudo(build);
         await ensureWorkspace(build, root);
         // Seeding the workspace and skills, then the authored prepare, over one connection is what
         // makes the snapshot something a session can start from.
@@ -290,7 +291,9 @@ function connect(sandbox: DaytonaSandboxHandle, root: string): SandboxConnection
         await sandbox.fs.uploadFile(Buffer.from(exportsOf(env)), envFile);
         prelude.push(`chmod 600 ${q(envFile)}`, "set -a", `. ${q(envFile)}`, "set +a", `rm -f ${q(envFile)}`);
       }
-      const script = [...prelude, `cd ${q(workingDirectory)}`, `exec bash -lc ${q(command)}`].join("\n");
+      // Not `exec`: replacing the session's own shell ends the session before Daytona records an exit
+      // code, so the log stream never closes and the call hangs.
+      const script = [...prelude, `cd ${q(workingDirectory)} && bash -lc ${q(command)}`].join("\n");
 
       let aborted = false;
       signal?.addEventListener("abort", () => void (aborted = true), { once: true });
@@ -320,33 +323,40 @@ function connect(sandbox: DaytonaSandboxHandle, root: string): SandboxConnection
 
       const exit = (async () => {
         let code = 1;
-        try {
-          await sandbox.process.getSessionCommandLogs(
+        // The stream carries output while the command runs, but Daytona holds it open about 1.4 s
+        // past the end, so the exit code comes from polling and the stream is dropped once it lands.
+        let streaming = true;
+        void sandbox.process
+          .getSessionCommandLogs(
             sessionId,
             started.cmdId,
-            (chunk) => emit(chunk, "stdout"),
-            (chunk) => emit(chunk, "stderr"),
-          );
-          // Whatever the streaming call left behind still goes out, so no output is ever lost when it
-          // ends before the last chunk arrives.
+            (chunk) => streaming && emit(chunk, "stdout"),
+            (chunk) => streaming && emit(chunk, "stderr"),
+          )
+          .catch(() => undefined);
+        try {
+          // Daytona reports a running command's exit code as missing or null.
+          let done = await sandbox.process.getSessionCommand(sessionId, started.cmdId);
+          for (let delay = 100; done.exitCode == null; delay = Math.min(delay * 1.5, 1000)) {
+            await new Promise((resolve) => setTimeout(resolve, delay));
+            done = await sandbox.process.getSessionCommand(sessionId, started.cmdId);
+          }
+          // The full logs, then, carry whatever the stream hadn't delivered yet; what it did deliver is
+          // a prefix of them, so nothing goes out twice or goes missing.
           const logs = await sandbox.process.getSessionCommandLogs(sessionId, started.cmdId);
+          streaming = false;
           if (logs.stdout && logs.stdout.length > printedOut.length) emit(logs.stdout.slice(printedOut.length), "stdout");
           if (logs.stderr && logs.stderr.length > printedErr.length) emit(logs.stderr.slice(printedErr.length), "stderr");
-          for (let attempt = 0; attempt < 600; attempt++) {
-            const done = await sandbox.process.getSessionCommand(sessionId, started.cmdId);
-            if (done.exitCode !== undefined) {
-              code = done.exitCode;
-              break;
-            }
-            await new Promise((resolve) => setTimeout(resolve, 200));
-          }
+          code = done.exitCode ?? 1;
         } catch (error) {
           if (!aborted) emit(`\n[daytona] ${message(error)}\n`, "stderr");
           code = aborted ? 137 : 1;
         } finally {
+          streaming = false;
           out.close();
           err.close();
-          await sandbox.process.deleteSession(sessionId).catch(() => undefined);
+          // Deleting a session takes Daytona over a second, so the exit code doesn't wait for it.
+          void sandbox.process.deleteSession(sessionId).catch(() => undefined);
         }
         return { exitCode: code };
       })();
@@ -451,6 +461,15 @@ function shellOf(sandbox: DaytonaSandboxHandle, root: string): ShellRunner {
       return { exitCode: result.exitCode ?? 0, stdout: result.result ?? "", stderr: "" };
     },
   };
+}
+
+// Daytona runs plain images such as node:22-bookworm as root without sudo, and agent-browser's install
+// (like b's own commands) starts with `sudo apt-get`, so the template gets the real thing.
+async function ensureSudo(sandbox: DaytonaSandboxHandle): Promise<void> {
+  const command = `command -v sudo >/dev/null || { [ "$(id -u)" = 0 ] && apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends sudo; } 2>&1`;
+  const result = await sandbox.process.executeCommand(command, undefined, undefined, 600);
+  if (result.exitCode !== 0)
+    throw new Error(`Couldn't install sudo in Daytona sandbox ${sandbox.name ?? sandbox.id}: ${(result.result ?? "").slice(-500)}`);
 }
 
 // eve only runs a command once its workspace root exists and is writable, so every create path fixes
