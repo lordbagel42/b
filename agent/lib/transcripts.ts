@@ -252,8 +252,9 @@ export async function ownerElsewhere(query: { excludeSession: string; currentApp
 export async function describeLog() {
   const client = await db();
   // one scan of the catalog plus row estimates gives the shape without counting every table.
+  // an unanalyzed table reports -1 until autovacuum analyzes it, so the estimate is clamped at zero.
   const { rows: columnRows } = await client.query(
-    `SELECT c.relname AS table_name, col.column_name, col.data_type, c.reltuples
+    `SELECT c.relname AS table_name, col.column_name, col.data_type, greatest(c.reltuples, 0) AS reltuples
      FROM information_schema.columns col
      JOIN pg_class c ON c.relname = col.table_name
      JOIN pg_namespace n ON n.oid = c.relnamespace
