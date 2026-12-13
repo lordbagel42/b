@@ -97,8 +97,7 @@ async function chunkId(chunk: Chunk) {
 
 const asText = (chunk: Chunk) => `${chunk.path}${chunk.heading ? ` › ${chunk.heading}` : ""}: ${chunk.text}`;
 // the rendered line names the exact source line so b can open it with memory__read or memory__source instead of searching again.
-const asPointerLine = (chunk: Chunk) =>
-  `- ${chunk.path}:${chunk.line}${chunk.heading ? ` (${chunk.heading})` : ""} ${chunk.text}`;
+const asPointerLine = (chunk: Chunk) => `- ${chunk.path}:${chunk.line}${chunk.heading ? ` (${chunk.heading})` : ""} ${chunk.text}`;
 // one cleaned text for both past matching paths, because related and reach must search the same terms once scaffolding is removed.
 const pastText = (said: string, limit: number) =>
   limit > 3

@@ -40,10 +40,7 @@ function turnText(messages: readonly Message[], turn: { id: string; input: reado
   if (start < 0) start = Math.max(0, messages.lastIndexOf(turn.input[0] as Message));
   const kept = messages
     .slice(start)
-    .filter(
-      (m) =>
-        (m.role === "user" && (m.kind === undefined || m.kind === "user")) || m.role === "assistant" || m.role === "tool",
-    );
+    .filter((m) => (m.role === "user" && (m.kind === undefined || m.kind === "user")) || m.role === "assistant" || m.role === "tool");
   return JSON.stringify(kept).slice(0, 50_000);
 }
 
@@ -351,9 +348,7 @@ async function recall(
         ? bounded(
             relevantNotes(said, files, sessionId, optional, { queryEmbedding, phraseLookup, phases, operationId, app }),
             signal,
-          ).catch(
-            (error) => `Matching notes couldn't load: ${(error as Error).message}`,
-          )
+          ).catch((error) => `Matching notes couldn't load: ${(error as Error).message}`)
         : "No matching notes for this message.",
       said || guest
         ? bounded(
