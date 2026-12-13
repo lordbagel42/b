@@ -18,7 +18,7 @@ const T0 = Date.UTC(2026, 11, 12, 0, 0, 0);
 const at = (seconds: number) => new Date(T0 + seconds * 1000).toISOString();
 
 /** A turn with one tool call and its tokens, so the step plan has a row to rewrite. */
-function viewForTurn(turnId = TURN): SessionView {
+function viewForTurn(turnId = TURN, settled = true): SessionView {
   let line = 0;
   const ev = (type: string, data: unknown, seconds: number, scope: Record<string, string> = {}) => ({
     type,
@@ -47,15 +47,19 @@ function viewForTurn(turnId = TURN): SessionView {
     ev("call.started", { callId }, 2, { turnId, runId }),
     ev("call.settled", { callId, outcome: "completed", output: { exitCode: 0, stdout: "all good" } }, 5, { turnId, runId }),
     ev("usage.recorded", { owner: { runId }, kind: "model", usage: { inputTokens: 12_300, outputTokens: 812 } }, 11, { turnId, runId }),
-    ev("model.settled", { runId, outcome: "completed", finishReason: "stop" }, 11, { turnId, runId }),
-    ev("turn.settled", { turnId, outcome: "completed" }, 12, { turnId }),
+    ...(settled
+      ? [
+          ev("model.settled", { runId, outcome: "completed", finishReason: "stop" }, 11, { turnId, runId }),
+          ev("turn.settled", { turnId, outcome: "completed" }, 12, { turnId }),
+        ]
+      : []),
   ] as never);
 }
 
 type Sent = { op: string; body: Record<string, any> };
 
 /** A stub Slack that records every call and hands out a new ts for each message it opens. */
-function harness() {
+function harness(view = viewForTurn()) {
   const sent: Sent[] = [];
   let messages = 0;
   const request = async (op: string, body: unknown) => {
@@ -70,7 +74,7 @@ function harness() {
   const state: Record<string, any> = {};
   const channel = { slack: { channelId: "C1", threadTs: "1.0", request }, state };
   let nexts = 0;
-  const ipc: Record<string, unknown> = { channel, view: viewForTurn(), session: { id: "s1" } };
+  const ipc: Record<string, unknown> = { channel, view, session: { id: "s1" } };
   const next = async () => {
     nexts += 1;
   };
@@ -176,4 +180,78 @@ test("a turn that ends after losing its stream object still closes its message",
   assert.equal(stops.length, 1);
   assert.equal(stops[0]!.body.ts, ts);
   assert.equal(run.opened().length, 1);
+});
+
+test("reasoning shows as a thinking row while it streams, in the turn's one message", async () => {
+  const run = harness(viewForTurn(TURN, false));
+  await run.fire("content.delta", { partId: "r1", kind: "reasoning", delta: "Check the disk" });
+  // Only a part's first delta names its kind; the rest are known by the part id.
+  await run.fire("content.delta", { partId: "r1", delta: " first. Then the logs." });
+  const opened = run.opened();
+  assert.equal(opened.length, 1, "the thinking opens the turn's message");
+  const thinking = run.sent
+    .flatMap((one) => (one.body.chunks ?? []) as { id?: string; title?: string; status?: string; details?: string }[])
+    .filter((chunk) => chunk.id === "reasoning:r1")
+    .at(-1);
+  assert.deepEqual([thinking?.title, thinking?.status, thinking?.details], ["Thinking", "in_progress", "Then the logs."]);
+
+  // Completing the part hands the row over to the session view, so nothing of it is left in state.
+  await run.fire("content.completed", { partId: "r1", kind: "reasoning", value: "Check the disk first.", phase: "reply" });
+  assert.equal(run.state.bThinking, null);
+  assert.equal(run.opened().length, 1, "still one message");
+});
+
+test("a step message near Slack's 10-minute stream limit is closed and the list carries on in a new one", async () => {
+  const run = harness(viewForTurn(TURN, false));
+  await run.fire("model.settled", {});
+  assert.equal(run.opened().length, 1);
+  const old = Date.now() - 6 * 60_000;
+  run.state.bTurn.openedAt = old;
+  run.state.bStream.openedAt = old;
+
+  await run.fire("call.started", {});
+  const stops = run.sent.filter((one) => one.op === "chat.stopStream");
+  assert.deepEqual(
+    stops.map((one) => one.body.ts),
+    ["1700000000.00021"],
+    "the old message is finished",
+  );
+  assert.equal(run.opened().length, 2, "and the steps go on in a new one");
+  assert.equal(run.state.bTurn.ts, "1700000000.00022");
+
+  // The new message counts its own time, so the next refresh appends to it instead of rotating again.
+  await run.fire("call.settled", {});
+  assert.equal(run.opened().length, 2);
+  assert.equal(run.sent.at(-1)!.op, "chat.appendStream");
+  assert.equal(run.sent.at(-1)!.body.ts, "1700000000.00022");
+});
+
+test("a reply past Slack's 12,000-character stream limit carries on in a new message, once", async () => {
+  const run = harness();
+  const first = "here is the long answer.\n";
+  const long = "x".repeat(10_980);
+  await run.fire("content.delta", { partId: "p", kind: "text", delta: first, phase: "reply" });
+  assert.equal(run.opened().length, 1);
+
+  run.state.bStream.lastAt = 0;
+  await run.fire("content.delta", { partId: "p", delta: long });
+  assert.deepEqual(
+    run.sent.filter((one) => one.op === "chat.stopStream").map((one) => one.body.ts),
+    ["1700000000.00021"],
+  );
+  assert.equal(run.opened().length, 2);
+  assert.equal(JSON.stringify(run.opened()[1]!.body).includes(first), false, "the new message starts with the unseen text only");
+  assert.ok(JSON.stringify(run.opened()[1]!.body).includes(long));
+
+  // The new message measures only its own text: a small delta appends, it doesn't rotate again.
+  run.state.bStream.lastAt = 0;
+  await run.fire("content.delta", { partId: "p", delta: " done." });
+  assert.equal(run.opened().length, 2);
+  assert.equal(run.sent.at(-1)!.op, "chat.appendStream");
+
+  await run.fire("content.completed", { partId: "p", kind: "text", value: `${first}${long} done.`, phase: "reply" });
+  const last = run.sent.at(-1)!;
+  assert.equal(last.op, "chat.stopStream", "the reply ends in its own message, without rewriting it");
+  assert.equal(last.body.ts, "1700000000.00022");
+  assert.equal(run.sent.filter((one) => one.op === "chat.update").length, 0);
 });

@@ -327,13 +327,17 @@ type Stream = {
   chunks?: boolean;
   /** Opened by the step list before any reply text, so the first text part adopts it. */
   pending?: boolean;
+  /** When Slack opened this message's stream, which it ends 10 minutes later. */
+  openedAt?: number;
+  /** This part's text that went out in earlier messages, before the stream rotated. */
+  shown?: string;
 };
 /**
  * The one Slack message a turn gets, kept apart from the stream object: a stream object is built per
  * text part and eve rebuilds the channel state between workflow steps, so a ts that lives only in
  * `bStream` can be lost mid-turn, and the next refresh then opens a second message for the same turn.
  */
-type TurnMessage = { turnId: string; ts: string; chunks: boolean; closed: boolean };
+type TurnMessage = { turnId: string; ts: string; chunks: boolean; closed: boolean; openedAt?: number };
 type StreamState = SlackChannelState & {
   replyClock?: ReplyClock;
   bStream?: Stream | null;
@@ -344,9 +348,19 @@ type StreamState = SlackChannelState & {
   threadStatus?: { atMs: number; text: string } | null;
   stepsMode?: StepsMode;
   stepsAt?: number;
+  /** Reasoning still streaming, for its live row: the view only holds a part once it completes. */
+  bThinking?: { turnId?: string; partId: string; text: string } | null;
 };
 
 const APPEND_INTERVAL_MS = 1000;
+
+// Slack ends a stream 10 minutes after it opens, and refuses markdown past 12,000 characters over a
+// stream's whole life (msg_too_long). A long turn closes its message well before either and carries
+// on in a new one; the time leaves room for a call that runs a while with no event to check on it.
+const STREAM_MAX_MS = 5 * 60_000;
+const STREAM_MAX_TEXT = 11_000;
+
+const streamExpiring = (openedAt: number | undefined) => openedAt !== undefined && Date.now() - openedAt >= STREAM_MAX_MS;
 
 function readyToStream(text: string) {
   return hasRealContent(text) && (text.length >= 200 || /[.!?…:]\s|\n/.test(text));
@@ -360,7 +374,8 @@ const slackCall = callSlack;
 // same whichever path it took.
 function stepPlan(ctx: StepsContext, turnId: string | undefined, final = false) {
   if (!turnId || !stepsEnabled() || ctx.channel.state.stepsMode === "off") return undefined;
-  return turnPlan(ctx.view, turnId, { final });
+  const thinking = ctx.channel.state.bThinking;
+  return turnPlan(ctx.view, turnId, { final, ...(!final && thinking?.turnId === turnId && { thinking }) });
 }
 
 /**
@@ -397,8 +412,20 @@ async function updateLiveSteps(ctx: StepsContext, turnId: string | undefined, fo
   // A stream that holds reply text is the turn's message by definition; otherwise the ts the turn
   // remembers wins, so a lost stream object is pointed back at it instead of opening a second one.
   const carrying = open?.ts && open.partId ? open : undefined;
-  const ts = carrying?.ts ?? known?.ts ?? open?.ts ?? "";
+  let ts = carrying?.ts ?? known?.ts ?? open?.ts ?? "";
   const chunks = carrying ? carrying.chunks === true : (known?.chunks ?? open?.chunks) === true;
+  const openedAt = carrying ? carrying.openedAt : (known?.openedAt ?? open?.openedAt);
+
+  // A message of steps alone that is near Slack's stream limit is finished with its rows settled, and
+  // the list carries on in a new one below. Reply text rotates its own message (content.delta).
+  if (ts && !carrying && streamExpiring(openedAt)) {
+    await stopReplyStream({ request, channel, ts, chunks, plan: stepPlan(ctx, turnId, true) }).catch((error) =>
+      console.warn("[steps] couldn't close a step message at Slack's stream limit", error),
+    );
+    state.bStream = null;
+    state.bTurn = null;
+    ts = "";
+  }
 
   // No reply text yet, and this is a thread: open the message on the step list so the work shows
   // while it happens, and the reply's first text lands under it. A top-level DM waits for the text,
@@ -424,8 +451,9 @@ async function updateLiveSteps(ctx: StepsContext, turnId: string | undefined, fo
         native: true,
         chunks: true,
         pending: true,
+        openedAt: Date.now(),
       };
-      state.bTurn = { turnId, ts: opened.ts ?? "", chunks: true, closed: false };
+      state.bTurn = { turnId, ts: opened.ts ?? "", chunks: true, closed: false, openedAt: Date.now() };
       state.stepsMode = "chunks";
       state.stepsAt = Date.now();
     } catch (error) {
@@ -436,7 +464,7 @@ async function updateLiveSteps(ctx: StepsContext, turnId: string | undefined, fo
     return;
   }
 
-  state.bTurn = { turnId, ts, chunks, closed: false };
+  state.bTurn = { turnId, ts, chunks, closed: false, openedAt };
   if (open?.ts !== ts) {
     // The turn's message is still open, so take it back: the next text part and the stop both use it.
     state.bStream = {
@@ -448,6 +476,7 @@ async function updateLiveSteps(ctx: StepsContext, turnId: string | undefined, fo
       native: true,
       chunks,
       pending: !open?.partId,
+      openedAt,
     };
   }
 
@@ -545,6 +574,15 @@ export const nativeStreaming = defineSlackRenderer({
       const { slack, state: raw } = ctx.channel;
       const state = raw as StreamState;
       const { partId, kind, delta } = event.data;
+      // Only a part's first delta names its kind, so the rest of a stretch of thinking is known by its id.
+      if (kind === "reasoning" || (kind === undefined && state.bThinking?.partId === partId)) {
+        // Each stretch of thinking is a row while it streams; the tail is enough for its last sentence.
+        const turnId = eventTurnId(event, ctx.view);
+        const held = state.bThinking?.partId === partId ? state.bThinking.text : "";
+        state.bThinking = { turnId, partId, text: (held + delta).slice(-1_200) };
+        await refreshLiveSteps(ctx, turnId);
+        return next();
+      }
       // DMs are one conversation (see patches/eve.patch): replies go top-level unless the message
       // came in a thread, which eve tracks as replyThreadTs.
       const threadTs = slack.threadTs || state.replyThreadTs || "";
@@ -560,7 +598,8 @@ export const nativeStreaming = defineSlackRenderer({
         // the reply lands under the step list instead of beside it. Any later part with no stream of
         // its own adopts the turn's message the same way, so one turn stays one message.
         if (open?.ts && open.pending) stream = { ...open, partId, pending: false };
-        else if (turn) stream = { partId, text: "", ts: turn.ts, sent: 0, lastAt: 0, native: true, chunks: turn.chunks };
+        else if (turn)
+          stream = { partId, text: "", ts: turn.ts, sent: 0, lastAt: 0, native: true, chunks: turn.chunks, openedAt: turn.openedAt };
         else
           stream = {
             partId,
@@ -605,21 +644,56 @@ export const nativeStreaming = defineSlackRenderer({
                 };
             stream.ts = started.ts ?? null;
             stream.chunks = started.chunks;
+            stream.openedAt = Date.now();
             if (stream.native) state.stepsMode = started.mode;
             markReply(state.replyClock, sendStarted, !!stream.ts);
             stream.sent = stream.text.length;
             stream.lastAt = Date.now();
           } else if (stream.ts && Date.now() - stream.lastAt >= APPEND_INTERVAL_MS && stream.text.length > stream.sent) {
             const fresh = stream.text.slice(stream.sent);
-            await (stream.native
-              ? appendReplyText({
-                  request: (op, body) => slack.request(op, body),
-                  channel: slack.channelId,
-                  ts: stream.ts,
-                  text: fresh,
-                  chunks: stream.chunks === true,
-                })
-              : call("chat.update", { channel: slack.channelId, ts: stream.ts, markdown_text: stream.text }));
+            if (stream.native && (stream.text.length > STREAM_MAX_TEXT || streamExpiring(stream.openedAt))) {
+              // This message is near Slack's stream limit: finish it as it stands, with the steps so far
+              // settled on it, and carry on in a new message that starts with the text it hasn't seen.
+              // Only this message's text is measured, so the new one starts counting from zero.
+              const turnId = eventTurnId(event, ctx.view);
+              const request = (op: string, body: unknown) => slack.request(op, body);
+              await stopReplyStream({
+                request,
+                channel: slack.channelId,
+                ts: stream.ts,
+                chunks: stream.chunks === true,
+                plan: stepPlan(ctx, turnId, true),
+              }).catch((error) => console.warn("[slack] couldn't close a reply at Slack's stream limit", error));
+              const started = await startReplyStream({
+                request,
+                channel: slack.channelId,
+                threadTs,
+                text: fresh,
+                mode: stream.chunks ? "chunks" : mode === "off" ? "off" : "blocks",
+                recipientUserId: state.triggeringUserId ?? undefined,
+                recipientTeamId: state.teamId ?? undefined,
+              });
+              stream.shown = (stream.shown ?? "") + stream.text.slice(0, stream.sent);
+              stream.text = fresh;
+              stream.ts = started.ts ?? null;
+              stream.chunks = started.chunks;
+              stream.openedAt = Date.now();
+              state.stepsMode = started.mode;
+              const known = state.bTurn;
+              if (known && known.turnId === turnId && !known.closed) {
+                state.bTurn = { ...known, ts: started.ts ?? "", chunks: started.chunks, openedAt: stream.openedAt };
+              }
+            } else {
+              await (stream.native
+                ? appendReplyText({
+                    request: (op, body) => slack.request(op, body),
+                    channel: slack.channelId,
+                    ts: stream.ts,
+                    text: fresh,
+                    chunks: stream.chunks === true,
+                  })
+                : call("chat.update", { channel: slack.channelId, ts: stream.ts, markdown_text: stream.text }));
+            }
             stream.sent = stream.text.length;
             stream.lastAt = Date.now();
           }
@@ -636,7 +710,10 @@ export const nativeStreaming = defineSlackRenderer({
     },
     async "content.completed"(event, ctx, next) {
       // A thinking-only turn makes no calls, so reasoning completing is its cue for the step list.
-      if (event.data.kind === "reasoning") await refreshLiveSteps(ctx, eventTurnId(event, ctx.view));
+      if (event.data.kind === "reasoning") {
+        (ctx.channel.state as StreamState).bThinking = null;
+        await refreshLiveSteps(ctx, eventTurnId(event, ctx.view));
+      }
       const state = ctx.channel.state as StreamState;
       const turnId = eventTurnId(event, ctx.view);
       const turn = state.bTurn && state.bTurn.turnId === turnId && !state.bTurn.closed && state.bTurn.ts ? state.bTurn : undefined;
@@ -657,6 +734,7 @@ export const nativeStreaming = defineSlackRenderer({
           native: true,
           chunks: turn.chunks,
           pending: false,
+          openedAt: turn.openedAt,
         };
       }
       const stream = state.bStream;
@@ -695,7 +773,9 @@ export const nativeStreaming = defineSlackRenderer({
       // The turn's message is finished here: a later model or call event must not open another.
       if (turnMessage) state.bTurn = { ...turn!, closed: true };
       const { slack } = ctx.channel;
-      const text = mentioned(typeof event.data.value === "string" ? event.data.value : stream.text);
+      const whole = mentioned(typeof event.data.value === "string" ? event.data.value : stream.text);
+      // A reply that rotated into a new message finishes there with only the text that message holds.
+      const text = stream.shown === undefined ? whole : whole.startsWith(stream.shown) ? whole.slice(stream.shown.length) : stream.text;
       const streamed = stream.text.slice(0, stream.sent);
       if (!stream.native) {
         const plan = stepPlan(ctx, eventTurnId(event, ctx.view), true);

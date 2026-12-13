@@ -42,6 +42,9 @@ test("an argument that looks like a credential never reaches the row", () => {
   assert.equal(titleFor({ name: "satellite_exec", input: { command: authHeader } }), "Running a command on a Satellite");
   assert.equal(detailFor({ command: "API_KEY=abc psql -c 'select 1'" }), "");
   assert.equal(detailFor({ command: "echo password: hunter2" }), "");
+  const slackToken = ["xoxb", "123456", "abcdef"].join("-");
+  assert.equal(detailFor({ command: `SLACK=${slackToken} ./post.sh` }), "SLACK=… ./post.sh");
+  assert.equal(titleFor({ name: "unmapped", label: `Post with ${slackToken}` }), "Post with …");
 });
 
 test("detailFor reads the naming argument and skips everything else", () => {

@@ -88,6 +88,12 @@ const DETAIL_KEYS = [
 // argument looks like it carries a credential keeps the plain phrase rather than the argument.
 const SECRET = /\b(?:token|secret|password|passwd|api[_-]?key|authorization|bearer|cookie|credential)\b/i;
 
+// A credential is also known by its shape, whatever it is called: Slack, OpenAI-style, GitHub and JWT tokens.
+const SECRET_VALUE = /\b(?:xox[abposr]-[\w-]+|sk-[\w-]{16,}|gh[pousr]_\w{16,}|eyJ[\w-]{20,}(?:\.[\w-]+){0,2})/g;
+
+/** Text with anything shaped like a credential cut out. */
+export const hideSecrets = (text: string) => text.replace(SECRET_VALUE, "…");
+
 /** The argument that names a call's work, one clipped line, or "" when there isn't a safe one. */
 export function detailFor(input: unknown): string {
   if (typeof input === "string") return safe(input);
@@ -103,13 +109,13 @@ export function detailFor(input: unknown): string {
 }
 
 function safe(text: string): string {
-  const detail = clip(text, 200);
+  const detail = clip(hideSecrets(text), 200);
   return SECRET.test(detail) ? "" : detail;
 }
 
 /** The step's title: a phrase for known tools, eve's label otherwise, clipped to one short line. */
 export function titleFor(call: { name: string; label?: string; kind?: string; input?: unknown }): string {
-  const label = typeof call.label === "string" ? call.label.trim().replace(/\s+/g, " ") : "";
+  const label = typeof call.label === "string" ? hideSecrets(call.label).trim().replace(/\s+/g, " ") : "";
   const phrase = PHRASES[call.name];
   if (!phrase) {
     if (call.kind === "agent") return "Starting a helper";
