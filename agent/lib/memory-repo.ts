@@ -48,8 +48,82 @@ function encodePath(path: string) {
 
 export type MemoryFile = { path: string; content: string; sha: string };
 
+// One entry per file in the repo, as the tree listing names it.
+export type Listing = { path: string; size: number; sha: string }[];
+
+// The listing every turn starts with, kicked at turn start instead of when recall asks for it.
+// memory_recall's `listFiles` phase is 160-450 ms on every turn and it is the first thing recall
+// awaits, while a turn spends ~270 ms of its own work before recall begins (pre_model `at`): that
+// window is free, so the GitHub round trip happens inside it instead of on top of it.
+//
+// One listing per turn. Every reader in the turn shares it, so the turn never asks GitHub for the
+// same tree twice, and the next turn starting replaces it; a write drops it on the floor and nothing
+// is ever served more than PREFETCH_FRESH_MS old.
+//
+// The slot lives on globalThis, NOT in a module-level variable: the eve bundler emits separate
+// tree-shaken copies of this module per chunk (see lib/turn-clock.ts), so a module-level slot would
+// be one the prefetching copy writes and the recalling copy never sees. Do not "simplify" it.
+const PREFETCH_FRESH_MS = 5_000;
+const PREFETCH_TIMEOUT_MS = 5_000;
+
+type Prefetch = { turnId: string; started: number; listing: Promise<Listing> };
+type PrefetchSlots = { entry: Prefetch | null };
+
+const slots: PrefetchSlots = ((globalThis as { __b_listing_prefetch__?: PrefetchSlots }).__b_listing_prefetch__ ??= {
+  entry: null,
+});
+
+/**
+ * Start this turn's tree listing now, so recall finds it already in flight. One per turn: a second
+ * call for the same turn does nothing, and the next turn replaces it. Never throws and never awaited:
+ * if this one dies, recall fetches its own.
+ */
+export function prefetchFiles(turnId: string): void {
+  try {
+    const entry = slots.entry;
+    if (entry && entry.turnId === turnId && Date.now() - entry.started <= PREFETCH_FRESH_MS) return;
+    const fresh: Prefetch = {
+      turnId,
+      started: Date.now(),
+      listing: fetchListing(AbortSignal.timeout(PREFETCH_TIMEOUT_MS)),
+    };
+    // Nothing may be waiting on it (a dispatched turn, a turn that never recalls), so its rejection
+    // has to be handled here, and a dead promise must not be left where the next turn would read it.
+    fresh.listing.catch(() => {
+      if (slots.entry === fresh) slots.entry = null;
+    });
+    slots.entry = fresh;
+  } catch {
+    // Nothing to do: recall will fetch the listing itself.
+  }
+}
+
+/** The turn's listing while it is fresh, shared by every reader in the turn; else nothing. */
+function sharedListing(): Promise<Listing> | null {
+  try {
+    const entry = slots.entry;
+    if (!entry) return null;
+    if (Date.now() - entry.started > PREFETCH_FRESH_MS) {
+      slots.entry = null;
+      return null;
+    }
+    return entry.listing;
+  } catch {
+    return null;
+  }
+}
+
+/** A write makes any listing in flight old news: drop it, so the next reader sees the new tree. */
+function forgetPrefetch(): void {
+  try {
+    slots.entry = null;
+  } catch {
+    // Nothing to do.
+  }
+}
+
 // All files in the repo with their sizes, from one API call.
-export async function listFiles(signal?: AbortSignal) {
+async function fetchListing(signal?: AbortSignal): Promise<Listing> {
   const { repo, branch } = config();
   const tree = await json<{ tree: { path: string; type: string; size?: number; sha: string }[]; truncated: boolean }>(
     await github(`/repos/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`, { signal }),
@@ -59,6 +133,18 @@ export async function listFiles(signal?: AbortSignal) {
   return tree.tree
     .filter((entry) => entry.type === "blob" && !entry.path.split("/").some((part) => part.startsWith(".")))
     .map((entry) => ({ path: entry.path, size: entry.size ?? 0, sha: entry.sha }));
+}
+
+// All files in the repo with their sizes: the turn's listing when there is one, else one API call.
+export async function listFiles(signal?: AbortSignal): Promise<Listing> {
+  const shared = sharedListing();
+  if (!shared) return fetchListing(signal);
+  try {
+    return await shared;
+  } catch {
+    // The prefetch lost its race (a timeout, a 5xx): recall still gets its listing.
+    return fetchListing(signal);
+  }
 }
 
 // Blob contents by sha. A sha names exact content, so entries never go stale; a warm instance
@@ -119,6 +205,8 @@ export async function writeFile(path: string, content: string, message: string, 
     );
   }
   const result = await json<{ commit: { sha: string; html_url: string } }>(response, `Writing ${path}`);
+  // The tree just changed under any listing a turn is holding.
+  forgetPrefetch();
   return { commit: result.commit.sha.slice(0, 7) };
 }
 
@@ -132,6 +220,7 @@ export async function deleteFile(path: string, message: string, signal?: AbortSi
     signal,
   });
   const result = await json<{ commit: { sha: string } }>(response, `Deleting ${path}`);
+  forgetPrefetch();
   return { commit: result.commit.sha.slice(0, 7) };
 }
 
