@@ -62,7 +62,7 @@ export async function archiveOldSnapshots(limit = 6, maxAgeMs = MAX_AGE_MS) {
 // On Vercel the OIDC token arrives per request (the x-vercel-oidc-token header, which
 // getVercelOidcToken reads), not as the VERCEL_OIDC_TOKEN env var, so the SDK's own fallback never
 // finds it. Its claims name the team and project the Sandbox API needs.
-async function sandboxCredentials() {
+export async function sandboxCredentials() {
   const { VERCEL_TOKEN, VERCEL_TEAM_ID, VERCEL_PROJECT_ID } = process.env;
   if (VERCEL_TOKEN && VERCEL_TEAM_ID && VERCEL_PROJECT_ID) return { via: "token", token: VERCEL_TOKEN, teamId: VERCEL_TEAM_ID, projectId: VERCEL_PROJECT_ID };
   const { getVercelOidcToken } = await import("@vercel/oidc");

@@ -41,7 +41,7 @@ beforeEach(() => {
   inserts = [];
   selects = 0;
   posted = [];
-  delete process.env.B_REPAIR_INTAKE;
+  process.env.B_REPAIR_INTAKE = "off";
   delete process.env.B_REPORTS_LOCAL_UNTIL;
   delete process.env.B_ISSUE_WEBHOOK_URL;
 });

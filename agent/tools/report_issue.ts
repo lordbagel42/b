@@ -7,10 +7,10 @@ const LOCAL_NEXT =
 
 export default defineTool({
   description:
-    "Send a bug report or feature request to the engineer who builds you. Use it when something of yours breaks, " +
+    "File a bug or requested feature for your own software factory. Use it when something of yours breaks, " +
     "a tool fails in a way that looks like your bug, or someone asks for something you can't do yet and wants it. " +
-    "Bugs get fixed and shipped quickly. Include what happened, what was expected, and any error text. " +
-    "You get the report's id back, and a message in this conversation when its status changes (fixed, shipped, wontfix, needs-info). " +
+    "Include expected behavior, reproduction steps and acceptance criteria. Omit secrets, private transcripts and identifiers. " +
+    "The owner can follow progress by DM and my_reports. Filing does not mean it shipped. " +
     "Check my_reports first so you don't file something that's already open.",
   inputSchema: z.object({
     kind: z.enum(["bug", "feature"]),

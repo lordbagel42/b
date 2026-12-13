@@ -1,155 +1,185 @@
-import { fixtures, type Fixture } from "../agent/lib/repair-case.js";
-import { apply, canShip, editable, freeze, paths, rollout, sha, type Release } from "./pilot.js";
-import * as host from "./host.js";
-import { ask, type Usage } from "./model.js";
+import { z } from "zod";
+import { ask } from "./model.js";
+import * as release from "./release.js";
+import { verify } from "./sandbox.js";
 
-export type Phase =
-  "queued" | "running" | "needs-info" | "rejected" | "watch" | "shipped" | "not-live" | "halt" | "recovering" | "recovered";
-export type Evidence = {
-  usage: Usage[];
-  rejected: number;
-  started: number;
-  frozen?: ReturnType<typeof freeze>;
-  release?: Release;
-  patch?: unknown;
-  check?: Parameters<typeof canShip>[1];
-  pushed?: number;
-  regression?: number;
-  rollback?: Release;
-  recovered?: number;
-  healthySince?: number;
-};
-export type Context = {
-  save: (phase: Phase) => Promise<void>;
-  enabled: () => boolean;
-  image: string;
-  observe: () => Promise<{ live: string; smoke: boolean | null }>;
-  host: typeof host;
-  ask: typeof ask;
-};
+// Only existing product modules. Never select authority, credentials, CI, the factory or its harness.
+const editable =
+  /^agent\/lib\/(?:ability-card|card-spec|reply-text|report-update|routine-card|routine-time|satellite-card|satellite-name|step-labels|steps-card|worker-card|turn-clock|slack-links|context-budget|voice-audio|screen|satellite-live|steps-stream)\.ts$/;
+const unsafe =
+  /\b(?:process|globalThis|require|eval|Function|fetch|WebSocket|XMLHttpRequest|constructor|__proto__|prototype|Deno|Bun|child_process|node:fs|https?:|getToken|credentials|secrets?)\b|\bimport\s*\(|@ts-|\.skip\(|\.todo\(|\.only\(/i;
+const short = z.string().trim().min(1).max(500);
+const clarify = z.strictObject({ question: short });
+const selection = z.union([clarify, z.strictObject({ paths: z.array(z.string()).min(1).max(6) })]);
+const example = z.strictObject({ args: z.array(z.json()).max(8), expected: z.json() });
+const plan = z.union([
+  clarify,
+  z.strictObject({
+    plan: short,
+    criteria: z.array(short).min(1).max(6),
+    path: z.string(),
+    name: z.string().regex(/^[a-zA-Z][a-zA-Z0-9]*$/),
+    regression: example,
+    control: example,
+  }),
+]);
+const changes = z.strictObject({
+  edits: z
+    .array(z.strictObject({ path: z.string(), before: z.string().min(1).max(4000), after: z.string().max(6000) }))
+    .min(1)
+    .max(10),
+});
+const review = z.strictObject({ safe: z.boolean(), reason: short });
+type Plan = Exclude<z.infer<typeof plan>, { question: string }> & { test: string };
 
-export async function work(name: Fixture, e: Evidence, ctx: Context) {
-  const { host: h, save, image } = ctx;
-  const budget = () => ctx.enabled() && Date.now() - e.started < 45 * 60_000;
-  async function model(task: Usage["task"], data: unknown) {
-    if (!budget() || e.usage.length >= 5) throw Error("paused or exhausted");
-    const entry = { task };
-    e.usage.push(entry);
-    await save("running"); // reserve first, so a crash never restores spent budget
-    const result = await ctx.ask(task, data, entry);
-    await save("running");
-    return result;
+// The planner supplies data, never executable test code. Import a synchronous function from trusted main.
+function probe(spec: Omit<Plan, "test">, files: Record<string, string>) {
+  const { path, name, regression, control } = spec;
+  if (!editable.test(path) || !files[path]?.includes(`export function ${name}(`)) throw Error("unknown probe");
+  const data = JSON.stringify({ regression, control });
+  if (data.length > 12000) throw Error("oversized fixture");
+  return `import { test } from "node:test";
+import assert from "node:assert/strict";
+import { ${name} as subject } from "../${path}";
+const { regression, control } = JSON.parse(${JSON.stringify(data)});
+test("regression", () => assert.deepEqual(subject(...regression.args), regression.expected));
+test("control", () => assert.deepEqual(subject(...control.args), control.expected));
+`;
+}
+export type Job = {
+  id: string;
+  kind: string;
+  title: string;
+  details: string;
+  session_id: string | null;
+  phase: string;
+  evidence: {
+    started?: number;
+    base?: string;
+    paths?: string[];
+    spec?: Plan;
+    patch?: z.infer<typeof changes>;
+    candidate?: string;
+    rollback?: string;
+    since?: number;
+    healthy?: number;
+    observed?: number;
+    failed?: number;
+  };
+};
+export type Save = (phase: string, note: string) => Promise<void>;
+const services = { ...release, ask, verify };
+
+export function apply(files: Record<string, string>, patch: z.infer<typeof changes>) {
+  const edits: Record<string, string> = {};
+  for (const { path, before, after } of patch.edits) {
+    if (
+      !editable.test(path) ||
+      !Object.hasOwn(files, path) ||
+      unsafe.test(after) ||
+      /\b(?:import|export\s+\*)\b/.test(after) ||
+      before === after
+    )
+      throw Error("protected edit");
+    const source = edits[path] ?? files[path];
+    if (source.split(before).length !== 2) throw Error("ambiguous edit");
+    edits[path] = source.replace(before, () => after);
   }
-  if (!Object.hasOwn(fixtures, name) || !budget()) return save("needs-info");
-  if (!e.frozen && (await model("triage", fixtures[name])).case !== name) return save("needs-info");
-  while (e.usage.filter((u) => u.task === "code").length < 2 && budget()) {
-    const base = h.main();
-    let line: string;
-    const source = h.source(base, name);
-    try {
-      e.frozen = freeze(name, base, h.isolated(base, name, "probe", image));
-      if (!e.frozen) return save("needs-info");
-      line = editable(name, source);
-    } catch {
-      return save("needs-info");
-    }
-    await save("running");
-    const data = { ...e.frozen, path: paths[name], line };
-    const patch = await model("code", data);
-    const text = apply(name, source, patch);
-    if (!text) {
-      e.rejected++;
-      continue;
-    }
-    e.patch = patch;
-    const candidate = h.candidate(base, name, text);
-    const release = (e.release = { name, base, candidate, harness: e.frozen.harness });
-    const check: Parameters<typeof canShip>[1] = {
-      ...h.inspect(release),
-      main: base,
-      tested: candidate,
-      failure: e.frozen.failure,
-      test: false,
-      typecheck: false,
-      build: false,
-      reviewed: false,
-      enabled: false,
-      probe: "",
-    };
-    e.check = check;
-    if (h.source(candidate, name) !== text || check.parent !== base || check.changed.join() !== paths[name]) return save("rejected");
-    try {
-      check.probe = h.isolated(candidate, name, "probe", image);
-      if (check.probe !== "green") {
-        e.rejected++;
-        continue;
-      }
-      for (const step of ["test", "typecheck", "build"] as const) {
-        if (!budget()) return save("rejected");
-        h.isolated(candidate, name, step, image);
-        check[step] = true;
-      }
-    } catch {
-      e.rejected++;
-      continue;
-    }
-    check.reviewed = (await model("review", { ...data, patch })).safe === true;
-    if (!check.reviewed) {
-      e.rejected++;
-      continue;
-    }
-    check.main = h.main();
-    if (base !== check.main) {
-      e.rejected++;
-      continue;
-    }
-    const before = await ctx.observe();
-    check.enabled = budget() && before.live === base && before.smoke === true;
-    if (!canShip(release, check)) return save("rejected");
-    e.pushed = Date.now();
-    await save("watch"); // durable intent before the irreversible boundary, never retry blind
-    if (budget()) h.publish(release);
-    return;
-  }
-  return save("rejected");
+  return edits;
 }
 
-// Separate invocation, no model or b runtime. A positive attribution requires a healthy
-// predecessor, the exact candidate still on main and live, and two failed smoke probes.
-export async function monitor(e: Evidence, ctx: Context) {
-  const { host: h, save } = ctx;
-  const r = e.rollback ?? e.release;
-  if (!r || !e.pushed || !e.check || !e.release || !canShip(e.release, e.check)) return save("halt");
-  const live = await ctx.observe();
-  const result = rollout(r, h.main(), live.live, live.smoke, Date.now() - (e.regression ?? e.pushed) > 30 * 60_000);
-  if (result === "wait") return;
-  if (result === "healthy") {
-    if (e.rollback) {
-      e.recovered = Date.now();
-      return save("recovered");
+// One bounded stage per invocation. A durable watch is recorded before either ref update.
+export async function advance(job: Job, save: Save, h = services) {
+  const { phase, id, evidence: e } = job;
+  const stop = (note: string) => save("needs-info", note);
+  if (phase === "clarify") return stop("What should have happened instead? Describe the bug in your own words so I can test it.");
+  if (phase === "watch" || phase === "recovering") {
+    const target = e.rollback ?? e.candidate!;
+    if (Date.now() - e.since! > 30 * 60000)
+      return save("halt", `Could not confirm deployment of ${target}. Check production before retrying.`);
+    if ((await h.head()) !== target) return save("halt", `Main differs from ${target}. Check the release before retrying.`);
+    const state = await h.deployment(target);
+    const health = state === "live" ? await h.health() : state === "pending" ? null : false;
+    if (health === null) {
+      if (!e.healthy && !e.failed) return;
+      e.healthy = undefined;
+      e.failed = 0;
+      return save(phase, "Waiting for a confirmed production check.");
     }
-    e.healthySince ??= Date.now();
-    return save(Date.now() - e.healthySince >= 120_000 ? "shipped" : "watch");
+    if (!e.observed || Date.now() - e.observed > 90000) {
+      e.healthy = undefined;
+      e.failed = 0;
+    }
+    e.observed = Date.now();
+    if (health) {
+      e.failed = 0;
+      e.healthy ??= Date.now();
+      if (Date.now() - e.healthy < 120000) return save(phase, "Production responded. Checking stability for two minutes.");
+      return e.rollback
+        ? stop(`Restored the previous version in ${target}. The change failed verification.`)
+        : save("shipped", `Live and healthy: ${target}`);
+    }
+    e.healthy = undefined;
+    e.failed = (e.failed ?? 0) + 1;
+    if (e.failed < 2) return save(phase, "Deployment check failed. Confirming before rollback.");
+    if (e.rollback) return save("halt", "Recovery failed. Check production in Amp.");
+    e.rollback = await h.restore(e.base!, target);
+    e.since = Date.now();
+    e.failed = 0;
+    await save("recovering", "Restoring the previous source tree.");
+    return h.publish(target, e.rollback);
   }
-  if (result !== "revert" || e.rollback) return save(result === "not-live" ? "not-live" : "halt");
-  const again = await ctx.observe();
-  const { parent, changed } = h.inspect(r);
+  e.started ??= Date.now();
+  const expired = () => Date.now() - e.started! > 45 * 60000;
+  if (expired()) return stop("The 45-minute work budget expired.");
+  const request = { kind: job.kind, title: job.title.slice(0, 300), details: job.session_id ? job.details : "Owner-reported bug" };
   if (
-    again.live !== r.candidate ||
-    again.smoke !== false ||
-    h.main() !== r.candidate ||
-    parent !== r.base ||
-    changed.length !== 1 ||
-    changed[0] !== paths[r.name] ||
-    !ctx.enabled()
+    /Bearer\s+\S+|(?:password|secret|api[_-]?key|token)\s*[:=]|(?:ghp_|vck_|xoxb-|sk-)[\w-]{10,}|PRIVATE KEY/.test(JSON.stringify(request))
   )
-    return save("halt");
-  const original = h.source(r.base, r.name);
-  if (apply(r.name, original, e.patch) !== h.source(r.candidate, r.name)) return save("halt");
-  const candidate = h.candidate(r.candidate, r.name, original);
-  if (!sha(candidate) || h.source(candidate, r.name) !== original) return save("halt");
-  e.regression = Date.now();
-  e.rollback = { ...r, base: r.candidate, candidate };
-  await save("recovering");
-  if (ctx.enabled()) h.publish(e.rollback);
+    return stop("Please send a redacted reproduction.");
+  if (phase === "queued") {
+    e.base = await h.head();
+    const paths = (await h.paths(e.base)).filter((p) => editable.test(p) || /^test\/[\w-]+\.test\.ts$/.test(p));
+    const result = selection.parse(await h.ask("inspect", { request, paths }));
+    if ("question" in result) return stop(result.question);
+    if (!result.paths.every((p) => paths.includes(p)) || !result.paths.some((p) => editable.test(p)))
+      return stop("This needs a change outside the automatic release scope. Hand it to Amp.");
+    e.paths = result.paths;
+    return save("plan", "Reading the selected files and defining the acceptance test.");
+  }
+  const base = e.base!;
+  if ((await h.head()) !== base) return stop("Main changed. Refile against the latest revision.");
+  const files = Object.fromEntries(await Promise.all(e.paths!.map(async (p) => [p, await h.read(base, p)] as const)));
+  const testPath = `test/factory-${id}.test.ts`;
+  if (phase === "plan") {
+    const spec = plan.parse(await h.ask("plan", { request, files, testPath }));
+    if ("question" in spec) return stop(spec.question);
+    e.spec = { ...spec, test: probe(spec, files) };
+    return save("code", `Writing the change: ${spec.plan}`);
+  }
+  const spec = e.spec!;
+  const input = { request, files, spec, editable: Object.keys(files).filter((p) => editable.test(p)) };
+  if (phase === "code") {
+    e.patch = changes.parse(await h.ask("code", input));
+    apply(files, e.patch);
+    return save("review", "Checking the patch and frozen test in a fresh review.");
+  }
+  const edits = apply(files, e.patch!);
+  if (phase === "review") {
+    const verdict = review.parse(await h.ask("review", { ...input, patch: e.patch }));
+    if (!verdict.safe) return stop(verdict.reason);
+    return save("verify", "Running the regression on both versions, typecheck and the full test suite.");
+  }
+  if (phase !== "verify") throw Error("unexpected phase");
+  const automatic = await h.verify(await h.archive(base), edits, testPath, spec.test);
+  if ((await h.deployment(base)) !== "live" || (await h.health()) !== true) return stop("Main is not confirmed healthy in production.");
+  e.candidate = await h.prepare(base, { ...edits, [testPath]: spec.test }, id, job.kind);
+  if (automatic !== true)
+    return stop(
+      `Verified in Sandbox. This changes executable logic and needs a wider review in Amp: https://github.com/lordbagel42/b/commit/${e.candidate}`,
+    );
+  if (expired()) return stop("Work budget expired before publication.");
+  e.since = Date.now();
+  await save("watch", `Checks passed. Publishing ${e.candidate} and watching production.`);
+  await h.publish(base, e.candidate);
 }

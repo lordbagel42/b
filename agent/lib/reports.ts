@@ -4,7 +4,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { db as open } from "./db.js";
 import { isOwner } from "./owner.js";
-import { classify, fixtures } from "./repair-case.js";
 
 export const STATUSES = ["open", "fixed", "shipped", "wontfix", "needs-info", "duplicate"] as const;
 export type Status = (typeof STATUSES)[number];
@@ -42,7 +41,9 @@ const db = () =>
     create table if not exists b_repair (
       report_id text primary key references b_report(id), source_sha text, fixture jsonb,
       phase text not null, evidence jsonb not null default '{}', updated_at timestamptz not null default now()
-    );`,
+    );
+    alter table b_repair add column if not exists lease_until timestamptz, add column if not exists lease text,
+      add column if not exists card jsonb, add column if not exists notified boolean not null default false;`,
   );
 
 /** The reports table's connection, for code that lives outside this module (report-title-backfill). */
@@ -95,20 +96,19 @@ export async function submitReport(r: {
   idempotencyKey: string;
   where?: unknown;
   signal?: AbortSignal;
+  reactionFromOwner?: boolean;
 }): Promise<SubmittedReport> {
   const principal = r.auth as { authenticator?: string; principalId?: string; attributes?: { role?: string; via?: unknown } } | null;
   const direct =
     principal?.attributes?.role === "owner" && !("via" in principal.attributes) && principal.authenticator !== "sms" && isOwner(principal);
-  const factory = process.env.B_REPAIR_INTAKE === "on";
-  const eligible = direct && r.kind === "bug";
+  const factory =
+    process.env.B_REPAIR_INTAKE === "on" || (process.env.VERCEL_ENV === "production" && process.env.B_REPAIR_INTAKE !== "off");
+  const eligible = direct || (principal?.authenticator === "app" && principal.principalId === "eve:app" && r.kind === "bug");
   const route = factory ? (eligible ? "factory" : "triage") : reportsGoToB() ? "b" : "amp";
   const url = process.env.B_ISSUE_WEBHOOK_URL;
   // Nobody to send it to and nowhere to hand it over: don't file a row no one will ever see.
   if (route === "amp" && !url) throw new Error("Issue reporting isn't configured (B_ISSUE_WEBHOOK_URL is missing).");
-  const revision = process.env.VERCEL_GIT_COMMIT_SHA ?? "";
-  const sha = /^[a-f0-9]{40}$/.test(revision) ? revision : null;
-  const fixture = classify(r.sessionId ? `${r.title}\n${r.details}` : r.title);
-  const phase = sha && fixture ? "queued" : "needs-info";
+  const phase = r.reactionFromOwner === false ? "clarify" : "queued";
   const proposed = `r_${randomBytes(5).toString("hex")}`;
   // A retry across a routing switch keeps the original id and destination. A report and
   // its sanitized job are written by one statement, even if this process dies afterwards.
@@ -117,11 +117,11 @@ export async function submitReport(r: {
   ).query(
     `with filed as (
     insert into b_report (id, kind, title, details, session_id, auth, source_key, delivery, status)
-    values ($1,$2,$3,$4,$5,$6,$7,$8,case when $8='factory' and $11='needs-info' then 'needs-info' else 'open' end)
+    values ($1,$2,$3,$4,$5,$6,$7,$8,'open')
     on conflict (source_key) do update set source_key=excluded.source_key returning id,delivery
   ), job as (
-    insert into b_repair(report_id,source_sha,fixture,phase)
-    select id,$9,$10,$11 from filed where delivery='factory' and id=$1 on conflict do nothing
+    insert into b_repair(report_id,phase)
+    select id,$9 from filed where delivery='factory' and id=$1 on conflict do nothing
   ) select * from filed`,
     [
       proposed,
@@ -132,8 +132,6 @@ export async function submitReport(r: {
       JSON.stringify(r.auth ?? null),
       createHash("sha256").update(r.idempotencyKey).digest("hex"),
       route,
-      sha,
-      fixture ? JSON.stringify({ name: fixture, ...fixtures[fixture] }) : null,
       phase,
     ],
   );

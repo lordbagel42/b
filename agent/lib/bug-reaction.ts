@@ -285,6 +285,7 @@ export async function handleBugReaction(input: {
       // No session: the reaction isn't a conversation turn. Status updates about it go to the owner.
       sessionId: null,
       auth: slackAuth(owner),
+      reactionFromOwner: message?.user === owner,
       idempotencyKey: `bug-reaction:${target.channelId}:${target.ts}`,
       where: { channelId: target.channelId, threadTs: threadTs ?? target.ts, source: "slack :bug: reaction" },
     });
