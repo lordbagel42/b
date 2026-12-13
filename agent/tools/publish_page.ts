@@ -28,7 +28,9 @@ const element = z.discriminatedUnion("type", [
 // Every argument that holds data is required: DeepSeek leaves optional object and array fields out.
 export default defineTool({
   description:
-    "Publish a small web page with buttons, text inputs, and choices, and get its link to send. Use it where you can't show buttons, such as WhatsApp or SMS, " +
+    "Publish a small web page with buttons, text inputs, and choices, and get its link to send. This is the default for a list of four or more things, " +
+    "or anything with more than two fields per item: give each option a photo and a link when people pick by looking, then post the link in your reply with one short line saying what is on it. " +
+    "Use it too where you can't show buttons, such as WhatsApp or SMS, " +
     "or for a short form. When someone taps a button, you get a message in this conversation naming the button, with whatever they typed or picked. " +
     "Give choice options photos when they're things people pick by looking, such as restaurants or products; a saved file's share link works as a photo. " +
     "Anyone with the link can tap, so don't put secrets on a page. Close or list pages with manage_pages.",
