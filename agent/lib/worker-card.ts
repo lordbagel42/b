@@ -17,7 +17,7 @@ const states: Record<string, string> = {
 };
 const LIVE = ["working", "waiting", "cancelling"];
 const CONTROLLABLE = ["working", "waiting"];
-const live = (w: Worker) => LIVE.includes(w.status);
+const live = (w: { status: string }) => LIVE.includes(w.status);
 
 // Bold text in Slack is mrkdwn, and mrkdwn also reads `<…>` as a link or a mention. A job title is
 // only ever text, so escape the three characters that would start one.
@@ -181,15 +181,19 @@ async function groupWorkers(group: string): Promise<Worker[]> {
 // One writer per message. Changes made during an edit stay dirty for the next sweep. A group claims
 // the row for its message, so two jobs changing at once still edit one card once.
 export async function refreshGroup(group: string, force = true, depth = 0) {
+  const thread = group.slice(0, group.lastIndexOf("|"));
   try {
-    const thread = group.slice(0, group.lastIndexOf("|"));
     if (!parseSlackThreadId(thread)) throw Error("Invalid worker card destination");
     const db = await workerDb();
-    await db.query(`insert into b_worker_card (group_key, env, thread) values ($1,$2,$3) on conflict (group_key, env) do nothing`, [
-      group,
-      workerEnv,
-      thread,
-    ]);
+    // A job that already owned a card before its group existed hands that message to the group, so the
+    // first grouped write edits the card people are looking at instead of posting a second one beside
+    // it and leaving the first to freeze (2026-12-13).
+    await db.query(
+      `insert into b_worker_card (group_key, env, thread, ts) values ($1,$2,$3,
+        (select card_ts from b_worker where env=$2 and card_group=$1 and card_ts is not null order by created_at limit 1))
+      on conflict (group_key, env) do nothing`,
+      [group, workerEnv, thread],
+    );
     const claim = await db.query(
       `update b_worker_card set lease=now()+interval '30 seconds'
       where group_key=$1 and env=$2 and (lease is null or lease<now())
@@ -227,7 +231,7 @@ export async function refreshGroup(group: string, force = true, depth = 0) {
     ]);
     if (rowCount && depth < 1) await refreshGroup(group, true, depth + 1);
   } catch (error) {
-    console.error("worker card refresh failed", group, error);
+    console.error("worker card refresh failed", group, thread, error);
   }
 }
 
@@ -262,6 +266,27 @@ async function refreshLegacyCard(id: string, force = true) {
   }
 }
 
+/**
+ * How long a running job's card may sit unchanged before it is rewritten for no reason but the
+ * clock. One long call means no new step for minutes, and a card frozen at "Running · 40s" for
+ * fifty minutes reads as a dead job (2026-12-13, the swarm card nobody could tell was alive).
+ */
+export const CARD_HEARTBEAT_MS = 60_000;
+
+/**
+ * Whether a card is due a rewrite: the job moved since the card was written, it has no card yet, or
+ * it's still running and the card's clock has gone stale.
+ */
+export function cardDue(
+  card: { updatedAt: Date; syncedAt: Date | null; live: boolean },
+  now = Date.now(),
+  heartbeatMs = CARD_HEARTBEAT_MS,
+) {
+  if (!card.syncedAt) return true;
+  if (card.updatedAt.getTime() > card.syncedAt.getTime()) return true;
+  return card.live && now - card.syncedAt.getTime() >= heartbeatMs;
+}
+
 /** Refresh whatever message shows this worker: its group's card, or its own. */
 export async function refreshCard(id: string, force = true) {
   const worker = await getWorker(id).catch((error) => {
@@ -281,21 +306,27 @@ export async function sweepCards() {
     where env=$1 and cancelling and command_until<now()`,
     [workerEnv],
   );
-  const { rows: legacy } = await db.query(
-    `select id from b_worker where env=$1 and card_thread is not null and card_group is null
-    and (card_synced is null or updated_at>card_synced)
-    and (card_lease is null or card_lease<now()) order by updated_at desc limit 10`,
+  const now = Date.now();
+  // Candidates, not the answer: cardDue decides, so the rule a card is refreshed by lives in one
+  // place and is covered by tests instead of being a SQL condition nobody can exercise.
+  const { rows: legacy } = await db.query<{ id: string; status: string; updated_at: Date; card_synced: Date | null }>(
+    `select id,status,updated_at,card_synced from b_worker where env=$1 and card_thread is not null and card_group is null
+    and (card_lease is null or card_lease<now()) order by updated_at desc limit 40`,
     [workerEnv],
   );
-  // Every group with a job that changed since its message was last written, and no card at all yet.
-  const { rows: groups } = await db.query(
-    `select w.card_group as grp from b_worker w left join b_worker_card c on c.group_key=w.card_group and c.env=w.env
-    where w.env=$1 and w.card_group is not null and (c.synced is null or w.updated_at>c.synced)
-    and (c.lease is null or c.lease<now())
-    group by w.card_group order by max(w.updated_at) desc limit 10`,
+  const stale = legacy.filter((w) => cardDue({ updatedAt: w.updated_at, syncedAt: w.card_synced, live: live(w) }, now));
+  // Every group with a job that changed since its message was last written, with no card at all yet,
+  // or still running with a clock that has gone stale.
+  const { rows: groups } = await db.query<{ grp: string; updated_at: Date; live: boolean; synced: Date | null }>(
+    `select w.card_group as grp, max(w.updated_at) as updated_at,
+      bool_or(w.status in ('working','waiting','cancelling')) as live, max(c.synced) as synced
+    from b_worker w left join b_worker_card c on c.group_key=w.card_group and c.env=w.env
+    where w.env=$1 and w.card_group is not null and (c.lease is null or c.lease<now())
+    group by w.card_group order by max(w.updated_at) desc limit 40`,
     [workerEnv],
   );
-  await Promise.all([...legacy.map((w) => refreshLegacyCard(w.id)), ...groups.map((g) => refreshGroup(g.grp))]);
+  const due = groups.filter((g) => cardDue({ updatedAt: g.updated_at, syncedAt: g.synced, live: g.live }, now));
+  await Promise.all([...stale.map((w) => refreshLegacyCard(w.id)), ...due.map((g) => refreshGroup(g.grp))]);
 }
 
 export async function cardWorker(value: string) {

@@ -66,7 +66,12 @@ Actions:
       const { slackCardTarget } = await import("../lib/slack-bot.js");
       // One card per Slack turn: every job started from the same message shares a group, so two
       // jobs are one message with two rows instead of two half screens on a phone.
-      let card = await slackCardTarget(ctx.channel?.metadata).catch(() => null);
+      // A card nobody can post is worth saying out loud: the job still starts, but Slack shows
+      // nothing about it, which looks exactly like a job that never ran.
+      let card = await slackCardTarget(ctx.channel?.metadata).catch((error) => {
+        console.error("worker card target failed", input.title?.trim(), error);
+        return null;
+      });
       if (card) {
         const { preferences, decision } = await import("../lib/notifications.js");
         const policy = await preferences()
@@ -104,7 +109,14 @@ Actions:
         status: worker.status,
         task: worker.task,
         latest: worker.reply,
-        recent: await stepsFor(worker),
+        // Plain JSON: a Date in a tool result fails the harness's serialization check, so the whole
+        // call fails instead of returning what it read (2026-12-13).
+        recent: (await stepsFor(worker)).map((s) => ({
+          label: s.label,
+          result: s.result,
+          at: s.at instanceof Date ? s.at.toISOString() : String(s.at),
+          thinking: s.thinking ?? null,
+        })),
       };
     }
     if (input.action === "follow") {
