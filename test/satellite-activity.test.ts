@@ -61,7 +61,8 @@ test("long jobs retain failed evidence, not legacy logs, notes, thoughts or comm
   const view = render({ ...helper, job: "completed" }, [failed, ...entries, ...old] as any);
   assert.match(view.text, /finished with issues/);
   assert.match(view.text, /exit 2 · 1 stderr line/);
-  assert.match(view.text, /101 tool calls · 1 failed · 72 older steps hidden/);
+  assert.match(view.text, /101 tool calls · 1 failed/);
+  assert.equal((view.blocks[0] as any).tasks.length, 1);
   assert.match(JSON.stringify(view.blocks), /Failed in 0ms · exit 2 · 1 stderr line/);
   assert.ok(view.text.length < 1000);
   assert.doesNotMatch(JSON.stringify(view), /PRIVATE/);

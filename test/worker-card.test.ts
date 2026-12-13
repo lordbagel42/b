@@ -32,6 +32,20 @@ test("worker card binds controls to the displayed turn and hides unfinished repl
   assert.ok(actions.elements[2].confirm);
 });
 
+test("one tool stays visible while parallel calls finish; progress retains history", () => {
+  const parallel = [
+    { label: "Read log", result: "Done", at: new Date(4000) },
+    ...steps,
+    { label: "Install", result: null, at: new Date(0) },
+  ];
+  const card = JSON.stringify(renderWorker(worker, parallel));
+  assert.match(card, /Build · In progress/);
+  assert.doesNotMatch(card, /Read log|Install/);
+  const history = JSON.stringify(renderWorker(worker, parallel, true));
+  assert.match(history, /Install.*Build.*Read log/);
+  assert.match(JSON.stringify(renderWorker({ ...worker, status: "done" }, parallel)), /Read log · Done/);
+});
+
 test("completed card freezes elapsed time, drops destructive controls and shows missing evidence honestly", () => {
   const card = renderWorker({ ...worker, status: "done" }, steps, false, 512000);
   assert.match(card.text, /Finished · 1m 3s/);

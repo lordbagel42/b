@@ -36,12 +36,8 @@ export function renderWorker(w: Worker, steps: Step[], detail = false, now = Dat
     blocks.push(section("Waiting on an interaction. Give guidance or stop this job. Input does not approve a request."));
   else if (w.status === "failed") blocks.push(section("The job failed. See progress for the last recorded step."));
   else if (privateView && update && live) blocks.push(section(update.label));
-  const recent = privateView
-    ? steps
-        .filter((s) => detail || s.result !== "update")
-        .slice(0, detail ? 20 : 3)
-        .reverse()
-    : [];
+  const current = (live && steps.find((s) => s.result === null)) || steps.find((s) => s.result !== "update");
+  const recent = detail ? steps.slice(0, 20).reverse() : privateView && current ? [current] : [];
   if (recent.length) {
     blocks.push({ type: "divider" });
     for (const s of recent) {

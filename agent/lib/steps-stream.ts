@@ -110,12 +110,7 @@ export async function appendReplyText(args: {
 }
 
 /** Adds one turn's steps to an open chunk stream. False when Slack refused, so the caller can stop. */
-export async function appendSteps(args: {
-  request: SlackRequest;
-  channel: string;
-  ts: string;
-  plan: StreamPlan;
-}): Promise<boolean> {
+export async function appendSteps(args: { request: SlackRequest; channel: string; ts: string; plan: StreamPlan }): Promise<boolean> {
   try {
     await callSlack(args.request, "chat.appendStream", {
       channel: args.channel,
@@ -143,16 +138,14 @@ export async function stopReplyStream(args: {
   plan?: StreamPlan;
 }): Promise<void> {
   const body = args.chunks
-    ? {
-        ...(args.tail || args.plan
-          ? {
-              chunks: [
-                ...(args.tail ? [textChunk(args.tail)] : []),
-                ...(args.plan ? planChunks(args.plan.steps, args.plan.timing, args.plan.tokens) : []),
-              ],
-            }
-          : {}),
-      }
+    ? args.tail || args.plan
+      ? {
+          chunks: [
+            ...(args.tail ? [textChunk(args.tail)] : []),
+            ...(args.plan ? planChunks(args.plan.steps, args.plan.timing, args.plan.tokens) : []),
+          ],
+        }
+      : {}
     : {
         ...(args.tail && { markdown_text: args.tail }),
         ...(args.plan && { blocks: planMessage(args.plan.steps, args.plan.timing, args.plan.tokens).blocks }),

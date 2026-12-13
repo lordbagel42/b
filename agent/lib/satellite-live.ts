@@ -263,8 +263,6 @@ export async function handleSatelliteRefresh(
   }
 }
 
-const SHOWN = 30;
-
 export function render(helper: Helper, entries: Entry[], now = Date.now()) {
   const started = new Date(helper.job_started_at).getTime();
   const ended = helper.job_ended_at ? new Date(helper.job_ended_at).getTime() : now;
@@ -272,8 +270,7 @@ export function render(helper: Helper, entries: Entry[], now = Date.now()) {
   // Legacy tool-only views are still renderable, but refresh never loads their raw
   // traces, and a new activity log must never mix in old tool output.
   const kind = entries.some((e) => e.kind === "activity") ? "activity" : "tool";
-  const steps = entries.filter((e) => e.kind === kind || e.kind === "note");
-  const tools = steps.filter((e) => e.kind === kind);
+  const tools = entries.filter((e) => e.kind === kind);
   const failures = tools.filter((e) => e.failed);
   const pending = tools.filter((e) => !e.finished_at);
   const working = helper.job === "working";
@@ -284,19 +281,8 @@ export function render(helper: Helper, entries: Entry[], now = Date.now()) {
     cancelled: "Helper stopped",
   }[helper.job];
   const title = `Satellite · ${helper.satellite} · ${status} · ${took}`;
-  const visible = steps.slice(-SHOWN);
-  const tasks = visible.map((e) => row(e, ended, working));
-  const hidden = steps.slice(0, -SHOWN);
-  if (hidden.length) {
-    const issue = hidden.filter((e) => e.kind !== "note" && (e.failed || !e.finished_at)).at(-1);
-    const detail = issue && row(issue, ended, working);
-    tasks.unshift({
-      task_id: "earlier",
-      title: `${hidden.length} earlier steps`,
-      status: detail?.status ?? "complete",
-      ...(detail && { output: richText(describe(detail)) }),
-    });
-  }
+  const current = (working ? pending.at(-1) : (failures.at(-1) ?? pending.at(-1))) ?? tools.at(-1);
+  const tasks = current ? [row(current, ended, working)] : [];
   const totals = [
     tools.length
       ? `${tools.length} tool call${tools.length === 1 ? "" : "s"}`
@@ -305,7 +291,6 @@ export function render(helper: Helper, entries: Entry[], now = Date.now()) {
         : "No tool calls recorded",
     failures.length && `${failures.length} failed`,
     pending.length && `${pending.length} ${working ? "running" : "without results"}`,
-    hidden.length && `${hidden.length} older steps hidden`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -317,14 +302,11 @@ export function render(helper: Helper, entries: Entry[], now = Date.now()) {
     ...(tools.length ? [{ type: "context", elements: [plain(totals)] }] : []),
     ...(working ? [{ type: "actions", elements: [{ type: "button", action_id: "sat_refresh", text: plain("Refresh progress") }] }] : []),
   ];
-  const recent = tasks.slice(-5);
-  if (tasks.length > 5 && tasks[0].status !== "complete") recent.unshift(tasks[0]);
-  return { text: [title, ...recent.map(describe), ...(tools.length ? [totals] : [])].join("\n"), blocks };
+  return { text: [title, ...tasks.map(describe), ...(tools.length ? [totals] : [])].join("\n"), blocks };
 }
 
 function row(entry: Entry, ended: number, working: boolean) {
   const task_id = `s${entry.id}`;
-  if (entry.kind === "note") return { task_id, title: "Guidance sent", status: "complete" };
   const title = clip(entry.text, 80);
   const elapsed = duration((entry.finished_at ? new Date(entry.finished_at).getTime() : ended) - new Date(entry.started_at).getTime());
   if (!entry.finished_at) {

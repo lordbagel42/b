@@ -76,29 +76,35 @@ test("row output clips to 420 characters on one line", () => {
 });
 
 test("a running command row is in progress with no output", () => {
-  const [row] = tasks(render(helper({ job: "working", job_ended_at: null }), [entry({ finished_at: null, failed: null, output: "stale" })], T0 + 5000));
+  const [row] = tasks(
+    render(helper({ job: "working", job_ended_at: null }), [entry({ finished_at: null, failed: null, output: "stale" })], T0 + 5000),
+  );
   assert.equal(row.status, "in_progress");
   assert.equal(row.output, undefined);
 });
 
 test("thought rows are not rendered as steps", () => {
   const rows = tasks(
-    render(helper(), [
-      entry({ id: "1", kind: "thought", text: "the disk is probably fine", finished_at: at(100) }),
-      entry({ id: "2" }),
-    ]),
+    render(helper(), [entry({ id: "1", kind: "thought", text: "the disk is probably fine", finished_at: at(100) }), entry({ id: "2" })]),
   );
   assert.equal(rows.length, 1);
   assert.equal(rows[0].task_id, "s2");
 });
 
-test("the card caps shown rows at 30, with the dropped count first", () => {
+test("the card shows only the latest command, preferring a still-running parallel call", () => {
   const entries = Array.from({ length: 35 }, (_, i) =>
     entry({ id: String(i + 1), text: `Run cmd-${i + 1}`, finished_at: at(2000 + i * 1000) }),
   );
-  const rows = tasks(render(helper(), entries));
-  assert.equal(rows.length, 31);
-  assert.deepEqual(rows[0], { task_id: "earlier", title: "5 earlier steps", status: "complete" });
-  assert.equal(rows[1].task_id, "s6");
-  assert.equal(rows.at(-1)?.task_id, "s35");
+  assert.deepEqual(
+    tasks(render(helper(), entries)).map((r) => r.task_id),
+    ["s35"],
+  );
+  entries[12].finished_at = entries[21].finished_at = null;
+  const live = render(helper({ job: "working", job_ended_at: null }), entries, T0 + 60000);
+  assert.deepEqual(
+    tasks(live).map((r) => r.task_id),
+    ["s22"],
+  );
+  assert.doesNotMatch(live.text, /cmd-13|cmd-35/);
+  assert.match(live.text, /35 tool calls · 2 running/);
 });
