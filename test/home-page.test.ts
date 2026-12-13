@@ -1,5 +1,5 @@
 // Tests the public homepage b serves at https://b.raygen.dev/ (agent/channels/home.ts + lib/home-page.ts).
-// Four things have to hold: the page has a short example and one mailto link, it previews
+// Four things have to hold: the page shows the replay example and one mailto link, it previews
 // properly when shared, it claims only `/` and `/robots.txt` so the agent's /eve/v1 routes are never
 // shadowed, and it loads nothing from anywhere else.
 import assert from "node:assert/strict";
@@ -15,30 +15,16 @@ import {
   ROBOTS_TXT,
 } from "../agent/lib/home-page.ts";
 
-test("the page illustrates learning and replay and gives one contact link", () => {
-  assert.match(HOME_HTML, /<h1>b learns your routines\.<\/h1>/);
-  assert.match(HOME_HTML, /Which pull requests need my review\?.*save the steps.*replay.*fresh list/);
+test("the page shows a request worked out once, then replayed with no model call, and one contact link", () => {
+  assert.match(HOME_HTML, /<h1>Ask once\. b remembers how\.<\/h1>/);
+  assert.equal(HOME_HTML.match(/Which pull requests need my review\?/g)?.length, 2);
+  assert.match(HOME_HTML, /replayed Monday’s steps/);
+  // The final numbers are in the markup, so the page reads correctly with scripts off or reduced motion.
+  assert.match(HOME_HTML, /data-count="9"[^>]*>9<\/b><span>model calls/);
+  assert.match(HOME_HTML, /<b>0<\/b><span>model calls/);
+  assert.match(HOME_HTML, /prefers-reduced-motion: reduce/);
   assert.equal(HOME_HTML.match(/<a /g)?.length, 1);
   assert.match(HOME_HTML, /<a href="mailto:me@raygen\.dev">me@raygen\.dev<\/a>/);
-});
-
-test("the page is minimal: no sections, cards, icons or decoration", () => {
-  for (const gone of [
-    "it acts",
-    "it remembers",
-    "it's honest",
-    "ships the change",
-    "personal agent, for engineers",
-    "runs on Vercel",
-    "no cookies",
-    "no tracking",
-    "Email me@raygen.dev",
-  ]) {
-    assert.ok(!HOME_HTML.includes(gone), `the page still says ${gone}`);
-  }
-  for (const markup of ["<svg", "<img", "gradient", "border-radius", "box-shadow", 'class="button"', "<section"]) {
-    assert.ok(!HOME_HTML.includes(markup), `the page still carries ${markup}`);
-  }
 });
 
 test("the page previews properly: title, one-line description, og and twitter tags", () => {
