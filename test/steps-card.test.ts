@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import type { SessionView } from "eve/events";
+
 import {
   buildSteps,
   inputPreview,
@@ -12,6 +14,7 @@ import {
   resultLine,
   stepsEnabled,
   tokenText,
+  turnRuns,
   turnTokens,
   type Step,
   type StepCall,
@@ -336,6 +339,42 @@ test("tokenText keeps the collapsed row short at every size", () => {
   assert.equal(tokenText({ input: 1000, output: 4200, perSecond: 96 }), "1k in / 4.2k out / 96 tok/s");
   assert.equal(tokenText({ input: 12_300, output: 812, perSecond: 81 }), "12.3k in / 812 out / 81 tok/s");
   assert.equal(tokenText({ input: 140_000, output: 20_000, perSecond: 140 }), "140k in / 20k out / 140 tok/s");
+});
+
+test("mid-turn tokens say so far, and only then", () => {
+  const tokens = { input: 12_300, output: 812, perSecond: 81 };
+  assert.equal(tokenText(tokens, { live: true }), "12.3k in / 812 out so far / 81 tok/s");
+  assert.equal(tokenText({ input: 400, output: 0 }, { live: true }), "400 in / 0 out so far");
+  assert.equal(tokenText(tokens), "12.3k in / 812 out / 81 tok/s");
+});
+
+test("a working row counts the tokens so far, and a finished one reads as it does today", () => {
+  const steps = buildSteps({ calls: [call({ callId: "c1", state: "running" })] });
+  const tokens = { input: 12_300, output: 812, perSecond: 81 };
+  const working = planTitle(steps, { ms: 12_000, running: true, failed: false }, tokens);
+  assert.equal(working, "2 steps · working · 12s · 12.3k in / 812 out so far / 81 tok/s");
+  assert.ok(working.length <= 150);
+  assert.equal(planTitle(steps, { ms: 12_000, running: false, failed: false }, tokens), "2 steps · done in 12s · 12.3k in / 812 out / 81 tok/s");
+});
+
+test("a projection that can't be read costs the row its numbers, never the row", () => {
+  const warnings: unknown[][] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args);
+  try {
+    // A view eve doesn't know throws inside runs(); the read is guarded so nothing upstream sees it.
+    assert.deepEqual(turnRuns({} as SessionView, "turn-1"), []);
+  } finally {
+    console.warn = original;
+  }
+  assert.equal(warnings.length, 1);
+  assert.match(String(warnings[0][0]), /model runs/);
+  // No runs means no usage, so the row keeps its steps and simply goes without numbers.
+  const chunks = planChunks([{ id: "c1", title: "Running a command", status: "in_progress" }], { ms: 5000, running: true, failed: false }, turnTokens([]));
+  assert.deepEqual(chunks, [
+    { type: "plan_update", title: "1 step · working · 5s" },
+    { type: "task_update", id: "c1", title: "Running a command", status: "in_progress" },
+  ]);
 });
 
 test("planTitle carries the tokens after the duration, and clips rather than growing a second line", () => {

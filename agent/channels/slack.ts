@@ -270,11 +270,22 @@ function stepPlan(ctx: StepsContext, turnId: string | undefined, final = false) 
 }
 
 /**
- * Keeps an open chunk stream's step list current as calls start and settle. Anything it can't do is
- * logged and dropped: the final message still carries the finished list, and the reply is never
- * touched by this.
+ * Keeps an open chunk stream's step list current as calls start and settle, and as each model call
+ * finishes, which is when eve records that call's tokens. Anything it can't do is logged and
+ * dropped: the final message still carries the finished list, and the reply is never touched by
+ * this.
  */
 async function refreshLiveSteps(ctx: StepsContext, turnId: string | undefined, force = false) {
+  try {
+    await updateLiveSteps(ctx, turnId, force);
+  } catch (error) {
+    // The row stays as it was; every Slack call and the usage read inside already handle their own
+    // failures, so this only catches something unexpected. A step list never breaks a reply.
+    console.warn("[steps] couldn't refresh the live steps, leaving the row as it was", error);
+  }
+}
+
+async function updateLiveSteps(ctx: StepsContext, turnId: string | undefined, force = false) {
   const state = ctx.channel.state;
   if (!turnId || !stepsEnabled() || state.stepsMode === "off" || state.stepsMode === "blocks") return;
   if (state.bStreamOff) return; // eve posts this reply whole; a message of its own would have no reply under it
@@ -379,10 +390,23 @@ export const nativeStreaming = defineSlackRenderer({
       (ctx.channel.state as StreamState).statusShownAt = 0;
       await next();
     },
+    // eve re-sends the status at every model call to keep it from expiring, and it forces the re-send
+    // whenever its in-memory "turn just started" mark is gone, which happens because each workflow step
+    // rebuilds the channel state. threadStatus may not be saved yet either, since eve writes the status
+    // in the background. So record the turn's start in state ourselves and refresh at most every 90s.
     async "model.started"(event, ctx, next) {
+      // A model call is where the row's numbers change: the call before it settled, and its usage is
+      // in this commit.
+      await refreshLiveSteps(ctx, eventTurnId(event, ctx.view));
       const state = ctx.channel.state as StreamState;
       const shownAt = Math.max(state.threadStatus?.atMs ?? 0, state.statusShownAt ?? 0);
       if (Date.now() - shownAt < 90_000) return;
+      await next();
+    },
+    async "model.settled"(event, ctx, next) {
+      // eve records a call's usage (`usage.recorded`) in the same commit as this event, so the row
+      // counts up while the turn is still working instead of only once it ends.
+      await refreshLiveSteps(ctx, eventTurnId(event, ctx.view));
       await next();
     },
     // The step list follows the calls: it is refreshed as each one starts and settles, then eve's

@@ -5,8 +5,10 @@
 // with `markdown_text` (error: streaming_mode_mismatch). So the reply stream in agent/channels/slack.ts
 // opens with a markdown_text chunk and every append carries chunks, which lets the same message take
 // `plan_update` and `task_update` chunks as calls start and settle. The collapsed "N steps" row is
-// the plan block's title, and plan_update rewrites it at any point while the stream is open,
-// including in the final chat.stopStream call, which is where the token line lands.
+// the plan block's title, and plan_update rewrites it at any point while the stream is open. Tokens
+// ride that same title: eve records a model call's usage (`usage.recorded`) when the call finishes,
+// so the row counts up once per call while the turn is still working, and the final chat.stopStream
+// carries the turn's whole total.
 //
 // This file is pure: it builds chunks and blocks, agent/channels/slack.ts does the Slack calls. A
 // turn whose steps can't ride the stream falls back to `blocks` on the final message, so a step
@@ -17,6 +19,7 @@ import {
   reply,
   runs,
   turn,
+  type RunObservation,
   type SessionView,
 } from "eve/events";
 import type { BlockKitBlock } from "eve/channels/slack";
@@ -273,10 +276,13 @@ export function turnTokens(modelRuns: readonly TokenRun[]): TurnTokens | undefin
   };
 }
 
-/** The token part of the collapsed row, or undefined when eve reported no usage. */
-export function tokenText(tokens: TurnTokens | undefined): string | undefined {
+/**
+ * The token part of the collapsed row, or undefined when eve reported no usage. Mid-turn the counts
+ * are the calls that have finished so far, so they say so; the final line does not.
+ */
+export function tokenText(tokens: TurnTokens | undefined, options: { live?: boolean } = {}): string | undefined {
   if (!tokens) return undefined;
-  const parts = [`${compact(tokens.input)} in`, `${compact(tokens.output)} out`];
+  const parts = [`${compact(tokens.input)} in`, `${compact(tokens.output)} out${options.live ? " so far" : ""}`];
   if (tokens.perSecond !== undefined) parts.push(`${compact(tokens.perSecond)} tok/s`);
   return parts.join(" / ");
 }
@@ -294,7 +300,7 @@ export function planTitle(
     : timing.failed
       ? `${count} · failed after ${took}`
       : `${count} · done in ${took}`;
-  const spent = tokenText(tokens);
+  const spent = tokenText(tokens, { live: timing.running });
   return clip(spent ? `${head} · ${spent}` : head, MAX_TITLE);
 }
 
@@ -358,6 +364,19 @@ export function planMessage(
   return { text: title, blocks: [{ type: "plan", title, tasks }] };
 }
 
+/**
+ * A turn's model runs, or none when the projection can't be read. A usage read is never allowed to
+ * take the row with it: a failed one leaves the steps visible and just drops the numbers.
+ */
+export function turnRuns(view: SessionView, turnId: string): readonly RunObservation[] {
+  try {
+    return runs(view, { turnId });
+  } catch (error) {
+    console.warn("[steps] couldn't read this turn's model runs; leaving its numbers off the row", error);
+    return [];
+  }
+}
+
 /** The steps for one turn, read off the session view: its calls, latest model, and reasoning. */
 export function collectSteps(view: SessionView, turnId: string): Step[] {
   const turnObs = turn(view, turnId);
@@ -366,7 +385,7 @@ export function collectSteps(view: SessionView, turnId: string): Step[] {
     .join(" ");
   return buildSteps({
     calls: calls(view, { turnId }),
-    modelId: runs(view, { turnId }).at(-1)?.modelId,
+    modelId: turnRuns(view, turnId).at(-1)?.modelId,
     reasoning: reasoning.trim() ? reasoning : undefined,
     replyStarted: reply(view, turnId).length > 0,
     settled: turnObs?.status === "settled",
@@ -396,7 +415,9 @@ export function turnPlan(
       running: options.final ? false : turnObs?.status !== "settled",
       failed: turnObs?.outcome === "failed",
     },
-    tokens: turnTokens(runs(view, { turnId })),
+    // Mid-turn this is every call that has finished so far, which is exactly what the live row
+    // should show; at the end it is the turn's total, the same numbers the finished row has today.
+    tokens: turnTokens(turnRuns(view, turnId)),
   };
 }
 
