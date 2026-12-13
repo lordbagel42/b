@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import { defineMemory, defineMemoryProvider } from "eve/memory";
 import { isScheduleAuth } from "eve/schedules";
 import { defineTool } from "eve/tools";
@@ -7,6 +8,7 @@ import type { QueryEmbedding, RecallPhases } from "../lib/recall";
 import * as repo from "../lib/memory-repo";
 import { isOwner } from "../lib/owner";
 import { onlyText, saidIn, textOf } from "../lib/said";
+import { guardSql, wrappedSql } from "../lib/sql-guard";
 import * as transcripts from "../lib/transcripts";
 import { mark, markRecallEnd, markRecallStart } from "../lib/turn-clock";
 
@@ -705,6 +707,64 @@ const provider = defineMemoryProvider({
         }),
         async execute(input, call) {
           return { lines: await transcripts.between(input, call.abortSignal) };
+        },
+      }),
+
+      describe_log: defineTool({
+        description:
+          "List the tables and columns in the transcript log database, with row estimates, the exact transcript bounds, and two sample transcript rows. Run this before query_log so the SQL names real tables and columns.",
+        inputSchema: z.object({}),
+        async execute() {
+          return transcripts.describeLog();
+        },
+      }),
+
+      query_log: defineTool({
+        description:
+          "Run a read-only SQL query over the transcript log database. Single SELECT or WITH only, no parameters, and runs in a transaction that is always rolled back with a 5 second timeout. Run describe_log first to list the tables and columns.",
+        inputSchema: z.object({
+          sql: z.string().min(1).describe("One SELECT or WITH query, no parameters"),
+          limit: z.number().int().min(1).max(200).default(50),
+        }),
+        async execute(input) {
+          const guarded = guardSql(input.sql);
+          if (!guarded.ok) return { error: guarded.error };
+          // the transcript schema is owned by lib/transcripts.ts, so this pool name only needs a harmless idempotent schema to obtain the shared pool.
+          const { db } = await import("../lib/db");
+          let client: PoolClient | undefined;
+          try {
+            const pool = await db("transcript-query", "SELECT 1");
+            client = await pool.connect();
+            await client.query("BEGIN");
+            await client.query("SET LOCAL statement_timeout = '5s'");
+            const { rows } = await client.query(wrappedSql(guarded.sql), [input.limit]);
+            const json = JSON.stringify(rows);
+            return json.length > 20_000
+              ? `${json.slice(0, 20_000)}\n... (cut at 20000 characters; narrow the query with filters, aggregates, or a lower limit)`
+              : json;
+          } catch (error) {
+            return { error: `query failed: ${(error as Error).message}`.slice(0, 300) };
+          } finally {
+            if (client) {
+              // rollback is the point: even a successful read must never commit anything.
+              await client.query("ROLLBACK").catch(() => {});
+              client.release();
+            }
+          }
+        },
+      }),
+
+      read_log_window: defineTool({
+        description:
+          "Read one whole conversation from the transcript log verbatim, in row order, paged by transcript row id with from and to. The closing line says how many turns sit before and after the window, so another call can page either way.",
+        inputSchema: z.object({
+          sessionId: z.string().min(1),
+          from: z.number().int().positive().optional(),
+          to: z.number().int().positive().optional(),
+          limit: z.number().int().min(1).max(200).default(60),
+        }),
+        async execute(input) {
+          return transcripts.logWindow({ sessionId: input.sessionId, from: input.from, to: input.to, limit: input.limit });
         },
       }),
 
