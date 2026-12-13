@@ -3,7 +3,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { buildSteps, inputPreview, planMessage, resultLine, stepsEnabled, type Step, type StepCall } from "../agent/lib/steps-card.ts";
+import {
+  buildSteps,
+  inputPreview,
+  planChunks,
+  planMessage,
+  planTitle,
+  resultLine,
+  stepsEnabled,
+  tokenText,
+  turnTokens,
+  type Step,
+  type StepCall,
+} from "../agent/lib/steps-card.ts";
 import { titleFor } from "../agent/lib/step-labels.ts";
 
 const at = (seconds: number) => new Date(Date.UTC(2026, 11, 12, 0, 0, 0) + seconds * 1000).toISOString();
@@ -302,4 +314,53 @@ test("the card is off only when B_STEPS_CARD says 0 or off", () => {
     if (original === undefined) delete process.env.B_STEPS_CARD;
     else process.env.B_STEPS_CARD = original;
   }
+});
+
+test("turnTokens adds a turn's runs and rates them on generation time, not wall time", () => {
+  const runs = [
+    { usage: { inputTokens: 1000, outputTokens: 200 }, startedAt: at(0), endedAt: at(2) },
+    { usage: { inputTokens: 300, outputTokens: 100 }, startedAt: at(5), endedAt: at(7) },
+    { startedAt: at(8), endedAt: at(9) },
+  ];
+  assert.deepEqual(turnTokens(runs), { input: 1300, output: 300, perSecond: 75 });
+  assert.equal(turnTokens([{ startedAt: at(0), endedAt: at(3) }]), undefined);
+  assert.equal(turnTokens([]), undefined);
+  // Without both ends of a run there is no rate to report, but the counts still stand.
+  assert.deepEqual(turnTokens([{ usage: { inputTokens: 5, outputTokens: 0 } }]), { input: 5, output: 0 });
+});
+
+test("tokenText keeps the collapsed row short at every size", () => {
+  assert.equal(tokenText(undefined), undefined);
+  assert.equal(tokenText({ input: 812, output: 64, perSecond: 58 }), "812 in / 64 out / 58 tok/s");
+  assert.equal(tokenText({ input: 999, output: 0 }), "999 in / 0 out");
+  assert.equal(tokenText({ input: 1000, output: 4200, perSecond: 96 }), "1k in / 4.2k out / 96 tok/s");
+  assert.equal(tokenText({ input: 12_300, output: 812, perSecond: 81 }), "12.3k in / 812 out / 81 tok/s");
+  assert.equal(tokenText({ input: 140_000, output: 20_000, perSecond: 140 }), "140k in / 20k out / 140 tok/s");
+});
+
+test("planTitle carries the tokens after the duration, and clips rather than growing a second line", () => {
+  const three = buildSteps({ calls: [] });
+  assert.equal(planTitle(three, { ms: 12_000, running: false, failed: false }), "1 step · done in 12s");
+  assert.equal(
+    planTitle(three, { ms: 12_000, running: false, failed: false }, { input: 12_300, output: 812, perSecond: 81 }),
+    "1 step · done in 12s · 12.3k in / 812 out / 81 tok/s",
+  );
+  assert.ok(planTitle(three, { ms: 12_000, running: true, failed: false }, { input: 12_300, output: 812 }).length <= 150);
+});
+
+test("planChunks puts the title first, then one plain-text chunk row per step", () => {
+  const steps: Step[] = [
+    { id: "model", title: "Model: test/model", status: "complete" },
+    { id: "c1", title: "Running a command", status: "in_progress", details: "df -h", output: "Done in 3s" },
+    { id: "c2", title: "Reading a file", status: "pending" },
+    { id: "reply", title: "Responding", status: "pending" },
+  ];
+  const chunks = planChunks(steps, { ms: 5000, running: true, failed: false });
+  assert.deepEqual(chunks[0], { type: "plan_update", title: "4 steps · working · 5s" });
+  assert.deepEqual(chunks[1], { type: "task_update", id: "model", title: "Model: test/model", status: "complete" });
+  assert.deepEqual(chunks[2], { type: "task_update", id: "c1", title: "Running a command", status: "in_progress", details: "df -h", output: "Done in 3s" });
+  // A chunk has no pending status: a queued row shows as in progress until it settles.
+  assert.equal(chunks[3].status, "in_progress");
+  assert.equal(chunks[4].status, "in_progress");
+  assert.equal(chunks.length, 5);
 });
