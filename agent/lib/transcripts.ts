@@ -276,15 +276,11 @@ export async function describeLog() {
     `SELECT count(*) AS rows, min(created_at) AS from_at, max(created_at) AS to_at FROM b_transcript`,
   );
   const transcript = transcriptRows[0] ?? {};
-  const iso = (value: unknown) =>
-    value instanceof Date ? value.toISOString() : value ? new Date(value as string).toISOString() : null;
+  const iso = (value: unknown) => (value instanceof Date ? value.toISOString() : value ? new Date(value as string).toISOString() : null);
   const { rows: sampleRows } = await client.query(`SELECT * FROM b_transcript ORDER BY id DESC LIMIT 2`);
   const sample = sampleRows.map((row) =>
     Object.fromEntries(
-      Object.entries(row).map(([key, value]) => [
-        key,
-        (value instanceof Date ? value.toISOString() : String(value ?? "")).slice(0, 200),
-      ]),
+      Object.entries(row).map(([key, value]) => [key, (value instanceof Date ? value.toISOString() : String(value ?? "")).slice(0, 200)]),
     ),
   );
   return {
@@ -308,8 +304,7 @@ export async function logWindow(query: { sessionId: string; from?: number; to?: 
     [query.sessionId, query.from ?? null, query.to ?? null, query.limit],
   );
   const lines = rows.map((row) => {
-    const at =
-      row.created_at instanceof Date ? row.created_at.toISOString() : new Date(row.created_at as string).toISOString();
+    const at = row.created_at instanceof Date ? row.created_at.toISOString() : new Date(row.created_at as string).toISOString();
     return `#${row.id as string} ${row.role as string} (${(row.app as string | null) ?? "unknown"}, ${at}): ${row.text as string}`;
   });
   let body = lines.join("\n");
