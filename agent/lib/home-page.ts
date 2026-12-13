@@ -185,13 +185,6 @@ export const HOME_HTML = `<!doctype html>
   }
   a:hover, a:focus-visible { text-decoration-color: var(--accent); }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
-  footer {
-    padding: 0 24px 26px;
-    text-align: center;
-    font-size: 0.875rem;
-    letter-spacing: 0.06em;
-    color: var(--dim);
-  }
 
   /* Animation, added by the script only when motion is welcome. */
   .play [data-at] { opacity: 0; transform: translateY(6px); transition: opacity .35s ease, transform .35s ease; }
@@ -249,7 +242,6 @@ export const HOME_HTML = `<!doctype html>
 
   <p class="mail">Learn more at <a href="mailto:me@raygen.dev">me@raygen.dev</a></p>
 </main>
-<footer>b · raygen</footer>
 <script>
 (function () {
   if (!window.matchMedia || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
