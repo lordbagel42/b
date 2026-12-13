@@ -61,3 +61,35 @@ test("shared channels get status only; private progress modal has milestones and
   assert.match(modal, /Checking lockfile/);
   assert.doesNotMatch(modal, /b_worker_stop|b_worker_input|private brief/);
 });
+
+const explained = [
+  { label: "Vercel get runtime logs", result: "Done", at: new Date(2000), thinking: "The deploy is green but the route 500s, so read the logs for this deployment." },
+  { label: "Read file", result: "Done", at: new Date(1000), thinking: null },
+];
+
+test("a step says why it ran, in the current step and in the progress modal alike", () => {
+  const why = /The deploy is green but the route 500s/;
+  const current = renderWorker(worker, explained);
+  const modal = renderWorker(worker, explained, true);
+  assert.match(JSON.stringify(current), why);
+  assert.match(JSON.stringify(modal), why);
+  // The modal keeps the whole timeline, the card only the step in flight, and both show its reason.
+  assert.match(JSON.stringify(modal), /Read file · Done/);
+  assert.doesNotMatch(JSON.stringify(current), /Read file/);
+  // A step with no reasoning adds nothing: no empty line under it.
+  const blocks = modal.blocks as { elements?: { text: string }[] }[];
+  assert.equal(blocks.filter((b) => b.elements?.[0]?.text === "").length, 0);
+});
+
+test("reasoning is clipped to one short line under its step", () => {
+  const long = "Checked the lockfile ".repeat(60);
+  const card = JSON.stringify(renderWorker(worker, [{ label: "Build", result: null, at: new Date(1000), thinking: long }], true));
+  const thinking = (renderWorker(worker, [{ label: "Build", result: null, at: new Date(1000), thinking: long }], true).blocks as {
+    elements?: { text: string }[];
+  }[]).find((b) => b.elements?.[0]?.text?.startsWith("Checked the lockfile"));
+  assert.ok(thinking, "the reasoning should be on the card");
+  const text = thinking!.elements![0].text;
+  assert.equal(text.length, 350);
+  assert.match(text, /…$/);
+  assert.match(card, /Build · In progress/);
+});

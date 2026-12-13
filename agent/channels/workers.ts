@@ -1,5 +1,5 @@
 import { defineChannel, POST, SessionStrandedError } from "eve/channels";
-import { task } from "eve/events";
+import { calls, task } from "eve/events";
 import { SessionNotActiveError } from "eve/sessions";
 
 import type { Auth } from "../lib/workers";
@@ -85,11 +85,25 @@ export default defineChannel<undefined, void, Target>({
         console.error("worker activity", error),
       );
     },
+    // eve commits a run's reasoning when its stream ends, which is before its calls run, so from
+    // here on the step can say why the worker ran it. Coalesced in `step`, so the call's own settle
+    // fills in whatever is still missing.
+    async "call.started"({ data }, ctx) {
+      const { step } = await import("../lib/worker-card.js");
+      const { thinkingFor } = await import("../lib/worker-thinking.js");
+      const thinking = thinkingFor(ctx.view, calls(ctx.view).find((c) => c.callId === data.callId)?.runId);
+      if (!thinking) return;
+      await step(ctx.session.id, data.callId, null, null, thinking).catch((error) => console.error("worker activity", error));
+    },
     async "call.settled"({ data }, ctx) {
       const { step } = await import("../lib/worker-card.js");
       const { activityResult } = await import("../lib/satellite-card.js");
+      const { thinkingFor } = await import("../lib/worker-thinking.js");
       const result = activityResult(data.outcome, data.output);
-      await step(ctx.session.id, data.callId, null, result.output).catch((error) => console.error("worker activity", error));
+      const thinking = thinkingFor(ctx.view, calls(ctx.view).find((c) => c.callId === data.callId)?.runId);
+      await step(ctx.session.id, data.callId, null, result.output, thinking).catch((error) =>
+        console.error("worker activity", error),
+      );
     },
     async "content.completed"({ data }, ctx) {
       if (data.kind !== "text" || data.phase !== "reply" || typeof data.value !== "string" || !data.value.trim()) return;
