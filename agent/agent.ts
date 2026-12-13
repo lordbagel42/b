@@ -2,6 +2,7 @@ import { defineAgent } from "eve";
 import { defineDynamic } from "eve/models";
 import { isScheduleAuth } from "eve/schedules";
 
+import { warmSoul } from "./instructions/soul.js";
 import { contextBudget } from "./lib/context-budget.js";
 import { fireworksCacheProviderOptions } from "./lib/fireworks-cache.js";
 import { createUltrafastFallbackModel } from "./lib/model-fallback.js";
@@ -147,6 +148,11 @@ export default defineAgent({
       logSelect("deepseek");
       return { model, reasoning: "provider-default" };
     }
+    // SOUL.md is one GitHub read behind a 5-minute cache, and the instruction that uses it is built
+    // later in the turn. Kicking a cold read here, a few ms in, lets it overlap recall instead of
+    // landing in the gap before the first model call (a trace shows a 187 ms read at +1.9 s, after
+    // recall was done). A warm turn returns the cached text and makes no request at all.
+    void warmSoul().catch(() => undefined);
     const messages = await ctx.messages();
     const toolCalls = (from: typeof messages) =>
       from.flatMap((message) =>
