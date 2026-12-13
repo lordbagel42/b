@@ -13,6 +13,7 @@ import { finishReply, markReply, type ReplyClock } from "../lib/performance";
 import { ownerSlackId as ownerId, repliesAllowed, slackAuth } from "../lib/owner";
 import { handleBugReaction } from "../lib/bug-reaction";
 import { nameSatelliteField } from "../lib/approval-card";
+import { STALE_CARD_NOTE, staleCard } from "../lib/card-age";
 import { botUserIdFor, followsThread } from "../lib/bot-thread";
 import { NOTHING_OPEN } from "../lib/call-ends";
 import { db } from "../lib/db";
@@ -756,6 +757,15 @@ export default slackChannel({
     }
     // Buttons on cards b drew with show_card reach b as a message.
     if (!repliesAllowed(action.user.id)) return;
+    // An old card is not a new request: a turn for it would answer a question from a conversation
+    // that has moved on. The tap gets a note only the tapper can see, and no turn starts.
+    if (staleCard(action.messageTs)) {
+      const channel = ctx.slack.channelId;
+      if (channel) {
+        await ctx.slack.request("chat.postEphemeral", { channel, user: action.user.id, text: STALE_CARD_NOTE }).catch(() => undefined);
+      }
+      return;
+    }
     const value = action.value ? ` with value "${action.value}"` : "";
     await ctx.send(`[clicked the "${action.actionId}" button${value} on your card]`, { auth: slackAuth(action.user.id) });
   },

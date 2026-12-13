@@ -1,6 +1,6 @@
 import { defineChannel, GET, POST } from "eve/channels";
 
-import { closePage, getPage, isOpen, recordTap, type Page, type PageElement } from "../lib/pages.js";
+import { closePage, getPage, isExpired, isOpen, recordTap, type Page, type PageElement } from "../lib/pages.js";
 
 // Serves the mini pages b publishes with publish_page, sending each tap back to the conversation
 // that made the page, and the files b hosts for apps without attachments.
@@ -118,10 +118,15 @@ button.danger{color:#ff9095;border-color:#713238;background:#281216}button:disab
   );
 }
 
+// A page takes no more taps once its deadline passes, or when something closed it. The two read
+// differently on an old link, so say which one happened.
+const stoppedReason = (page: Page) =>
+  isExpired(page) ? "This page expired, so its buttons do nothing now. Ask b for a fresh one." : "This page is closed.";
+
 const closedPage = (page: Page | null) =>
   html(
     page ?? { title: "Page not found", auth: null },
-    `<p class="muted">${page ? "This page is closed." : "There's nothing here."}</p>`,
+    `<p class="muted">${page ? stoppedReason(page) : "There's nothing here."}</p>`,
     page ? 410 : 404,
   );
 
@@ -155,7 +160,7 @@ function pageBody(page: Page, justSent?: string) {
   if (!isOpen(page)) {
     return sent
       ? `<div class="done"><p class="sent"><span><b>${esc(sent)}</b><span class="muted">Sent · this page is closed now</span></span></p><div class="actions">${BACK}</div></div>`
-      : `<p class="muted">This page is closed.</p>`;
+      : `<p class="muted">${stoppedReason(page)}</p>`;
   }
   const banner = sent
     ? `<p class="sent"><span><b>${esc(sent)}</b><span class="muted">Sent · ${justSent ? "just now" : ago(page.tappedAt!)}</span></span></p>${justSent ? BACK : ""}`

@@ -33,12 +33,17 @@ export default defineTool({
     "Use it too where you can't show buttons, such as WhatsApp or SMS, " +
     "or for a short form. When someone taps a button, you get a message in this conversation naming the button, with whatever they typed or picked. " +
     "Give choice options photos when they're things people pick by looking, such as restaurants or products; a saved file's share link works as a photo. " +
-    "Anyone with the link can tap, so don't put secrets on a page. Close or list pages with manage_pages.",
+    "Anyone with the link can tap, so don't put secrets on a page. Pages expire: a page takes taps for 30 minutes by default, and a tap after that does nothing, so pass a bigger `hours` when the answer may come later. Close or list pages with manage_pages.",
   inputSchema: z.object({
     title: z.string().min(1).max(120).describe("Page heading."),
     elements: z.array(element).min(1).max(40).describe("Top to bottom. Include at least one button; taps are how answers reach you."),
     once: z.boolean().describe("true closes the page after the first tap, for one-time choices."),
-    hours: z.number().positive().max(24 * 30).describe("How long it stays open, such as 24."),
+    hours: z
+      .number()
+      .positive()
+      .max(24 * 30)
+      .default(0.5)
+      .describe("How long the page takes taps, in hours. The default is 0.5 (30 minutes) and a tap after that does nothing, so pass more when the answer may come later, such as 24 for something they will open tomorrow."),
   }),
   availableInSubagents: false,
   label: { start: () => "Making a page" },

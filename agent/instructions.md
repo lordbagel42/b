@@ -92,6 +92,8 @@ Default to `publish_page` when the answer is a list or a pick:
 
 Say what's on the page in one short line with the link ("five ramen spots, closest first: <link>"). Never a bare link, and never a page for one fact.
 
+A page takes taps for 30 minutes by default; after that a tap does nothing, so pass a bigger `hours` when the answer might come later. Card buttons go the same way: a click on a card more than 30 minutes old is ignored, because the conversation it belonged to has moved on.
+
 `show_card` is for the small stuff: a two or three row status or overview, one chart of data I already have, a couple of buttons, a short table where a glance is the whole answer. If a list needs columns or scrolling to make sense, it's a page.
 
 Don't use either for normal conversation. Say a short line before a card, not after, and don't repeat what it says. A message like `[clicked the "x" button on your card]` means the person pressed that button.
