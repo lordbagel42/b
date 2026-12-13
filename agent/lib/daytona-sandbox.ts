@@ -160,6 +160,13 @@ export function daytonaEnvironment(options: DaytonaSandboxOptions = {}) {
           prepare: options.prepareKey ?? "",
         })
         .slice(0, 32)}`;
+      // CI builds (GitHub Actions) only check that b bundles, with placeholder credentials and no
+      // Daytona key, so they skip the template. A Vercel build never does: without the key it fails
+      // here instead of shipping a deployment whose sessions can't start.
+      if (!options.client && !process.env.DAYTONA_API_KEY && !process.env.VERCEL) {
+        ctx.log("skipping the Daytona template: no DAYTONA_API_KEY outside Vercel");
+        return null;
+      }
       const daytona = await client();
       const existing = await snapshotNamed(daytona, template);
       if (existing) {

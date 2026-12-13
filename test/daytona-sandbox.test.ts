@@ -413,3 +413,12 @@ test("onSessionIdle stops compute and keeps the disk", async () => {
   // Idle keeps the disk: only an ended session deletes.
   assert.equal(sandbox.record.deletes, 0);
 });
+
+test("a build off Vercel without a Daytona key skips the template", async (t) => {
+  const { DAYTONA_API_KEY: _key, VERCEL: _vercel, ...env } = process.env;
+  t.mock.property(process, "env", env);
+  // GitHub Actions: nothing to prepare, so the bundle check still runs.
+  const { ctx, logs } = prepareContext();
+  assert.equal(await daytonaEnvironment().prepare(ctx), null);
+  assert.match(logs.join("\n"), /skipping the Daytona template/);
+});
