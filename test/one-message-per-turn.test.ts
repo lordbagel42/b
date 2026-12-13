@@ -18,7 +18,7 @@ const T0 = Date.UTC(2026, 11, 12, 0, 0, 0);
 const at = (seconds: number) => new Date(T0 + seconds * 1000).toISOString();
 
 /** A turn with one tool call and its tokens, so the step plan has a row to rewrite. */
-function viewForTurn(turnId = TURN): SessionView {
+function viewForTurn(turnId = TURN, settled = true): SessionView {
   let line = 0;
   const ev = (type: string, data: unknown, seconds: number, scope: Record<string, string> = {}) => ({
     type,
@@ -47,15 +47,19 @@ function viewForTurn(turnId = TURN): SessionView {
     ev("call.started", { callId }, 2, { turnId, runId }),
     ev("call.settled", { callId, outcome: "completed", output: { exitCode: 0, stdout: "all good" } }, 5, { turnId, runId }),
     ev("usage.recorded", { owner: { runId }, kind: "model", usage: { inputTokens: 12_300, outputTokens: 812 } }, 11, { turnId, runId }),
-    ev("model.settled", { runId, outcome: "completed", finishReason: "stop" }, 11, { turnId, runId }),
-    ev("turn.settled", { turnId, outcome: "completed" }, 12, { turnId }),
+    ...(settled
+      ? [
+          ev("model.settled", { runId, outcome: "completed", finishReason: "stop" }, 11, { turnId, runId }),
+          ev("turn.settled", { turnId, outcome: "completed" }, 12, { turnId }),
+        ]
+      : []),
   ] as never);
 }
 
 type Sent = { op: string; body: Record<string, any> };
 
 /** A stub Slack that records every call and hands out a new ts for each message it opens. */
-function harness() {
+function harness(view = viewForTurn()) {
   const sent: Sent[] = [];
   let messages = 0;
   const request = async (op: string, body: unknown) => {
@@ -70,7 +74,7 @@ function harness() {
   const state: Record<string, any> = {};
   const channel = { slack: { channelId: "C1", threadTs: "1.0", request }, state };
   let nexts = 0;
-  const ipc: Record<string, unknown> = { channel, view: viewForTurn(), session: { id: "s1" } };
+  const ipc: Record<string, unknown> = { channel, view, session: { id: "s1" } };
   const next = async () => {
     nexts += 1;
   };
@@ -176,4 +180,23 @@ test("a turn that ends after losing its stream object still closes its message",
   assert.equal(stops.length, 1);
   assert.equal(stops[0]!.body.ts, ts);
   assert.equal(run.opened().length, 1);
+});
+
+test("reasoning shows as a thinking row while it streams, in the turn's one message", async () => {
+  const run = harness(viewForTurn(TURN, false));
+  await run.fire("content.delta", { partId: "r1", kind: "reasoning", delta: "Check the disk" });
+  // Only a part's first delta names its kind; the rest are known by the part id.
+  await run.fire("content.delta", { partId: "r1", delta: " first. Then the logs." });
+  const opened = run.opened();
+  assert.equal(opened.length, 1, "the thinking opens the turn's message");
+  const thinking = run.sent
+    .flatMap((one) => (one.body.chunks ?? []) as { id?: string; title?: string; status?: string; details?: string }[])
+    .filter((chunk) => chunk.id === "reasoning:r1")
+    .at(-1);
+  assert.deepEqual([thinking?.title, thinking?.status, thinking?.details], ["Thinking", "in_progress", "Then the logs."]);
+
+  // Completing the part hands the row over to the session view, so nothing of it is left in state.
+  await run.fire("content.completed", { partId: "r1", kind: "reasoning", value: "Check the disk first.", phase: "reply" });
+  assert.equal(run.state.bThinking, null);
+  assert.equal(run.opened().length, 1, "still one message");
 });

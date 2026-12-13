@@ -344,6 +344,8 @@ type StreamState = SlackChannelState & {
   threadStatus?: { atMs: number; text: string } | null;
   stepsMode?: StepsMode;
   stepsAt?: number;
+  /** Reasoning still streaming, for its live row: the view only holds a part once it completes. */
+  bThinking?: { turnId?: string; partId: string; text: string } | null;
 };
 
 const APPEND_INTERVAL_MS = 1000;
@@ -360,7 +362,8 @@ const slackCall = callSlack;
 // same whichever path it took.
 function stepPlan(ctx: StepsContext, turnId: string | undefined, final = false) {
   if (!turnId || !stepsEnabled() || ctx.channel.state.stepsMode === "off") return undefined;
-  return turnPlan(ctx.view, turnId, { final });
+  const thinking = ctx.channel.state.bThinking;
+  return turnPlan(ctx.view, turnId, { final, ...(!final && thinking?.turnId === turnId && { thinking }) });
 }
 
 /**
@@ -545,6 +548,15 @@ export const nativeStreaming = defineSlackRenderer({
       const { slack, state: raw } = ctx.channel;
       const state = raw as StreamState;
       const { partId, kind, delta } = event.data;
+      // Only a part's first delta names its kind, so the rest of a stretch of thinking is known by its id.
+      if (kind === "reasoning" || (kind === undefined && state.bThinking?.partId === partId)) {
+        // Each stretch of thinking is a row while it streams; the tail is enough for its last sentence.
+        const turnId = eventTurnId(event, ctx.view);
+        const held = state.bThinking?.partId === partId ? state.bThinking.text : "";
+        state.bThinking = { turnId, partId, text: (held + delta).slice(-1_200) };
+        await refreshLiveSteps(ctx, turnId);
+        return next();
+      }
       // DMs are one conversation (see patches/eve.patch): replies go top-level unless the message
       // came in a thread, which eve tracks as replyThreadTs.
       const threadTs = slack.threadTs || state.replyThreadTs || "";
@@ -636,7 +648,10 @@ export const nativeStreaming = defineSlackRenderer({
     },
     async "content.completed"(event, ctx, next) {
       // A thinking-only turn makes no calls, so reasoning completing is its cue for the step list.
-      if (event.data.kind === "reasoning") await refreshLiveSteps(ctx, eventTurnId(event, ctx.view));
+      if (event.data.kind === "reasoning") {
+        (ctx.channel.state as StreamState).bThinking = null;
+        await refreshLiveSteps(ctx, eventTurnId(event, ctx.view));
+      }
       const state = ctx.channel.state as StreamState;
       const turnId = eventTurnId(event, ctx.view);
       const turn = state.bTurn && state.bTurn.turnId === turnId && !state.bTurn.closed && state.bTurn.ts ? state.bTurn : undefined;

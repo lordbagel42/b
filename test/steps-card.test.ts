@@ -168,7 +168,7 @@ test("inputPreview returns undefined for empty inputs", () => {
 test("buildSteps orders model, reasoning, calls by start time, then the reply", () => {
   const steps = buildSteps({
     modelId: "some/model-1",
-    reasoning: "First thought here. Second thought follows.",
+    thoughts: [{ id: "p1", text: "First thought here. Second thought follows.", startedAt: at(1) }],
     calls: [
       call({ callId: "late", startedAt: at(10) }),
       call({ callId: "early", startedAt: at(2) }),
@@ -179,9 +179,12 @@ test("buildSteps orders model, reasoning, calls by start time, then the reply", 
       call({ callId: "nostart" }),
     ],
   });
-  assert.deepEqual(steps.map((s) => s.id), ["model", "reasoning", "early", "agent", "late", "nostart", "reply"]);
+  assert.deepEqual(
+    steps.map((s) => s.id),
+    ["model", "reasoning:p1", "early", "agent", "late", "nostart", "reply"],
+  );
   assert.deepEqual(steps[0], { id: "model", title: "Model: some/model-1", status: "complete" });
-  assert.equal(steps[1].title, "Reasoning");
+  assert.equal(steps[1].title, "Thought");
   assert.equal(steps[1].status, "complete");
   assert.equal(steps[1].details, "Second thought follows.");
   assert.equal(steps.at(-1)?.title, "Responding");
@@ -239,13 +242,39 @@ test("buildSteps moves the reply from pending to in progress to complete, and se
 });
 
 test("buildSteps only shows a reasoning row when there is reasoning, with its last sentence clipped", () => {
-  assert.ok(!buildSteps({ calls: [] }).some((s) => s.id === "reasoning"));
-  assert.ok(!buildSteps({ calls: [], reasoning: "   " }).some((s) => s.id === "reasoning"));
+  assert.ok(!buildSteps({ calls: [] }).some((s) => s.id.startsWith("reasoning")));
+  assert.ok(!buildSteps({ calls: [], thoughts: [{ id: "p", text: "   " }] }).some((s) => s.id.startsWith("reasoning")));
   const long = `Some earlier thought. ${"z".repeat(300)}`;
-  const row = buildSteps({ calls: [], reasoning: long }).find((s) => s.id === "reasoning");
+  const row = buildSteps({ calls: [], thoughts: [{ id: "p", text: long }] }).find((s) => s.id === "reasoning:p");
   assert.ok(row?.details);
   assert.equal(row.details.length, 200);
   assert.ok(row.details.endsWith("…"));
+});
+
+test("each stretch of thinking gets its own row, among the calls, and the one still streaming shows as thinking", () => {
+  const steps = buildSteps({
+    thoughts: [
+      { id: "p1", text: "Check the disk first.", startedAt: at(1) },
+      { id: "p2", text: "The disk is fine. Now the logs.", startedAt: at(4) },
+      { id: "p3", text: "Nothing in the logs either", live: true },
+    ],
+    calls: [call({ callId: "c1", startedAt: at(2) }), call({ callId: "c2", startedAt: at(5) })],
+  });
+  assert.deepEqual(
+    steps.map((s) => [s.id, s.title, s.status]),
+    [
+      ["reasoning:p1", "Thought", "complete"],
+      ["c1", "Reading conversation history", "complete"],
+      ["reasoning:p2", "Thought", "complete"],
+      ["c2", "Reading conversation history", "complete"],
+      ["reasoning:p3", "Thinking", "in_progress"],
+      ["reply", "Responding", "pending"],
+    ],
+  );
+  assert.equal(steps[2]!.details, "Now the logs.");
+  // A turn that settled mid-thought has nothing left thinking.
+  const settled = buildSteps({ thoughts: [{ id: "p3", text: "still going", live: true }], calls: [], settled: true });
+  assert.equal(settled.find((s) => s.id === "reasoning:p3")?.status, "complete");
 });
 
 const step = (n: number, over: Partial<Step> = {}): Step => ({ id: `s${n}`, title: `Step ${n}`, status: "complete", ...over });

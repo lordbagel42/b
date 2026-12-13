@@ -168,51 +168,70 @@ function stepStatus(state: string): StepStatus {
   return "in_progress";
 }
 
+/** One stretch of thinking: a reasoning part, finished or still streaming (`live`). */
+export interface Thought {
+  id: string;
+  text: string;
+  startedAt?: string;
+  live?: boolean;
+}
+
 export function buildSteps(input: {
   calls: readonly StepCall[];
   modelId?: string;
-  reasoning?: string;
+  thoughts?: readonly Thought[];
   replyStarted?: boolean;
   settled?: boolean;
   failed?: boolean;
 }): Step[] {
   const steps: Step[] = [];
   if (input.modelId) steps.push({ id: "model", title: `Model: ${input.modelId}`, status: "complete" });
-  if (typeof input.reasoning === "string" && input.reasoning.trim()) {
-    steps.push({ id: "reasoning", title: "Reasoning", status: "complete", details: clip(lastSentence(input.reasoning), 200) });
-  }
 
-  // Calls in the order they started; a call with no start time sorts last, stable among its peers.
-  const ordered = input.calls
-    .map((call, index) => ({ call, index }))
-    .filter(({ call }) => !call.hidden && call.kind !== "control" && call.kind !== "skill")
+  // One row per stretch of thinking, among the calls it led to.
+  const thoughtSteps = (input.thoughts ?? [])
+    .filter((thought) => thought.text.trim())
+    .map((thought) => ({
+      startedAt: thought.startedAt,
+      step: {
+        id: `reasoning:${thought.id}`,
+        title: thought.live ? "Thinking" : "Thought",
+        status: thought.live ? "in_progress" : "complete",
+        details: clip(lastSentence(thought.text), 200),
+      } satisfies Step,
+    }));
+  const callSteps = input.calls
+    .filter((call) => !call.hidden && call.kind !== "control" && call.kind !== "skill")
+    .map((call) => {
+      const step: Step = { id: call.callId, title: titleFor(call), status: stepStatus(call.state) };
+      const details = inputPreview(call.input);
+      if (details) step.details = details;
+      const output = resultLine(call);
+      if (output) step.output = output;
+      return { startedAt: call.startedAt, step };
+    });
+
+  // Rows in the order they started; one with no start time sorts last, stable among its peers.
+  const rows = [...thoughtSteps, ...callSteps]
+    .map((row, index) => ({ ...row, index }))
     .sort((a, b) => {
-      const aAt = a.call.startedAt ? Date.parse(a.call.startedAt) : NaN;
-      const bAt = b.call.startedAt ? Date.parse(b.call.startedAt) : NaN;
+      const aAt = a.startedAt ? Date.parse(a.startedAt) : NaN;
+      const bAt = b.startedAt ? Date.parse(b.startedAt) : NaN;
       const aKnown = Number.isFinite(aAt);
       const bKnown = Number.isFinite(bAt);
       if (aKnown && bKnown && aAt !== bAt) return aAt - bAt;
       if (aKnown !== bKnown) return aKnown ? -1 : 1;
       return a.index - b.index;
-    });
-
-  const callSteps = ordered.map(({ call }): Step => {
-    const step: Step = { id: call.callId, title: titleFor(call), status: stepStatus(call.state) };
-    const details = inputPreview(call.input);
-    if (details) step.details = details;
-    const output = resultLine(call);
-    if (output) step.output = output;
-    return step;
-  });
+    })
+    .map(({ step }): Step => step);
 
   // By the time the turn settles its calls are settled too, so a row still showing as running
   // (or left pending) is finished work, not work in flight.
   if (input.settled) {
-    for (const step of callSteps) {
+    for (const step of rows) {
       if (step.status === "in_progress" || step.status === "pending") step.status = "complete";
     }
   }
-  steps.push(...callSteps);
+  steps.push(...rows);
 
   const replyStatus: StepStatus = input.settled ? (input.failed ? "error" : "complete") : input.replyStarted ? "in_progress" : "pending";
   steps.push({ id: "reply", title: "Responding", status: replyStatus });
@@ -453,16 +472,25 @@ export function turnRuns(view: SessionView, turnId: string): readonly RunObserva
   }
 }
 
+/** Reasoning still streaming: the session view only holds a part once it completes, so the channel keeps it. */
+export interface Thinking {
+  partId: string;
+  text: string;
+}
+
 /** The steps for one turn, read off the session view: its calls, latest model, and reasoning. */
-export function collectSteps(view: SessionView, turnId: string): Step[] {
+export function collectSteps(view: SessionView, turnId: string, thinking?: Thinking): Step[] {
   const turnObs = turn(view, turnId);
-  const reasoning = parts(view, { turnId, kind: "reasoning" })
-    .flatMap((part) => (typeof part.value === "string" ? [part.value] : []))
-    .join(" ");
+  const thoughts: Thought[] = parts(view, { turnId, kind: "reasoning" }).flatMap((part) =>
+    typeof part.value === "string" ? [{ id: part.partId, text: part.value, startedAt: part.startedAt }] : [],
+  );
+  if (thinking && !thoughts.some((thought) => thought.id === thinking.partId)) {
+    thoughts.push({ id: thinking.partId, text: thinking.text, live: true });
+  }
   return buildSteps({
     calls: calls(view, { turnId }),
     modelId: turnRuns(view, turnId).at(-1)?.modelId,
-    reasoning: reasoning.trim() ? reasoning : undefined,
+    thoughts,
     replyStarted: reply(view, turnId).length > 0,
     settled: turnObs?.status === "settled",
     failed: turnObs?.outcome === "failed",
@@ -473,9 +501,9 @@ export function collectSteps(view: SessionView, turnId: string): Step[] {
 export function turnPlan(
   view: SessionView,
   turnId: string,
-  options: { final?: boolean } = {},
+  options: { final?: boolean; thinking?: Thinking } = {},
 ): { steps: Step[]; timing: { ms: number; running: boolean; failed: boolean }; tokens?: TurnTokens } | undefined {
-  const steps = collectSteps(view, turnId);
+  const steps = collectSteps(view, turnId, options.thinking);
   if (!hasStepRows(steps)) return undefined;
   const turnObs = turn(view, turnId);
   const startedAt = turnObs?.startedAt ? Date.parse(turnObs.startedAt) : NaN;
