@@ -34,14 +34,17 @@ function turnLines(messages: readonly Message[], turn: { id: string; input: read
   );
 }
 
-// the turn text usage matching may read: eve framework and memory messages stay out, because a snippet echoed back by the injected recall block is not evidence the model used it, while tool calls and their outputs are evidence.
+// the turn text usage matching may read: only b's own replies, tool calls, and their outputs. The owner's message is what retrieved the note, and the injected recall block echoes it, so neither is evidence b used it.
 function turnText(messages: readonly Message[], turn: { id: string; input: readonly unknown[] }) {
   let start = messages.findIndex((m) => m.metadata?.["eve.turn"] === turn.id);
   if (start < 0) start = Math.max(0, messages.lastIndexOf(turn.input[0] as Message));
   const kept = messages
     .slice(start)
-    .filter((m) => (m.role === "user" && (m.kind === undefined || m.kind === "user")) || m.role === "assistant" || m.role === "tool");
-  return JSON.stringify(kept).slice(0, 50_000);
+    .filter((m) => m.role === "assistant" || m.role === "tool");
+  // Escaped newlines would glue an "n" onto the next word and hide a repeated phrase.
+  return JSON.stringify(kept)
+    .replace(/\\[nrt]/g, " ")
+    .slice(0, 50_000);
 }
 
 type Caller = Parameters<typeof isScheduleAuth>[0];
@@ -193,7 +196,7 @@ async function relevantNotes(
     queryEmbedding?: QueryEmbedding;
     phraseLookup?: Promise<Phrase | null>;
     phases?: RecallPhases;
-    operationId?: string;
+    turnId?: string;
     app?: string;
   },
 ) {
@@ -209,7 +212,7 @@ async function relevantNotes(
     onPicked: (chunks) => {
       void (async () => {
         const { recordInjected } = await import("../lib/recall-use");
-        await recordInjected({ operationId: opts.operationId, sessionId, app: opts.app, chunks });
+        await recordInjected({ turnId: opts.turnId, sessionId, app: opts.app, chunks });
       })().catch(() => {});
     },
   });
@@ -325,7 +328,6 @@ async function recall(
   turnId?: string,
   privateApp?: string,
   plain?: string | null,
-  operationId?: string,
   app?: string,
 ) {
   const startedAt = Date.now();
@@ -354,7 +356,7 @@ async function recall(
       ),
       said
         ? bounded(
-            relevantNotes(said, files, sessionId, optional, { queryEmbedding, phraseLookup, phases, operationId, app }),
+            relevantNotes(said, files, sessionId, optional, { queryEmbedding, phraseLookup, phases, turnId, app }),
             signal,
           ).catch((error) => `Matching notes couldn't load: ${(error as Error).message}`)
         : "No matching notes for this message.",
@@ -445,7 +447,6 @@ const provider = defineMemoryProvider({
           ctx.turn?.id,
           oneOnOne ? app : undefined,
           plain,
-          ctx.operationId,
           appOf(caller),
         );
         if (!messages) return { messages: cleared("Recall skipped for this turn.") };
@@ -495,14 +496,9 @@ const provider = defineMemoryProvider({
         },
         ctx.abortSignal,
       );
-      void (async () => {
-        const { recordUsed } = await import("../lib/recall-use");
-        await recordUsed({
-          operationId: ctx.operationId,
-          sessionId: ctx.session.id,
-          text: turnText(ctx.messages as Message[], ctx.turn),
-        });
-      })().catch((error) => console.error("recall use check failed", error));
+      // Awaited: a serverless instance may freeze once the hook returns. recordUsed never throws.
+      const { recordUsed } = await import("../lib/recall-use");
+      await recordUsed({ turnId: ctx.turn.id, sessionId: ctx.session.id, text: turnText(ctx.messages as Message[], ctx.turn) });
       await flagUnsentPromise(ctx).catch((error) => console.error("unsent-promise check failed", error));
       await learn(ctx).catch((error) => console.error("learning an ability failed", error));
     },

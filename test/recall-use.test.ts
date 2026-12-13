@@ -67,7 +67,7 @@ async function captureErrors<T>(run: () => Promise<T>) {
 test("recordInjected issues one multi-row insert with six params per chunk and truncates the snippet", async () => {
   resetStub();
   await recordInjected({
-    operationId: "op-1",
+    turnId: "turn-1",
     sessionId: "session-1",
     app: "slack",
     chunks: [
@@ -77,11 +77,11 @@ test("recordInjected issues one multi-row insert with six params per chunk and t
   });
   assert.equal(state.queries.length, 1);
   const { sql, params } = state.queries[0]!;
-  assert.ok(sql.includes("INSERT INTO b_recall_use (operation_id, session_id, app, path, line, snippet)"));
+  assert.ok(sql.includes("INSERT INTO b_recall_use (turn_id, session_id, app, path, line, snippet)"));
   assert.equal(params.length, 12);
-  assert.deepEqual(params.slice(0, 5), ["op-1", "session-1", "slack", "notes/lights.md", 2]);
+  assert.deepEqual(params.slice(0, 5), ["turn-1", "session-1", "slack", "notes/lights.md", 2]);
   assert.equal((params[5] as string).length, 300);
-  assert.deepEqual(params.slice(6), ["op-1", "session-1", "slack", "notes/porch.md", 5, "the lanterns glow on the porch"]);
+  assert.deepEqual(params.slice(6), ["turn-1", "session-1", "slack", "notes/porch.md", 5, "the lanterns glow on the porch"]);
 });
 
 test("recordInjected with zero chunks writes nothing", async () => {
@@ -93,7 +93,7 @@ test("recordInjected with zero chunks writes nothing", async () => {
 test("a throwing db is swallowed by recordInjected with at most one error log", async () => {
   resetStub({ throwOn: true });
   const { errors } = await captureErrors(() =>
-    recordInjected({ operationId: "op-1", sessionId: "session-1", chunks: [{ path: "notes/lights.md", line: 2, text: "lanterns" }] }),
+    recordInjected({ turnId: "turn-1", sessionId: "session-1", chunks: [{ path: "notes/lights.md", line: 2, text: "lanterns" }] }),
   );
   assert.ok(errors.length <= 1);
   assert.equal(errors.length, 1);
@@ -102,7 +102,7 @@ test("a throwing db is swallowed by recordInjected with at most one error log", 
 test("recordUsed marks a row used when a four-word fragment appears in the turn text", async () => {
   resetStub({ selectRows: [{ id: 7, path: "notes/lights.md", line: 2, snippet: "- The lanterns glow on the porch every evening." }] });
   await recordUsed({
-    operationId: "op-1",
+    turnId: "turn-1",
     sessionId: "session-1",
     text: "I saw that the lanterns glow on the porch tonight.",
   });
@@ -115,7 +115,7 @@ test("recordUsed marks a row used when a four-word fragment appears in the turn 
 
 test("a path:line citation in the turn text marks the row as citation", async () => {
   resetStub({ selectRows: [{ id: 9, path: "notes/lights.md", line: 2, snippet: "- Coats are stored in the hallway closet." }] });
-  await recordUsed({ operationId: "op-1", sessionId: "session-1", text: "see notes/lights.md:2 for that" });
+  await recordUsed({ turnId: "turn-1", sessionId: "session-1", text: "see notes/lights.md:2 for that" });
   const updates = state.queries.filter((q) => q.sql.includes("UPDATE b_recall_use"));
   assert.equal(updates.length, 1);
   assert.deepEqual(updates[0]!.params, [[9], ["citation"]]);
@@ -123,14 +123,14 @@ test("a path:line citation in the turn text marks the row as citation", async ()
 
 test("reconcile delegates to recordUsed for a matching turn", async () => {
   resetStub({ selectRows: [{ id: 11, path: "notes/lights.md", line: 2, snippet: "- The lanterns glow on the porch every evening." }] });
-  await reconcile({ operationId: "op-1", sessionId: "session-1", text: "the lanterns glow on the porch again" });
+  await reconcile({ turnId: "turn-1", sessionId: "session-1", text: "the lanterns glow on the porch again" });
   const updates = state.queries.filter((q) => q.sql.includes("UPDATE b_recall_use"));
   assert.deepEqual(updates[0]?.params, [[11], ["shingle"]]);
 });
 
 test("no match means no update query at all", async () => {
   resetStub({ selectRows: [{ id: 7, path: "notes/lights.md", line: 2, snippet: "- The lanterns glow on the porch every evening." }] });
-  await recordUsed({ operationId: "op-1", sessionId: "session-1", text: "unrelated words about something else entirely" });
+  await recordUsed({ turnId: "turn-1", sessionId: "session-1", text: "unrelated words about something else entirely" });
   assert.equal(
     state.queries.some((q) => q.sql.includes("UPDATE b_recall_use")),
     false,

@@ -6,7 +6,7 @@ const SCHEMA = `
 SELECT pg_advisory_xact_lock(hashtext('b_recall_use'));
 CREATE TABLE IF NOT EXISTS b_recall_use (
   id bigserial PRIMARY KEY,
-  operation_id text,
+  turn_id text,
   session_id text,
   path text,
   line int,
@@ -17,11 +17,13 @@ CREATE TABLE IF NOT EXISTS b_recall_use (
   matched_by text
 );
 CREATE INDEX IF NOT EXISTS b_recall_use_path_line ON b_recall_use (path, line);
-CREATE INDEX IF NOT EXISTS b_recall_use_operation ON b_recall_use (operation_id);
+CREATE INDEX IF NOT EXISTS b_recall_use_turn ON b_recall_use (session_id, turn_id);
 `;
 
+// Rows are keyed by session and turn: recall runs in turn.started and the use check in turn.completed,
+// and eve's operationId differs between those two phases of the same turn.
 export async function recordInjected(input: {
-  operationId?: string;
+  turnId?: string;
   sessionId: string;
   app?: string;
   chunks: { path: string; line: number; text: string }[];
@@ -31,11 +33,11 @@ export async function recordInjected(input: {
     const pool = await db("recall-use", SCHEMA);
     const values: unknown[] = [];
     const rows = input.chunks.map((chunk) => {
-      values.push(input.operationId ?? null, input.sessionId, input.app ?? null, chunk.path, chunk.line, chunk.text.slice(0, 300));
+      values.push(input.turnId ?? null, input.sessionId, input.app ?? null, chunk.path, chunk.line, chunk.text.slice(0, 300));
       const n = values.length;
       return `($${n - 5}, $${n - 4}, $${n - 3}, $${n - 2}, $${n - 1}, $${n})`;
     });
-    await pool.query(`INSERT INTO b_recall_use (operation_id, session_id, app, path, line, snippet) VALUES ${rows.join(", ")}`, values);
+    await pool.query(`INSERT INTO b_recall_use (turn_id, session_id, app, path, line, snippet) VALUES ${rows.join(", ")}`, values);
   } catch (error) {
     // a lost usage row must never cost the turn its recall, so this only logs once and moves on.
     console.error("recall injected recording failed", error);
@@ -81,13 +83,13 @@ function candidates(snippet: string) {
   return shingles;
 }
 
-export async function recordUsed(input: { operationId: string; sessionId: string; text: string }) {
+export async function recordUsed(input: { turnId: string; sessionId: string; text: string }) {
   try {
     const pool = await db("recall-use", SCHEMA);
     const { rows } = await pool.query(
       `SELECT id, path, line, snippet FROM b_recall_use
-       WHERE operation_id = $1 AND session_id = $2 AND used_at IS NULL`,
-      [input.operationId, input.sessionId],
+       WHERE turn_id = $1 AND session_id = $2 AND used_at IS NULL`,
+      [input.turnId, input.sessionId],
     );
     if (!rows.length) return;
     const turnLight = normalise(input.text);
@@ -97,7 +99,7 @@ export async function recordUsed(input: { operationId: string; sessionId: string
       const path = String(row.path ?? "");
       const line = Number(row.line);
       const shingles = candidates(String(row.snippet ?? ""));
-      const shingleHit = shingles.some((shingle) => turnTokens.includes(` ${shingle} `) || turnTokens.includes(shingle));
+      const shingleHit = shingles.some((shingle) => turnTokens.includes(` ${shingle} `));
       const citation = `${path.toLowerCase()}:${line}`;
       const pathHit = path && turnLight.includes(path.toLowerCase());
       if (turnLight.includes(citation) || (pathHit && shingleHit)) {
@@ -152,6 +154,6 @@ export async function stats(input: { direction: "top" | "bottom"; limit?: number
 }
 
 // rows injected for an older operation and never used simply stay used_at is null, so there is nothing extra to write here.
-export async function reconcile(input: { operationId: string; sessionId: string; text: string }) {
+export async function reconcile(input: { turnId: string; sessionId: string; text: string }) {
   return recordUsed(input);
 }
