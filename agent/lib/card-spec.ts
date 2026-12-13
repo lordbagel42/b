@@ -90,6 +90,31 @@ function normaliseTableProps(props: Record<string, unknown>): Record<string, unk
 }
 
 /**
+ * Returns a copy of the spec with every picture removed: Image elements are dropped and the root
+ * Card loses its `imageUrl`. Nothing else changes, and the input is not mutated.
+ *
+ * Slack fetches every image a block names, and one it cannot download makes it refuse the whole
+ * message (`invalid_blocks`, "downloading image failed [json-pointer:/blocks/2/image_url]" for an
+ * .svg banner, 2026-12-13). One unfetchable picture should cost the picture, not the card's
+ * layout, so the caller posts again with this and repairSpec drops the children left dangling.
+ */
+export function withoutImages(spec: CardSpec): CardSpec {
+  const source = (spec ?? {}) as CardSpec;
+  const rawElements = (source.elements ?? {}) as Record<string, CardSpecElement>;
+  const elements: Record<string, CardSpecElement> = {};
+  for (const [id, element] of Object.entries(rawElements)) {
+    if (element?.type === "Image") continue;
+    elements[id] = element;
+  }
+  const root = elements[source.root];
+  if (root) {
+    const { imageUrl: _unfetchable, ...props } = root.props ?? {};
+    elements[source.root] = { ...root, props };
+  }
+  return { ...source, elements };
+}
+
+/**
  * Returns a repaired copy of a card spec; the input is not mutated. Child ids that are not in
  * `elements` are dropped, the root is never its own child, orphan elements are adopted by the root
  * in declaration order, and every Table is normalised (see normaliseTableProps).
