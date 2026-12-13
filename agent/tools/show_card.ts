@@ -24,7 +24,9 @@ const element = z.object({
 });
 
 export default defineTool({
-  description: `Post a rich card into the current chat thread, for things that read better as UI than as text: status overviews, comparisons, tables of data, charts, or a choice the person can click.
+  description: `Post a rich card into the current chat thread, for the small things that read better as UI than as text: a status or overview of two or three rows, one chart of data you already have, a couple of buttons, a short table where a glance is the whole answer.
+
+A list of four or more things, or anything with more than two fields per item, goes on a \`publish_page\` page instead: post that link with one short line.
 
 Give a flat list of elements. The first element must be the root Card; children reference other elements by id.
 
@@ -33,7 +35,7 @@ Components and props:
 - Section {}: groups children.
 - Text { content (markdown), style?: "plain" | "bold" | "muted" }
 - Fields {}: grid of Field children. Field { label, value }
-- Table { headers: string[], rows: (string|number)[][], align?: ("left"|"center"|"right")[], caption? }: at most 1 per card.
+- Table { headers: string[], rows: (string|number)[][], align?: ("left"|"center"|"right")[], caption? }: at most 1 per card. The rows post as lines of text, first cell bold and the rest labelled with their header, so keep cells short (a table is for a handful of rows, not a report).
 - Chart { title, chart }: at most 2 per card. chart is { type: "pie", segments: [{ label, value }] } or { type: "bar"|"line"|"area", categories: string[], series: [{ name, values: number[] }], xLabel?, yLabel? }.
 - Divider {}
 - Image { url, alt }
@@ -88,7 +90,11 @@ Text and Field content takes Slack markdown, so name a channel as <#C08T6CY7S10>
     }
 
     const bot = await slackBot();
-    const message = await bot.thread(threadId).post(card);
+    // Slack draws no table block for a card here: the message arrives with its title, its subtitle
+    // and nothing else (bug report r_fe6ed27517, 2026-12-13). Rows post as text instead (lib/cards.ts).
+    const { tablesAsText } = await import("../lib/cards.js");
+    const postable = { ...card, children: tablesAsText(card.children) };
+    const message = await bot.thread(threadId).post(postable);
     // The card is its own message in the conversation, so the next turn over it has to know what it
     // said. Its words go in the record, not its layout (lib/slack-outbound.ts).
     const { cardText, rememberPost } = await import("../lib/slack-outbound.js");
