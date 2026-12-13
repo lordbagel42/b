@@ -5,6 +5,9 @@ import { defineSchedule } from "eve/schedules";
 export default defineSchedule({
   cron: "*/5 * * * *",
   run({ waitUntil }) {
+    // Daytona sessions stop with their disk instead of taking a Vercel snapshot, so with that
+    // provider selected there is nothing here to prune and the sweep would only spend API calls.
+    if (process.env.B_SANDBOX_PROVIDER?.trim().toLowerCase() === "daytona") return;
     waitUntil(
       import("../lib/sandbox-archive.js")
         .then(({ archiveOldSnapshots }) => archiveOldSnapshots())
