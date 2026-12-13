@@ -1,9 +1,16 @@
-// The steps card for b's own turns in Slack: a separate message holding one plan block, posted
-// with chat.postMessage and kept live with chat.update, the same primitive the Satellite live log
-// uses (lib/satellite-live.ts). Slack's native streaming chunks are deliberately not used here:
-// eve's compiled adapter says they need the app's assistant feature and the assistant:write scope,
-// which this app may not have, and a chunk failure must never put the reply itself at risk. The
-// reply keeps its own streaming path in agent/channels/slack.ts, untouched by this file.
+// The step list for b's own turns in Slack, rendered into the reply message itself.
+//
+// Slack can only put steps in a message through one path: a stream started in chunks mode
+// (chat.startStream with `chunks`), because appendStream and stopStream refuse a stream that began
+// with `markdown_text` (error: streaming_mode_mismatch). So the reply stream in agent/channels/slack.ts
+// opens with a markdown_text chunk and every append carries chunks, which lets the same message take
+// `plan_update` and `task_update` chunks as calls start and settle. The collapsed "N steps" row is
+// the plan block's title, and plan_update rewrites it at any point while the stream is open,
+// including in the final chat.stopStream call, which is where the token line lands.
+//
+// This file is pure: it builds chunks and blocks, agent/channels/slack.ts does the Slack calls. A
+// turn whose steps can't ride the stream falls back to `blocks` on the final message, so a step
+// never becomes a second message again.
 import {
   calls,
   parts,
@@ -213,19 +220,125 @@ function richText(text: string) {
   return { type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: flatten(text) }] }] };
 }
 
+const MAX_TITLE = 150;
+const MAX_ROWS = 30;
+
+/** A token count short enough for the collapsed row: 812, 12.3k, 140k. */
+function compact(count: number): string {
+  const value = Math.max(0, Math.round(Number.isFinite(count) ? count : 0));
+  if (value < 1000) return String(value);
+  const thousands = value / 1000;
+  return `${value < 100_000 ? thousands.toFixed(1).replace(/\.0$/, "") : Math.round(thousands)}k`;
+}
+
+/** Tokens for one turn: what the model calls spent, and how fast they came out. */
+export interface TurnTokens {
+  readonly input: number;
+  readonly output: number;
+  /** Output tokens per second of generation time, when eve reported both. */
+  readonly perSecond?: number;
+}
+
+/** eve's per-run usage and timing, structurally, so a test can hand in plain objects. */
+export interface TokenRun {
+  usage?: { inputTokens?: number; outputTokens?: number };
+  startedAt?: string;
+  endedAt?: string;
+}
+
+/**
+ * Sums a turn's model runs. `input` and `output` are eve's Usage.inputTokens and Usage.outputTokens,
+ * which leave cache reads and writes in their own fields. `perSecond` is the turn's output tokens
+ * over the time its runs actually spent generating, so it is a generation rate, not a wall rate.
+ */
+export function turnTokens(modelRuns: readonly TokenRun[]): TurnTokens | undefined {
+  let input = 0;
+  let output = 0;
+  let generatingMs = 0;
+  let seen = false;
+  for (const run of modelRuns) {
+    if (!run.usage) continue;
+    seen = true;
+    input += run.usage.inputTokens ?? 0;
+    output += run.usage.outputTokens ?? 0;
+    const start = run.startedAt ? Date.parse(run.startedAt) : NaN;
+    const end = run.endedAt ? Date.parse(run.endedAt) : NaN;
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start) generatingMs += end - start;
+  }
+  if (!seen) return undefined;
+  return {
+    input,
+    output,
+    ...(output > 0 && generatingMs > 0 && { perSecond: Math.round((output / generatingMs) * 1000) }),
+  };
+}
+
+/** The token part of the collapsed row, or undefined when eve reported no usage. */
+export function tokenText(tokens: TurnTokens | undefined): string | undefined {
+  if (!tokens) return undefined;
+  const parts = [`${compact(tokens.input)} in`, `${compact(tokens.output)} out`];
+  if (tokens.perSecond !== undefined) parts.push(`${compact(tokens.perSecond)} tok/s`);
+  return parts.join(" / ");
+}
+
+/** The collapsed row's text: what the plan block is titled, and what plan_update rewrites. */
+export function planTitle(
+  steps: readonly Step[],
+  timing: { ms: number; running: boolean; failed: boolean },
+  tokens?: TurnTokens,
+): string {
+  const took = durationText(timing.ms);
+  const count = `${steps.length} ${steps.length === 1 ? "step" : "steps"}`;
+  const head = timing.running
+    ? `${count} · working · ${took}`
+    : timing.failed
+      ? `${count} · failed after ${took}`
+      : `${count} · done in ${took}`;
+  const spent = tokenText(tokens);
+  return clip(spent ? `${head} · ${spent}` : head, MAX_TITLE);
+}
+
+/** A row below the collapsed row: a step, in the shape task_update chunks and task_card blocks share. */
+export type StepChunk =
+  | { type: "plan_update"; title: string }
+  | { type: "task_update"; id: string; title: string; status: "in_progress" | "complete" | "error"; details?: string; output?: string };
+
+/**
+ * The live form of the step list: the plan title first, then one task_update per row, which Slack
+ * matches to its existing row by id. Chunk rows carry plain strings where blocks carry rich text,
+ * and a chunk has no `pending` status, so a queued step shows as in progress.
+ */
+export function planChunks(
+  steps: readonly Step[],
+  timing: { ms: number; running: boolean; failed: boolean },
+  tokens?: TurnTokens,
+): StepChunk[] {
+  const chunks: StepChunk[] = [{ type: "plan_update", title: planTitle(steps, timing, tokens) }];
+  for (const step of steps.slice(-MAX_ROWS)) {
+    chunks.push({
+      type: "task_update",
+      id: step.id,
+      title: clip(step.title, 150),
+      status: step.status === "pending" ? "in_progress" : step.status,
+      ...(step.details && { details: clip(step.details, 400) }),
+      ...(step.output && { output: clip(step.output, 400) }),
+    });
+  }
+  return chunks;
+}
+
+/** True when a turn did anything worth a step list: a plain model-plus-reply turn shows nothing. */
+export function hasStepRows(steps: readonly Step[]): boolean {
+  return steps.some((step) => step.id !== "model" && step.id !== "reply");
+}
+
 export function planMessage(
   steps: readonly Step[],
   timing: { ms: number; running: boolean; failed: boolean },
+  tokens?: TurnTokens,
 ): { text: string; blocks: BlockKitBlock[] } {
-  const took = durationText(timing.ms);
-  const rawTitle = timing.running
-    ? `${steps.length} steps · working · ${took}`
-    : timing.failed
-      ? `${steps.length} steps · failed after ${took}`
-      : `${steps.length} steps · done in ${took}`;
-  const title = clip(rawTitle, 150);
-
-  const shown = steps.slice(-30);
+  const title = planTitle(steps, timing, tokens);
+  const shown = steps.slice(-MAX_ROWS);
   const tasks: Record<string, unknown>[] = shown.map((step) => {
     const task: Record<string, unknown> = {
       type: "task_card",
@@ -261,108 +374,33 @@ export function collectSteps(view: SessionView, turnId: string): Step[] {
   });
 }
 
-/**
- * The card's place in channel state. `turnId` rides along because channel state is per session
- * while the card is per turn: without it the next turn would edit the last turn's message
- * instead of posting its own.
- */
-export interface StepsState {
-  ts: string | null;
-  lastAt: number;
-  off?: boolean;
-  posted?: boolean;
-  turnId?: string;
+/** A turn's steps, timing and tokens in one go: what the reply stream and its final blocks need. */
+export function turnPlan(
+  view: SessionView,
+  turnId: string,
+  options: { final?: boolean } = {},
+): { steps: Step[]; timing: { ms: number; running: boolean; failed: boolean }; tokens?: TurnTokens } | undefined {
+  const steps = collectSteps(view, turnId);
+  if (!hasStepRows(steps)) return undefined;
+  const turnObs = turn(view, turnId);
+  const startedAt = turnObs?.startedAt ? Date.parse(turnObs.startedAt) : NaN;
+  const endedAt = turnObs?.endedAt ? Date.parse(turnObs.endedAt) : NaN;
+  const end = Number.isFinite(endedAt) ? endedAt : Date.now();
+  const ms = Number.isFinite(startedAt) ? Math.max(0, end - startedAt) : 0;
+  return {
+    steps,
+    // The reply streams its last text before the turn settles, and the message stops being live
+    // there, so a final render always reads as done: it is the line people keep.
+    timing: {
+      ms,
+      running: options.final ? false : turnObs?.status !== "settled",
+      failed: turnObs?.outcome === "failed",
+    },
+    tokens: turnTokens(runs(view, { turnId })),
+  };
 }
 
 export function stepsEnabled(): boolean {
   const setting = process.env.B_STEPS_CARD?.trim().toLowerCase();
   return setting !== "0" && setting !== "off";
-}
-
-async function checkedRequest(
-  slack: { request: (op: string, body: unknown) => Promise<unknown> },
-  op: string,
-  body: unknown,
-): Promise<{ ok?: boolean; error?: string; ts?: string }> {
-  const res = (await slack.request(op, body)) as { ok?: boolean; error?: string; ts?: string } | null;
-  if (res?.ok === false) throw new Error(`${op} failed: ${res.error ?? "unknown error"}`);
-  return res ?? {};
-}
-
-/**
- * Posts the turn's steps card, or updates it in place once posted. Throttled to one update per
- * 1.2s unless forced, and quiet by design: a Slack failure here logs and, on the first post,
- * turns the card off for the session so it stops trying. It never throws into the reply path.
- */
-export async function refreshSteps(args: {
-  slack: { channelId?: string | null; threadTs?: string | null; request: (op: string, body: unknown) => Promise<unknown> };
-  state: { steps?: StepsState | null; replyThreadTs?: string | null };
-  view: SessionView;
-  turnId: string;
-  force?: boolean;
-}): Promise<void> {
-  const { slack, state, view, turnId, force } = args;
-  if (!stepsEnabled() || state.steps?.off) return;
-
-  let current = state.steps ?? null;
-  if (current?.turnId && current.turnId !== turnId) current = { ts: null, lastAt: 0, turnId };
-  if (!force && Date.now() - (current?.lastAt ?? 0) < 1200) return;
-
-  try {
-    const steps = collectSteps(view, turnId);
-    // A plain chat reply (a model row and the reply row, nothing else) gets no card.
-    if (!current?.ts && !steps.some((step) => step.id !== "model" && step.id !== "reply")) return;
-
-    const turnObs = turn(view, turnId);
-    const startedAt = turnObs?.startedAt ? Date.parse(turnObs.startedAt) : NaN;
-    const endedAt = turnObs?.endedAt ? Date.parse(turnObs.endedAt) : NaN;
-    const ms = Number.isFinite(startedAt) ? Math.max(0, (Number.isFinite(endedAt) ? endedAt : Date.now()) - startedAt) : 0;
-    const plan = planMessage(steps, {
-      ms,
-      running: turnObs?.status !== "settled",
-      failed: turnObs?.outcome === "failed",
-    });
-
-    const threadTs = slack.threadTs || state.replyThreadTs || "";
-    const existingTs = current?.ts ?? null;
-    let ts = existingTs;
-    if (existingTs) {
-      await checkedRequest(slack, "chat.update", { channel: slack.channelId, ts: existingTs, text: plan.text, blocks: plan.blocks });
-    } else {
-      const posted = await checkedRequest(slack, "chat.postMessage", {
-        channel: slack.channelId,
-        text: plan.text,
-        blocks: plan.blocks,
-        ...(threadTs && { thread_ts: threadTs }),
-        unfurl_links: false,
-        unfurl_media: false,
-      });
-      ts = typeof posted.ts === "string" ? posted.ts : null;
-      if (!ts) throw new Error("chat.postMessage failed: no ts returned");
-    }
-    state.steps = { ts, lastAt: Date.now(), posted: true, turnId };
-
-    if (!existingTs && ts) {
-      // The step list is a message b's account posts outside the reply stream, so it is recorded
-      // like any other: later updates only edit it, and the record keeps the line it opened with.
-      try {
-        const { rememberPost } = await import("./slack-outbound.js");
-        await rememberPost({
-          threadId: `slack:${slack.channelId}:${threadTs}`,
-          ts,
-          text: `${plan.text} (b's step list for this turn; it updates as b works)`,
-          source: "b's step list",
-        });
-      } catch (error) {
-        console.warn("[steps] couldn't record the step list post", error);
-      }
-    }
-  } catch (error) {
-    console.warn("[steps] couldn't update the step list", error);
-    if (!current?.ts) {
-      state.steps = { ts: null, lastAt: 0, off: true, turnId };
-    } else {
-      state.steps = { ...current, lastAt: Date.now(), posted: current.posted ?? true, turnId };
-    }
-  }
 }

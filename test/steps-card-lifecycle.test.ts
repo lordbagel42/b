@@ -1,28 +1,32 @@
-// The steps card's Slack lifecycle, driven through the real refreshSteps against a stub Slack
-// request: no network, and no database (rememberPost no-ops while POSTGRES_URL is unset, so it is
-// cleared here and restored afterwards). Session views are built with eve's own foldEvents over
-// fabricated facts for one turn at a time.
+// The one-message lifecycle for a turn's steps: the real lib code against a stub Slack request, so
+// the wire format (chunk mode, plan_update, task_update, the stop that carries the tail and the
+// tokens) is checked without network. Session views are built with eve's own foldEvents over
+// fabricated facts, so the token line is computed from real usage facts, not from a fixture.
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { test } from "node:test";
 
 import { emptySessionView, foldEvents, type SessionView } from "eve/events";
 
-import { refreshSteps, type StepsState } from "../agent/lib/steps-card.ts";
+import { turnPlan } from "../agent/lib/steps-card.ts";
+import {
+  appendReplyText,
+  appendSteps,
+  finishedReplyBody,
+  startReplyStream,
+  startStepsStream,
+  stopReplyStream,
+  type StreamPlan,
+} from "../agent/lib/steps-stream.ts";
 
-const hadPostgresUrl = "POSTGRES_URL" in process.env;
-const postgresUrl = process.env.POSTGRES_URL;
-delete process.env.POSTGRES_URL;
-after(() => {
-  if (hadPostgresUrl) process.env.POSTGRES_URL = postgresUrl;
-  else delete process.env.POSTGRES_URL;
-});
-
-const THREAD_TS = "1700000000.000100";
 const T0 = Date.UTC(2026, 11, 12, 0, 0, 0);
 const at = (seconds: number) => new Date(T0 + seconds * 1000).toISOString();
 
-/** A settled turn's view: a model run, optionally one satellite_exec call, then turn.settled. */
-function viewForTurn(turnId: string, withCall: boolean, start = 0): SessionView {
+/** One settled turn: a model run that used a tool (optionally) and spent tokens (optionally). */
+function viewForTurn(
+  turnId: string,
+  options: { call?: boolean; usage?: boolean; start?: number } = {},
+): SessionView {
+  const { call = true, usage = true, start = 0 } = options;
   let line = 0;
   const ev = (type: string, data: unknown, seconds: number, scope: Record<string, string> = {}) => ({
     type,
@@ -38,7 +42,7 @@ function viewForTurn(turnId: string, withCall: boolean, start = 0): SessionView 
     ev("model.requested", { runId, owner: { turnId } }, start + 1, { turnId, runId }),
     ev("model.started", { runId, modelId: "test/model-1", attempt: 0 }, start + 1, { turnId, runId }),
   ];
-  if (withCall) {
+  if (call) {
     events.push(
       ev(
         "call.requested",
@@ -55,149 +59,202 @@ function viewForTurn(turnId: string, withCall: boolean, start = 0): SessionView 
       ev("call.settled", { callId, outcome: "completed", output: { exitCode: 0, stdout: "all good" } }, start + 5, { turnId, runId }),
     );
   }
+  if (usage) {
+    events.push(ev("usage.recorded", { owner: { runId }, kind: "model", usage: { inputTokens: 12_300, outputTokens: 812 } }, start + 11, { turnId, runId }));
+  }
+  events.push(ev("model.settled", { runId, outcome: "completed", finishReason: "stop" }, start + 11, { turnId, runId }));
   events.push(ev("turn.settled", { turnId, outcome: "completed" }, start + 12, { turnId }));
-  return foldEvents(emptySessionView(), events as any);
+  return foldEvents(emptySessionView(), events as never);
 }
 
-type SlackCall = { op: string; body: any };
+type Sent = { op: string; body: Record<string, any> };
 
-function stubSlack(behavior: "ok" | "fail" | "throw" = "ok") {
-  const calls: SlackCall[] = [];
-  let posts = 0;
+/** A stub Slack: records every call, and refuses the ops named in `refuse`. */
+function stubSlack(refuse: Record<string, string> = {}) {
+  const sent: Sent[] = [];
+  let messages = 0;
   const request = async (op: string, body: unknown) => {
-    calls.push({ op, body });
-    if (behavior === "fail") return { ok: false, error: "missing_scope" };
-    if (behavior === "throw") throw new Error("network down");
-    if (op === "chat.postMessage") {
-      posts += 1;
-      return { ok: true, ts: `1700000000.0002${String(posts).padStart(2, "0")}` };
+    sent.push({ op, body: body as Record<string, any> });
+    const error = refuse[op];
+    if (error) {
+      // A refusal is once per op name per stub, like Slack refusing a capability rather than a call.
+      delete refuse[op];
+      return { ok: false, error };
+    }
+    if (op === "chat.startStream" || op === "chat.postMessage") {
+      messages += 1;
+      return { ok: true, ts: `1700000000.0002${String(messages).padStart(2, "0")}` };
     }
     return { ok: true };
   };
-  return { calls, slack: { channelId: "C123", threadTs: THREAD_TS, request } };
+  return { sent, request };
 }
 
-type CardState = { steps?: StepsState | null; replyThreadTs?: string | null };
+const plan = (view: SessionView, turnId: string): StreamPlan => turnPlan(view, turnId, { final: true }) as StreamPlan;
 
-async function capturedWarnings(run: () => Promise<void>): Promise<unknown[][]> {
-  const original = console.warn;
-  const lines: unknown[][] = [];
-  console.warn = (...args: unknown[]) => {
-    lines.push(args);
+test("a reply opens in chunk mode so the same message can take steps later", async () => {
+  const { sent, request } = stubSlack();
+  const started = await startReplyStream({
+    request,
+    channel: "C123",
+    threadTs: "1700000000.000100",
+    text: "here you go",
+    mode: "chunks",
+    recipientUserId: "U08R4KDL6UF",
+  });
+  assert.deepEqual(started, { ts: "1700000000.000201", chunks: true, mode: "chunks" });
+  const body = sent[0].body;
+  assert.deepEqual(body.chunks, [{ type: "markdown_text", text: "here you go" }]);
+  assert.ok(!("markdown_text" in body), "Slack refuses a request with both markdown_text and chunks");
+  assert.equal(body.thread_ts, "1700000000.000100");
+  assert.equal(body.recipient_user_id, "U08R4KDL6UF");
+  // Slack's default is `timeline`, which spreads each task out as its own card instead of the
+  // collapsible "N steps" row, so the mode has to be asked for when the stream opens.
+  assert.equal(body.task_display_mode, "plan");
+});
+
+test("a workspace that refuses chunks still gets its reply, as plain markdown, and blocks for steps", async () => {
+  const { sent, request } = stubSlack({ "chat.startStream": "invalid_chunks" });
+  const started = await startReplyStream({ request, channel: "C123", threadTs: "1700000000.000100", text: "hello there", mode: "chunks" });
+  assert.deepEqual(started, { ts: "1700000000.000201", chunks: false, mode: "blocks" });
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[0].body.chunks, [{ type: "markdown_text", text: "hello there" }]);
+  assert.equal(sent[1].body.markdown_text, "hello there");
+  assert.ok(!("chunks" in sent[1].body));
+  assert.ok(!("task_display_mode" in sent[1].body), "a markdown stream renders no task chunks");
+});
+
+test("a session that gave up on steps opens a plain stream and stays that way", async () => {
+  const { sent, request } = stubSlack();
+  const started = await startReplyStream({ request, channel: "C123", threadTs: "1700000000.000100", text: "plain", mode: "off" });
+  assert.deepEqual(started, { ts: "1700000000.000201", chunks: false, mode: "off" });
+  assert.equal(sent[0].body.markdown_text, "plain");
+});
+
+test("text appends follow the mode the stream opened in", async () => {
+  const { sent, request } = stubSlack();
+  await appendReplyText({ request, channel: "C123", ts: "1.1", text: "more", chunks: true });
+  await appendReplyText({ request, channel: "C123", ts: "1.1", text: "more", chunks: false });
+  assert.deepEqual(sent[0].body.chunks, [{ type: "markdown_text", text: "more" }]);
+  assert.equal(sent[1].body.markdown_text, "more");
+  assert.ok(!("chunks" in sent[1].body));
+  assert.ok(!("task_display_mode" in sent[1].body), "a markdown stream renders no task chunks");
+});
+
+test("a thread reply opens on the step list, before any reply text exists", async () => {
+  const { sent, request } = stubSlack();
+  const view = viewForTurn("turn-1");
+  const opened = await startStepsStream({
+    request,
+    channel: "C123",
+    threadTs: "1700000000.000100",
+    plan: plan(view, "turn-1"),
+    recipientUserId: "U08R4KDL6UF",
+    recipientTeamId: "T123",
+  });
+  assert.equal(opened.ts, "1700000000.000201");
+  const body = sent[0].body;
+  assert.ok(!("markdown_text" in body && body.markdown_text), "the message opens with no text of its own");
+  assert.deepEqual(body.chunks[0], { type: "plan_update", title: "3 steps · done in 12s · 12.3k in / 812 out / 81 tok/s" });
+  assert.deepEqual(
+    body.chunks.slice(1).map((chunk: any) => [chunk.type, chunk.id, chunk.status, chunk.title]),
+    [
+      ["task_update", "model", "complete", "Model: test/model-1"],
+      ["task_update", "call-turn-1", "complete", "Running a command on a Satellite: df -h"],
+      ["task_update", "reply", "complete", "Responding"],
+    ],
+  );
+  assert.equal(body.recipient_user_id, "U08R4KDL6UF");
+  assert.equal(body.recipient_team_id, "T123");
+});
+
+test("live steps rewrite the collapsed row and settle each row under it", async () => {
+  const { sent, request } = stubSlack();
+  const view = viewForTurn("turn-1");
+  const taken = await appendSteps({ request, channel: "C123", ts: "1.1", plan: plan(view, "turn-1") });
+  assert.equal(taken, true);
+  const chunks = sent[0].body.chunks;
+  assert.equal(chunks[0].type, "plan_update");
+  assert.match(chunks[0].title, /^3 steps · done in 12s/);
+  // Chunk rows carry strings where blocks carry rich text: Slack takes a task_update's details and
+  // output as plain text.
+  const call = chunks.find((chunk: any) => chunk.id === "call-turn-1");
+  assert.equal(call.details, '{"command":"df -h"}');
+  assert.equal(call.output, "Done in 3s · exit 0 · all good");
+  assert.ok(!("blocks" in sent[0].body));
+});
+
+test("the stop carries the rest of the reply and the finished list with its tokens", async () => {
+  const { sent, request } = stubSlack();
+  const view = viewForTurn("turn-1");
+  await stopReplyStream({ request, channel: "C123", ts: "1.1", chunks: true, tail: " the rest", plan: plan(view, "turn-1") });
+  const body = sent[0].body;
+  assert.equal(sent[0].op, "chat.stopStream");
+  assert.deepEqual(body.chunks[0], { type: "markdown_text", text: " the rest" });
+  assert.deepEqual(body.chunks[1], { type: "plan_update", title: "3 steps · done in 12s · 12.3k in / 812 out / 81 tok/s" });
+  assert.equal(body.chunks.length, 5);
+  assert.ok(!("markdown_text" in body));
+});
+
+test("a plain markdown stream gets the same list as a plan block when it stops", async () => {
+  const { sent, request } = stubSlack();
+  const view = viewForTurn("turn-1");
+  await stopReplyStream({ request, channel: "C123", ts: "1.1", chunks: false, tail: " the rest", plan: plan(view, "turn-1") });
+  const body = sent[0].body;
+  assert.equal(body.markdown_text, " the rest");
+  assert.equal(body.blocks.length, 1);
+  assert.equal(body.blocks[0].type, "plan");
+  assert.equal(body.blocks[0].title, "3 steps · done in 12s · 12.3k in / 812 out / 81 tok/s");
+  assert.equal(body.blocks[0].tasks.length, 3);
+  assert.equal(body.blocks[0].tasks[1].details.type, "rich_text");
+});
+
+test("a stop with nothing to add still ends the stream, and one with no plan leaves steps out", async () => {
+  const { sent, request } = stubSlack();
+  await stopReplyStream({ request, channel: "C123", ts: "1.1", chunks: true });
+  assert.deepEqual(sent[0].body, { channel: "C123", ts: "1.1" });
+});
+
+test("a top-level DM gets the list as blocks on its last update", () => {
+  const view = viewForTurn("turn-1");
+  const body = finishedReplyBody({ text: "the whole reply", plan: plan(view, "turn-1") }) as {
+    markdown_text?: string;
+    text?: string;
+    blocks?: { type: string }[];
   };
+  // markdown_text cannot travel with blocks (markdown_text_conflict), so the reply is a section.
+  assert.ok(!("markdown_text" in body));
+  assert.equal(body.text, "the whole reply");
+  assert.equal(body.blocks?.[0].type, "plan");
+  assert.equal(body.blocks?.[1].type, "section");
+  assert.equal(finishedReplyBody({ text: "plain reply" }).markdown_text, "plain reply");
+});
+
+test("a turn with no calls has no plan at all, so no reply grows a step list", () => {
+  const view = viewForTurn("turn-1", { call: false });
+  assert.equal(turnPlan(view, "turn-1", { final: true }), undefined);
+});
+
+test("a refused step append reports false and never throws into the reply", async () => {
+  const { request } = stubSlack({ "chat.appendStream": "invalid_chunks" });
+  const view = viewForTurn("turn-1");
+  const warnings: unknown[][] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args);
   try {
-    await run();
+    assert.equal(await appendSteps({ request, channel: "C123", ts: "1.1", plan: plan(view, "turn-1") }), false);
   } finally {
     console.warn = original;
   }
-  return lines;
-}
-
-test("a turn with only model and reply rows posts nothing", async () => {
-  const { calls, slack } = stubSlack();
-  const state: CardState = {};
-  await refreshSteps({ slack, state, view: viewForTurn("turn-1", false), turnId: "turn-1", force: true });
-  assert.deepEqual(calls, []);
-  assert.equal(state.steps, undefined);
+  assert.equal(warnings.length, 1);
+  assert.match(String(warnings[0][0]), /step chunks/);
 });
 
-test("a turn with a tool call posts one plan block into the thread and stores its ts", async () => {
-  const { calls, slack } = stubSlack();
-  const state: CardState = {};
-  await refreshSteps({ slack, state, view: viewForTurn("turn-1", true), turnId: "turn-1" });
-
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].op, "chat.postMessage");
-  const body = calls[0].body;
-  assert.equal(body.channel, "C123");
-  assert.equal(body.thread_ts, THREAD_TS);
-  assert.equal(body.unfurl_links, false);
-  assert.equal(body.unfurl_media, false);
-  assert.equal(body.text, "3 steps · done in 12s");
-  assert.equal(body.blocks.length, 1);
-  assert.equal(body.blocks[0].type, "plan");
-  assert.equal(body.blocks[0].title, body.text);
-  assert.deepEqual(body.blocks[0].tasks.map((task: any) => task.task_id), ["model", "call-turn-1", "reply"]);
-  assert.deepEqual(body.blocks[0].tasks.map((task: any) => task.type), ["task_card", "task_card", "task_card"]);
-  assert.equal(body.blocks[0].tasks[1].title, "Running a command on a Satellite: df -h");
-  assert.equal(body.blocks[0].tasks[1].output.elements[0].elements[0].text, "Done in 3s · exit 0 · all good");
-
-  assert.equal(state.steps?.ts, "1700000000.000201");
-  assert.equal(state.steps?.posted, true);
-  assert.equal(state.steps?.turnId, "turn-1");
-});
-
-test("the next refresh updates the posted card in place, throttled unless forced", async () => {
-  const { calls, slack } = stubSlack();
-  const state: CardState = {};
-  const view = viewForTurn("turn-1", true);
-
-  await refreshSteps({ slack, state, view, turnId: "turn-1" });
-  assert.deepEqual(calls.map((c) => c.op), ["chat.postMessage"]);
-  const ts = state.steps?.ts;
-  assert.ok(ts);
-
-  // Inside the 1.2s throttle window an unforced refresh does nothing.
-  await refreshSteps({ slack, state, view, turnId: "turn-1" });
-  assert.deepEqual(calls.map((c) => c.op), ["chat.postMessage"]);
-
-  await refreshSteps({ slack, state, view, turnId: "turn-1", force: true });
-  assert.deepEqual(calls.map((c) => c.op), ["chat.postMessage", "chat.update"]);
-  assert.equal(calls[1].body.channel, "C123");
-  assert.equal(calls[1].body.ts, ts);
-  assert.equal(calls[1].body.blocks[0].type, "plan");
-  assert.equal(state.steps?.ts, ts);
-});
-
-test("a new turn in the same state posts a fresh message instead of editing the old one", async () => {
-  const { calls, slack } = stubSlack();
-  const state: CardState = {};
-
-  await refreshSteps({ slack, state, view: viewForTurn("turn-1", true), turnId: "turn-1", force: true });
-  const firstTs = state.steps?.ts;
-  assert.ok(firstTs);
-
-  await refreshSteps({ slack, state, view: viewForTurn("turn-2", true, 100), turnId: "turn-2", force: true });
-  assert.deepEqual(calls.map((c) => c.op), ["chat.postMessage", "chat.postMessage"]);
-  assert.equal(calls[1].body.thread_ts, THREAD_TS);
-  assert.notEqual(state.steps?.ts, firstTs);
-  assert.equal(state.steps?.ts, "1700000000.000202");
-  assert.equal(state.steps?.turnId, "turn-2");
-});
-
-test("a failing first post logs, turns the card off, and never throws", async () => {
-  for (const behavior of ["fail", "throw"] as const) {
-    const { calls, slack } = stubSlack(behavior);
-    const state: CardState = {};
-    const view = viewForTurn("turn-1", true);
-
-    const warnings = await capturedWarnings(async () => {
-      await refreshSteps({ slack, state, view, turnId: "turn-1", force: true });
-    });
-    assert.ok(warnings.flat().join(" ").includes("[steps]"), behavior);
-    assert.equal(state.steps?.ts, null, behavior);
-    assert.equal(state.steps?.lastAt, 0, behavior);
-    assert.equal(state.steps?.off, true, behavior);
-
-    const seen = calls.length;
-    await capturedWarnings(async () => {
-      await refreshSteps({ slack, state, view, turnId: "turn-1", force: true });
-    });
-    assert.equal(calls.length, seen, `${behavior}: a later refresh does nothing`);
-  }
-});
-
-test("B_STEPS_CARD=0 posts nothing", async () => {
-  const original = process.env.B_STEPS_CARD;
-  process.env.B_STEPS_CARD = "0";
-  try {
-    const { calls, slack } = stubSlack();
-    const state: CardState = {};
-    await refreshSteps({ slack, state, view: viewForTurn("turn-1", true), turnId: "turn-1", force: true });
-    assert.deepEqual(calls, []);
-    assert.equal(state.steps, undefined);
-  } finally {
-    if (original === undefined) delete process.env.B_STEPS_CARD;
-    else process.env.B_STEPS_CARD = original;
-  }
+test("tokens are a turn's own: a second turn starts counting again", async () => {
+  const first = plan(viewForTurn("turn-1"), "turn-1");
+  const second = plan(viewForTurn("turn-2", { start: 100 }), "turn-2");
+  assert.equal(first.tokens?.output, 812);
+  assert.equal(second.tokens?.output, 812);
+  assert.equal(first.timing.ms, 12_000);
+  assert.equal(second.timing.ms, 12_000);
 });

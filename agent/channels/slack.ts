@@ -18,7 +18,17 @@ import { NOTHING_OPEN } from "../lib/call-ends";
 import { db } from "../lib/db";
 import { CONTEXT_LINES, decideReply, replyGateEnabled, type ThreadLine } from "../lib/reply-gate";
 import { hasRealContent } from "../lib/reply-text";
-import { refreshSteps, type StepsState } from "../lib/steps-card";
+import { stepsEnabled, turnPlan } from "../lib/steps-card";
+import {
+  appendReplyText,
+  appendSteps,
+  callSlack,
+  finishedReplyBody,
+  startReplyStream,
+  startStepsStream,
+  stopReplyStream,
+  type StepsMode,
+} from "../lib/steps-stream";
 import { unreadTurns } from "../lib/slack-outbound";
 import { threadRootText } from "../lib/thread-root";
 import { wakeWorkers } from "../lib/worker-delivery";
@@ -213,7 +223,24 @@ export async function accept(ctx: SlackInboundMessageContext, message: SlackMess
 // text has a full sentence, because Slack builds the push notification from the first text it
 // sees. Text that never reaches that point, and narration eve shows in the thread status, fall
 // through to eve's default rendering.
-type Stream = { partId: string; text: string; ts: string | null; sent: number; lastAt: number; native: boolean };
+//
+// The step list rides this same message instead of a second one. Slack ties a stream to the mode it
+// opened in (streaming_mode_mismatch), so a native reply opens with a `markdown_text` chunk and
+// every append carries chunks, which leaves room for `plan_update` and `task_update` chunks on the
+// turn's calls. A workspace that refuses chunks gets a plain markdown stream, and the finished step
+// list goes on as `blocks` when the stream stops: one message either way.
+type Stream = {
+  partId: string;
+  text: string;
+  ts: string | null;
+  sent: number;
+  lastAt: number;
+  native: boolean;
+  /** The stream opened with `chunks`, so every append and the stop must use them too. */
+  chunks?: boolean;
+  /** Opened by the step list before any reply text, so the first text part adopts it. */
+  pending?: boolean;
+};
 type StreamState = SlackChannelState & {
   replyClock?: ReplyClock;
   bStream?: Stream | null;
@@ -221,7 +248,8 @@ type StreamState = SlackChannelState & {
   replyThreadTs?: string | null;
   statusShownAt?: number;
   threadStatus?: { atMs: number; text: string } | null;
-  steps?: StepsState | null;
+  stepsMode?: StepsMode;
+  stepsAt?: number;
 };
 
 const APPEND_INTERVAL_MS = 1000;
@@ -230,30 +258,78 @@ function readyToStream(text: string) {
   return hasRealContent(text) && (text.length >= 200 || /[.!?…:]\s|\n/.test(text));
 }
 
-async function slackCall(request: (op: string, body: unknown) => Promise<unknown>, op: string, body: unknown) {
-  const response = (await request(op, body)) as { ok?: boolean; error?: string };
-  if (response.ok === false) throw new Error(`${op} failed: ${response.error ?? "unknown error"}`);
-  return response as { ok: true; ts?: string };
+const slackCall = callSlack;
+
+// The turn's steps (lib/steps-card.ts), in the two shapes Slack takes them: `plan_update` and
+// `task_update` chunks for a stream that opened in chunks mode, and a plan block for a message that
+// is already finished. Both carry the same rows and the same collapsed line, so a turn looks the
+// same whichever path it took.
+function stepPlan(ctx: StepsContext, turnId: string | undefined, final = false) {
+  if (!turnId || !stepsEnabled() || ctx.channel.state.stepsMode === "off") return undefined;
+  return turnPlan(ctx.view, turnId, { final });
 }
 
-// The steps card (lib/steps-card.ts) is a separate message from the reply: one plan block posted
-// into the thread and updated in place, never Slack's streaming chunks. Its handlers below only
-// refresh that card and swallow failures, so the reply stream above renders exactly as before
-// whatever Slack does with the card. slackCall does the checking, since ctx slack.request hands
-// back raw responses for the caller to check.
-function supportedSlackOps(slack: {
-  channelId?: string | null;
-  threadTs?: string | null;
-  request: (op: string, body: unknown) => Promise<unknown>;
-}) {
-  return {
-    channelId: slack.channelId ?? null,
-    threadTs: slack.threadTs ?? null,
-    request: (op: string, body: unknown) => slackCall(slack.request, op, body),
-  };
+/**
+ * Keeps an open chunk stream's step list current as calls start and settle. Anything it can't do is
+ * logged and dropped: the final message still carries the finished list, and the reply is never
+ * touched by this.
+ */
+async function refreshLiveSteps(ctx: StepsContext, turnId: string | undefined, force = false) {
+  const state = ctx.channel.state;
+  if (!turnId || !stepsEnabled() || state.stepsMode === "off" || state.stepsMode === "blocks") return;
+  if (state.bStreamOff) return; // eve posts this reply whole; a message of its own would have no reply under it
+  if (!force && Date.now() - (state.stepsAt ?? 0) < 900) return;
+  const channel = ctx.channel.slack.channelId;
+  if (!channel) return;
+  const plan = stepPlan(ctx, turnId);
+  if (!plan) return;
+  const request = (op: string, body: unknown) => ctx.channel.slack.request(op, body);
+  const stream = state.bStream;
+
+  // No reply text yet, and this is a thread: open the message on the step list so the work shows
+  // while it happens, and the reply's first text lands under it. A top-level DM waits for the text,
+  // because Slack builds the notification from the first text it sees.
+  if (!stream?.ts) {
+    const threadTs = ctx.channel.slack.threadTs || state.replyThreadTs || "";
+    if (!threadTs) return;
+    try {
+      const opened = await startStepsStream({
+        request,
+        channel,
+        threadTs,
+        plan,
+        recipientUserId: state.triggeringUserId ?? undefined,
+        recipientTeamId: state.teamId ?? undefined,
+      });
+      state.bStream = {
+        partId: "",
+        text: "",
+        ts: opened.ts ?? null,
+        sent: 0,
+        lastAt: Date.now(),
+        native: true,
+        chunks: true,
+        pending: true,
+      };
+      state.stepsMode = "chunks";
+      state.stepsAt = Date.now();
+    } catch (error) {
+      // One try per session, then plain markdown replies with the steps as blocks on the end.
+      console.warn("[steps] Slack refused a chunk stream; the step list goes on the finished message", error);
+      state.stepsMode = "blocks";
+    }
+    return;
+  }
+
+  // A stream opened on plain markdown can't take chunks afterwards (Slack's streaming_mode_mismatch),
+  // so the finished list rides chat.stopStream instead.
+  if (!stream.chunks) return;
+  const taken = await appendSteps({ request, channel, ts: stream.ts, plan });
+  if (taken) state.stepsAt = Date.now();
+  else state.stepsMode = "off";
 }
 
-type StepsRenderContext = {
+type StepsContext = {
   channel: {
     slack: { channelId?: string | null; threadTs?: string | null; request: (op: string, body: unknown) => Promise<unknown> };
     state: StreamState;
@@ -270,15 +346,6 @@ function eventTurnId(event: { data?: unknown; scope?: { turnId?: unknown } }, vi
   if (typeof turnId === "string" && turnId) return turnId;
   if (typeof event.scope?.turnId === "string" && event.scope.turnId) return event.scope.turnId;
   return activeTurn(view)?.turnId ?? turns(view).at(-1)?.turnId;
-}
-
-async function refreshStepsCard(ctx: StepsRenderContext, turnId: string | undefined, force?: boolean) {
-  if (!turnId) return;
-  try {
-    await refreshSteps({ slack: supportedSlackOps(ctx.channel.slack), state: ctx.channel.state, view: ctx.view, turnId, force });
-  } catch (error) {
-    console.warn("[steps] couldn't refresh the step list", error);
-  }
 }
 
 export const nativeStreaming = defineSlackRenderer({
@@ -318,14 +385,14 @@ export const nativeStreaming = defineSlackRenderer({
       if (Date.now() - shownAt < 90_000) return;
       await next();
     },
-    // The steps card follows the calls: refresh it as each one starts and settles, then let eve's
-    // own rendering run. refreshStepsCard never throws, so a card failure cannot touch the reply.
+    // The step list follows the calls: it is refreshed as each one starts and settles, then eve's
+    // own rendering runs. refreshLiveSteps never throws, so a step failure cannot touch the reply.
     async "call.started"(event, ctx, next) {
-      await refreshStepsCard(ctx, eventTurnId(event, ctx.view));
+      await refreshLiveSteps(ctx, eventTurnId(event, ctx.view));
       await next();
     },
     async "call.settled"(event, ctx, next) {
-      await refreshStepsCard(ctx, eventTurnId(event, ctx.view));
+      await refreshLiveSteps(ctx, eventTurnId(event, ctx.view));
       await next();
     },
     async "content.delta"(event, ctx, next) {
@@ -335,8 +402,26 @@ export const nativeStreaming = defineSlackRenderer({
       // DMs are one conversation (see patches/eve.patch): replies go top-level unless the message
       // came in a thread, which eve tracks as replyThreadTs.
       const threadTs = slack.threadTs || state.replyThreadTs || "";
+      // Chunks are the default; a session that refused them keeps to blocks, and one that gave up on
+      // steps stays given up instead of being talked back into them by the next reply.
+      const mode: StepsMode = state.stepsMode ?? "chunks";
       let stream = state.bStream?.partId === partId ? state.bStream : null;
-      if (kind === "text") stream = { partId, text: "", ts: null, sent: 0, lastAt: 0, native: threadTs !== "" };
+      if (kind === "text") {
+        const open = state.bStream;
+        // A message the step list already opened has no text part yet: the first text adopts it, so
+        // the reply lands under the step list instead of beside it.
+        stream = open?.ts && open.pending
+          ? { ...open, partId, pending: false }
+          : {
+              partId,
+              text: "",
+              ts: null,
+              sent: 0,
+              lastAt: 0,
+              native: threadTs !== "",
+              chunks: mode === "chunks",
+            };
+      }
       if (!stream) return next();
       stream.text += delta;
       if (!state.bStreamOff && slack.channelId) {
@@ -344,22 +429,46 @@ export const nativeStreaming = defineSlackRenderer({
         const sendStarted = Date.now();
         try {
           if (!stream.ts && readyToStream(stream.text)) {
+            // A native reply opens with a markdown_text chunk rather than `markdown_text`, because
+            // Slack then lets this same message take plan_update and task_update chunks later.
             const started = stream.native
-              ? await call("chat.startStream", {
+              ? await startReplyStream({
+                  request: (op, body) => slack.request(op, body),
                   channel: slack.channelId,
-                  thread_ts: threadTs,
-                  ...(state.triggeringUserId && { recipient_user_id: state.triggeringUserId }),
-                  ...(state.teamId && { recipient_team_id: state.teamId }),
-                  markdown_text: stream.text,
+                  threadTs,
+                  text: stream.text,
+                  mode: stream.chunks ? "chunks" : mode === "off" ? "off" : "blocks",
+                  recipientUserId: state.triggeringUserId ?? undefined,
+                  recipientTeamId: state.teamId ?? undefined,
                 })
-              : await call("chat.postMessage", { channel: slack.channelId, markdown_text: stream.text, unfurl_links: false });
+              : {
+                  ts:
+                    (
+                      (await call("chat.postMessage", {
+                        channel: slack.channelId,
+                        markdown_text: stream.text,
+                        unfurl_links: false,
+                      })) as { ts?: string }
+                    ).ts ?? null,
+                  chunks: false,
+                  mode,
+                };
             stream.ts = started.ts ?? null;
+            stream.chunks = started.chunks;
+            if (stream.native) state.stepsMode = started.mode;
             markReply(state.replyClock, sendStarted, !!stream.ts);
             stream.sent = stream.text.length;
             stream.lastAt = Date.now();
           } else if (stream.ts && Date.now() - stream.lastAt >= APPEND_INTERVAL_MS && stream.text.length > stream.sent) {
+            const fresh = stream.text.slice(stream.sent);
             await (stream.native
-              ? call("chat.appendStream", { channel: slack.channelId, ts: stream.ts, markdown_text: stream.text.slice(stream.sent) })
+              ? appendReplyText({
+                  request: (op, body) => slack.request(op, body),
+                  channel: slack.channelId,
+                  ts: stream.ts,
+                  text: fresh,
+                  chunks: stream.chunks === true,
+                })
               : call("chat.update", { channel: slack.channelId, ts: stream.ts, markdown_text: stream.text }));
             stream.sent = stream.text.length;
             stream.lastAt = Date.now();
@@ -376,8 +485,8 @@ export const nativeStreaming = defineSlackRenderer({
       await next();
     },
     async "content.completed"(event, ctx, next) {
-      // A thinking-only turn makes no calls, so reasoning completing is its cue for a card.
-      if (event.data.kind === "reasoning") await refreshStepsCard(ctx, eventTurnId(event, ctx.view));
+      // A thinking-only turn makes no calls, so reasoning completing is its cue for the step list.
+      if (event.data.kind === "reasoning") await refreshLiveSteps(ctx, eventTurnId(event, ctx.view));
       const state = ctx.channel.state as StreamState;
       const stream = state.bStream;
       // A completed part with nothing to read in it ("...", "…") never reaches Slack: a message
@@ -414,11 +523,12 @@ export const nativeStreaming = defineSlackRenderer({
       const text = typeof event.data.value === "string" ? event.data.value : stream.text;
       const streamed = stream.text.slice(0, stream.sent);
       if (!stream.native) {
+        const plan = stepPlan(ctx, eventTurnId(event, ctx.view), true);
         try {
           await slackCall((op, body) => slack.request(op, body), "chat.update", {
             channel: slack.channelId,
             ts: stream.ts,
-            markdown_text: text,
+            ...finishedReplyBody({ text, plan }),
           });
         } catch {
           // Too long for one message: drop the partial and let eve post it (as a snippet if needed).
@@ -428,17 +538,24 @@ export const nativeStreaming = defineSlackRenderer({
         if (event.data.phase !== "reply") await next();
         return;
       }
+      // The message stops being live here, so the step list's last word, tokens included, rides the
+      // same call: plan_update rewrites the collapsed row and task_update settles each row under it.
+      const plan = stepPlan(ctx, eventTurnId(event, ctx.view), true);
+      const tail = text.startsWith(streamed) && text.length > streamed.length ? text.slice(streamed.length) : undefined;
       try {
-        await slackCall((op, body) => slack.request(op, body), "chat.stopStream", {
+        await stopReplyStream({
+          request: (op, body) => slack.request(op, body),
           channel: slack.channelId,
           ts: stream.ts,
-          ...(text.startsWith(streamed) && text.length > streamed.length && { markdown_text: text.slice(streamed.length) }),
+          chunks: stream.chunks === true,
+          tail,
+          plan,
         });
         if (!text.startsWith(streamed)) {
+          // One of these alone: Slack refuses `text` and `markdown_text` together (markdown_text_conflict).
           await slackCall((op, body) => slack.request(op, body), "chat.update", {
             channel: slack.channelId,
             ts: stream.ts,
-            text,
             markdown_text: text,
           });
         }
@@ -458,12 +575,14 @@ export const nativeStreaming = defineSlackRenderer({
       const stream = state.bStream;
       state.bStream = null;
       if (stream?.ts && stream.native) {
-        await slackCall((op, body) => ctx.channel.slack.request(op, body), "chat.stopStream", {
+        await stopReplyStream({
+          request: (op, body) => ctx.channel.slack.request(op, body),
           channel: ctx.channel.slack.channelId,
           ts: stream.ts,
+          chunks: stream.chunks === true,
+          plan: stepPlan(ctx, eventTurnId(event, ctx.view), true),
         }).catch(() => undefined);
       }
-      await refreshStepsCard(ctx, eventTurnId(event, ctx.view), true);
       await next();
     },
   },
