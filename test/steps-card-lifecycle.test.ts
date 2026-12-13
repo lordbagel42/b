@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 import { emptySessionView, foldEvents, type SessionView } from "eve/events";
 
-import { turnPlan } from "../agent/lib/steps-card.ts";
+import { planChunks, turnPlan } from "../agent/lib/steps-card.ts";
 import {
   appendReplyText,
   appendSteps,
@@ -68,7 +68,6 @@ function viewForTurn(
 }
 
 type Sent = { op: string; body: Record<string, any> };
-
 /** A stub Slack: records every call, and refuses the ops named in `refuse`. */
 function stubSlack(refuse: Record<string, string> = {}) {
   const sent: Sent[] = [];
@@ -91,6 +90,66 @@ function stubSlack(refuse: Record<string, string> = {}) {
 }
 
 const plan = (view: SessionView, turnId: string): StreamPlan => turnPlan(view, turnId, { final: true }) as StreamPlan;
+
+/** The same plan while the turn is still working, as the live row renders it. */
+const livePlan = (view: SessionView, turnId: string): StreamPlan => turnPlan(view, turnId) as StreamPlan;
+
+/**
+ * A turn caught in the middle: one model call finished and billed its tokens, its tool call done, and
+ * the next call still running. This is the state a refresh on `model.settled` sees.
+ */
+function viewMidTurn(turnId: string, options: { usage?: boolean } = {}): SessionView {
+  const { usage = true } = options;
+  let line = 0;
+  const ev = (type: string, data: unknown, seconds: number, scope: Record<string, string> = {}) => ({
+    type,
+    data,
+    scope,
+    meta: { position: { line: line++, index: 0 }, at: at(seconds), endOfLine: true },
+  });
+  const first = `run-${turnId}-1`;
+  const second = `run-${turnId}-2`;
+  const done = `call-${turnId}`;
+  const running = `call-${turnId}-2`;
+  const events = [
+    ev("session.started", {}, 0),
+    ev("turn.started", { turnId, cause: { deliveryId: "d1" }, follows: null }, 0, { turnId }),
+    ev("model.requested", { runId: first, owner: { turnId } }, 1, { turnId, runId: first }),
+    ev("model.started", { runId: first, modelId: "test/model-1", attempt: 0 }, 1, { turnId, runId: first }),
+    ev(
+      "call.requested",
+      {
+        callId: done,
+        owner: { runId: first },
+        capability: { kind: "tool", name: "satellite_exec", label: "Run df -h" },
+        input: { command: "df -h" },
+      },
+      2,
+      { turnId, runId: first },
+    ),
+    ev("call.started", { callId: done }, 2, { turnId, runId: first }),
+    ev("call.settled", { callId: done, outcome: "completed", output: { exitCode: 0, stdout: "all good" } }, 5, { turnId, runId: first }),
+    ...(usage
+      ? [ev("usage.recorded", { owner: { runId: first }, kind: "model", usage: { inputTokens: 5000, outputTokens: 120 } }, 6, { turnId, runId: first })]
+      : []),
+    ev("model.settled", { runId: first, outcome: "completed", finishReason: "tool-calls" }, 6, { turnId, runId: first }),
+    ev("model.requested", { runId: second, owner: { turnId } }, 7, { turnId, runId: second }),
+    ev("model.started", { runId: second, modelId: "test/model-1", attempt: 0 }, 7, { turnId, runId: second }),
+    ev(
+      "call.requested",
+      {
+        callId: running,
+        owner: { runId: second },
+        capability: { kind: "tool", name: "slack_read", label: "Read the thread" },
+        input: { channel: "C123" },
+      },
+      8,
+      { turnId, runId: second },
+    ),
+    ev("call.started", { callId: running }, 8, { turnId, runId: second }),
+  ];
+  return foldEvents(emptySessionView(), events as never);
+}
 
 test("a reply opens in chunk mode so the same message can take steps later", async () => {
   const { sent, request } = stubSlack();
@@ -257,4 +316,56 @@ test("tokens are a turn's own: a second turn starts counting again", async () =>
   assert.equal(second.tokens?.output, 812);
   assert.equal(first.timing.ms, 12_000);
   assert.equal(second.timing.ms, 12_000);
+});
+
+test("a turn still working shows the tokens its finished calls spent, marked as so far", () => {
+  const view = viewMidTurn("turn-1");
+  const live = livePlan(view, "turn-1");
+  assert.equal(live.timing.running, true);
+  // Only the first model call has settled, so only its tokens are in yet: 120 over 5s of generation.
+  assert.deepEqual(live.tokens, { input: 5000, output: 120, perSecond: 24 });
+  const chunks = planChunks(live.steps, live.timing, live.tokens);
+  assert.match(chunks[0].title, /^4 steps · working · \d+m \d+s · 5k in \/ 120 out so far \/ 24 tok\/s$/);
+  const statuses = chunks.slice(1).map((chunk) => [chunk.id, chunk.status]);
+  assert.deepEqual(statuses, [
+    ["model", "complete"],
+    ["call-turn-1", "complete"],
+    ["call-turn-1-2", "in_progress"],
+    ["reply", "in_progress"],
+  ]);
+});
+
+test("the live row counts up on each model call, and the finish reads exactly as before", async () => {
+  const mid = viewMidTurn("turn-1");
+  const before = livePlan(mid, "turn-1");
+  const settled = plan(viewForTurn("turn-1"), "turn-1");
+  assert.equal(before.tokens?.output, 120);
+  assert.equal(settled.tokens?.output, 812);
+  assert.ok(before.tokens!.input < settled.tokens!.input);
+  assert.match(planChunks(before.steps, before.timing, before.tokens)[0].title, / so far /);
+  // The end of the stream: running is forced false, so no "so far", and the same line as today.
+  assert.equal(planChunks(settled.steps, settled.timing, settled.tokens)[0].title, "3 steps · done in 12s · 12.3k in / 812 out / 81 tok/s");
+});
+
+test("a turn whose usage can't be read still shows its row, without numbers", async () => {
+  const { sent, request } = stubSlack();
+  const visible = livePlan(viewMidTurn("turn-1"), "turn-1");
+  const warnings: unknown[][] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args);
+  try {
+    // eve reports no usage for a turn before any call has settled: the row renders, numbers and all
+    // of the token read simply absent.
+    const fresh = livePlan(viewMidTurn("turn-1", { usage: false }), "turn-1");
+    assert.equal(fresh.tokens, undefined);
+    const taken = await appendSteps({ request, channel: "C123", ts: "1.1", plan: fresh });
+    assert.equal(taken, true);
+  } finally {
+    console.warn = original;
+  }
+  assert.deepEqual(warnings, []);
+  assert.equal(sent[0].op, "chat.appendStream");
+  assert.match(sent[0].body.chunks[0].title, /^4 steps · working · \d+m \d+s$/);
+  assert.equal(sent[0].body.chunks.length, 5, "the title and its four rows still go out");
+  assert.ok(visible.tokens !== undefined);
 });
