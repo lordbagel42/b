@@ -10,6 +10,8 @@ const labels: Record<string, string> = {
   code: "Implementing",
   review: "Independent review",
   verify: "Testing in Sandbox",
+  "awaiting-approval": "Ready for your review",
+  approved: "Approved for release",
   watch: "Checking deployment",
   recovering: "Rolling back",
   halt: "Release paused",
@@ -53,9 +55,11 @@ export async function tick(run = advance, post = notify) {
   const result = await db.query<Row>(
     `with first as (
     select j.report_id,j.lease is not null as interrupted from b_repair j join b_report r on j.report_id=r.id
-    where r.delivery='factory' and (j.phase in ('watch','recovering','halt') or ($2 and j.phase in ('queued','clarify','plan','code','review','verify'))
-      or (not j.notified and j.phase in ('shipped','needs-info') and (j.lease_until is null or j.lease_until<now())))
-    order by case when j.phase in ('queued','clarify') then 1 else 0 end,r.created_at,j.report_id limit 1 for update of j
+    where r.delivery='factory' and (j.phase in ('watch','recovering','halt') or ($2 and j.phase in ('queued','clarify','plan','code','review','verify','approved'))
+      or (j.phase='awaiting-approval' and (j.evidence->>'started')::bigint <= extract(epoch from now() - interval '45 minutes') * 1000)
+      or (not j.notified and j.phase in ('shipped','needs-info','awaiting-approval') and (j.lease_until is null or j.lease_until<now())))
+    order by case when j.phase in ('watch','recovering','halt') then 0 when j.lease is not null then 1
+      when j.phase in ('queued','clarify','approved') then 3 else 2 end,r.created_at,j.report_id limit 1 for update of j
   ) update b_repair j set lease=$1,lease_until=now()+interval '12 minutes' from first f,b_report r
     where f.report_id=j.report_id and r.id=j.report_id and (j.lease_until is null or j.lease_until<now())
     and not (j.phase='halt' and j.notified)
@@ -65,7 +69,8 @@ export async function tick(run = advance, post = notify) {
   const job = result.rows[0];
   if (!job) return;
   const save = async (phase: string, note: string) => {
-    const status = phase === "halt" ? "needs-info" : phase === "shipped" || phase === "needs-info" ? phase : "open";
+    const status =
+      phase === "halt" || phase === "awaiting-approval" ? "needs-info" : phase === "shipped" || phase === "needs-info" ? phase : "open";
     const saved = await db.query(
       `with saved as (update b_repair set phase=$3,evidence=$4,source_sha=$5,updated_at=now(),notified=false
       where report_id=$1 and lease=$2 and lease_until>now() returning report_id)
@@ -75,10 +80,12 @@ export async function tick(run = advance, post = notify) {
     if (saved.rowCount !== 1) throw Error("lost lease");
     Object.assign(job, { phase, note, notified: false });
   };
-  const terminal = () => ["needs-info", "shipped", "halt"].includes(job.phase);
+  const terminal = () => ["needs-info", "shipped", "halt", "awaiting-approval"].includes(job.phase);
   const watching = () => ["watch", "recovering"].includes(job.phase);
   try {
-    if (!terminal()) {
+    if (job.phase === "awaiting-approval" && Date.now() - job.evidence.started! >= 45 * 60000)
+      await save("needs-info", "Release approval expired. Refile to verify against current main.");
+    else if (!terminal()) {
       if (job.interrupted && !watching()) await save("needs-info", `Interrupted during ${job.phase}. Check the report before retrying.`);
       else await run(job, save);
     }

@@ -54,11 +54,13 @@ export type Job = {
   session_id: string | null;
   phase: string;
   evidence: {
+    directOwner?: boolean;
     started?: number;
     base?: string;
     paths?: string[];
     spec?: Plan;
     patch?: z.infer<typeof changes>;
+    feedback?: string;
     candidate?: string;
     rollback?: string;
     since?: number;
@@ -122,7 +124,7 @@ export async function advance(job: Job, save: Save, h = services) {
     e.healthy = undefined;
     e.failed = (e.failed ?? 0) + 1;
     if (e.failed < 2) return save(phase, "Deployment check failed. Confirming before rollback.");
-    if (e.rollback) return save("halt", "Recovery failed. Check production in Amp.");
+    if (e.rollback) return save("halt", "Recovery failed. Check the serving revision and Vercel rollback before resuming.");
     e.rollback = await h.restore(e.base!, target);
     e.since = Date.now();
     e.failed = 0;
@@ -130,8 +132,19 @@ export async function advance(job: Job, save: Save, h = services) {
     return h.publish(target, e.rollback);
   }
   e.started ??= Date.now();
-  const expired = () => Date.now() - e.started! > 45 * 60000;
+  const expired = () => Date.now() - e.started! >= 45 * 60000;
   if (expired()) return stop("The 45-minute work budget expired.");
+  const publish = async () => {
+    if (expired()) return stop("Work budget expired before publication.");
+    e.since = Date.now();
+    await save("watch", `Checks passed. Publishing ${e.candidate} and watching production.`);
+    await h.publish(e.base!, e.candidate!);
+  };
+  if (phase === "approved") {
+    if (!e.candidate || !e.base || (await h.head()) !== e.base) return stop("Main changed. Refile against the latest revision.");
+    if ((await h.deployment(e.base)) !== "live" || (await h.health()) !== true) return stop("Main is not confirmed healthy in production.");
+    return publish();
+  }
   const request = { kind: job.kind, title: job.title.slice(0, 300), details: job.session_id ? job.details : "Owner-reported bug" };
   if (
     /Bearer\s+\S+|(?:password|secret|api[_-]?key|token)\s*[:=]|(?:ghp_|vck_|xoxb-|sk-)[\w-]{10,}|PRIVATE KEY/.test(JSON.stringify(request))
@@ -143,7 +156,7 @@ export async function advance(job: Job, save: Save, h = services) {
     const result = selection.parse(await h.ask("inspect", { request, paths }));
     if ("question" in result) return stop(result.question);
     if (!result.paths.every((p) => paths.includes(p)) || !result.paths.some((p) => editable.test(p)))
-      return stop("This needs a change outside the automatic release scope. Hand it to Amp.");
+      return stop("This needs a module outside the factory’s editable files. No code changed.");
     e.paths = result.paths;
     return save("plan", "Reading the selected files and defining the acceptance test.");
   }
@@ -160,26 +173,50 @@ export async function advance(job: Job, save: Save, h = services) {
   const spec = e.spec!;
   const input = { request, files, spec, editable: Object.keys(files).filter((p) => editable.test(p)) };
   if (phase === "code") {
-    e.patch = changes.parse(await h.ask("code", input));
-    apply(files, e.patch);
+    const previous = e.patch;
+    e.patch = changes.parse(await h.ask("code", e.feedback ? { ...input, previous, feedback: e.feedback } : input));
+    const revised = apply(files, e.patch);
+    if (previous) {
+      const prior = apply(files, previous);
+      if (Object.keys(prior).length === Object.keys(revised).length && Object.keys(prior).every((path) => prior[path] === revised[path]))
+        return stop("The revision did not address the review.");
+    }
     return save("review", "Checking the patch and frozen test in a fresh review.");
   }
   const edits = apply(files, e.patch!);
   if (phase === "review") {
     const verdict = review.parse(await h.ask("review", { ...input, patch: e.patch }));
-    if (!verdict.safe) return stop(verdict.reason);
+    if (!verdict.safe) {
+      if (e.feedback) return stop(verdict.reason);
+      e.feedback = verdict.reason;
+      return save("code", "Revising the patch once against the same acceptance test.");
+    }
     return save("verify", "Running the regression on both versions, typecheck and the full test suite.");
   }
   if (phase !== "verify") throw Error("unexpected phase");
   const automatic = await h.verify(await h.archive(base), edits, testPath, spec.test);
   if ((await h.deployment(base)) !== "live" || (await h.health()) !== true) return stop("Main is not confirmed healthy in production.");
-  e.candidate = await h.prepare(base, { ...edits, [testPath]: spec.test }, id, job.kind);
-  if (automatic !== true)
-    return stop(
-      `Verified in Sandbox. This changes executable logic and needs a wider review in Amp: https://github.com/lordbagel42/b/commit/${e.candidate}`,
+  // Don't pin a mutable default in the permanent suite. Only the exact declaration may change.
+  const budget = "agent/lib/context-budget.ts";
+  const declaration = /^export const DEFAULT_CONTEXT_BUDGET_TOKENS = (\d{2,3}_?000);$/m;
+  const match = edits[budget]?.match(declaration);
+  const tokens = Number(match?.[1].replace("_", ""));
+  const tuning =
+    e.directOwner &&
+    match &&
+    tokens >= 64000 &&
+    tokens <= 128000 &&
+    Object.keys(edits).length === 1 &&
+    spec.path === budget &&
+    spec.name === "contextBudgetFromEnv" &&
+    spec.regression.expected === tokens &&
+    files[budget].replace(declaration, match[0]) === edits[budget];
+  e.candidate = await h.prepare(base, tuning ? edits : { ...edits, [testPath]: spec.test }, id, job.kind);
+  if (expired()) return stop("Work budget expired during verification. Refile against current main.");
+  if (automatic !== true && !tuning)
+    return save(
+      "awaiting-approval",
+      `Verified in Sandbox. Review https://github.com/lordbagel42/b/commit/${e.candidate} and DM me “release ${id}” to approve this patch before the 45-minute work budget expires.`,
     );
-  if (expired()) return stop("Work budget expired before publication.");
-  e.since = Date.now();
-  await save("watch", `Checks passed. Publishing ${e.candidate} and watching production.`);
-  await h.publish(base, e.candidate);
+  return publish();
 }

@@ -120,8 +120,8 @@ export async function submitReport(r: {
     values ($1,$2,$3,$4,$5,$6,$7,$8,'open')
     on conflict (source_key) do update set source_key=excluded.source_key returning id,delivery
   ), job as (
-    insert into b_repair(report_id,phase)
-    select id,$9 from filed where delivery='factory' and id=$1 on conflict do nothing
+    insert into b_repair(report_id,phase,evidence)
+    select id,$9,jsonb_build_object('directOwner',$10::boolean) from filed where delivery='factory' and id=$1 on conflict do nothing
   ) select * from filed`,
     [
       proposed,
@@ -133,6 +133,7 @@ export async function submitReport(r: {
       createHash("sha256").update(r.idempotencyKey).digest("hex"),
       route,
       phase,
+      direct && r.reactionFromOwner === undefined,
     ],
   );
   const { id, delivery } = result.rows[0];
@@ -165,8 +166,13 @@ export async function submitReport(r: {
 }
 
 /** Open reports first, then the most recently updated. */
-export async function listReports(limit = 30) {
-  const r = await (await db()).query(`select * from b_report order by (status = 'open') desc, updated_at desc limit $1`, [limit]);
+export async function listReports(limit = 30, id?: string) {
+  const r = await (
+    await db()
+  ).query(`select * from b_report where $2::text is null or id=$2 order by (status = 'open') desc, updated_at desc limit $1`, [
+    limit,
+    id ?? null,
+  ]);
   return r.rows.map(row);
 }
 

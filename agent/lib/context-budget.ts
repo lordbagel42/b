@@ -6,7 +6,7 @@ import { textCompaction, type CompactionStrategy } from "eve/experimental/compac
 // tokens. This compacts on the measured size of the next request (eve's `ctx.tokens`: the provider's
 // count for the last call plus what joined since) against an absolute budget instead.
 //
-// B_CONTEXT_BUDGET_TOKENS sets the budget (default 128000); "0" or "off" hands back to eve's own
+// B_CONTEXT_BUDGET_TOKENS overrides the default below; "0" or "off" hands back to eve's own
 // fraction-of-window compaction. eve keeps the last 10 messages word for word and summarizes the
 // rest, and the session, its address, approvals, and reply threads stay exactly as they were.
 export const DEFAULT_CONTEXT_BUDGET_TOKENS = 128_000;
@@ -53,12 +53,22 @@ export const contextBudget: CompactionStrategy = async (ctx, below) => {
     kept = await compact(scaled);
   } catch (error) {
     // Never fail a turn over the budget: eve's own compaction still guards the real window.
-    console.log(`context_compact_failed ${JSON.stringify({ session: ctx.session.id, error: String((error as Error)?.message ?? error).slice(0, 300) })}`);
+    console.log(
+      `context_compact_failed ${JSON.stringify({ session: ctx.session.id, error: String((error as Error)?.message ?? error).slice(0, 300) })}`,
+    );
     return below();
   }
   console.log(
     "context_compact " +
-      JSON.stringify({ session: ctx.session.id, tokens: ctx.tokens, fixed: Math.round(ctx.fixedTokens), budget, compacted: kept !== undefined, requested: ctx.requested, overflow: ctx.overflow }),
+      JSON.stringify({
+        session: ctx.session.id,
+        tokens: ctx.tokens,
+        fixed: Math.round(ctx.fixedTokens),
+        budget,
+        compacted: kept !== undefined,
+        requested: ctx.requested,
+        overflow: ctx.overflow,
+      }),
   );
   return kept;
 };

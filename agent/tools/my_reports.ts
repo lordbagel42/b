@@ -5,11 +5,19 @@ const my_reports = defineTool({
   description:
     "List the bug reports and feature requests you filed with report_issue and where each stands: open, fixed, shipped, wontfix, needs-info, or duplicate. " +
     "Check it before filing so you don't report the same thing twice, and when someone asks about something you reported.",
-  inputSchema: z.object({}),
-  async execute() {
+  inputSchema: z.object({ id: z.string().optional().describe("Exact report ID, including older reports outside the latest 30.") }),
+  async execute({ id }) {
     const { listReports } = await import("../lib/reports.js");
     return {
-      reports: (await listReports(30)).map((r) => ({ id: r.id, kind: r.kind, title: r.title, status: r.status, note: r.note ?? undefined, filed: r.createdAt.toISOString(), updated: r.updatedAt.toISOString() })),
+      reports: (await listReports(30, id)).map((r) => ({
+        id: r.id,
+        kind: r.kind,
+        title: r.title,
+        status: r.status,
+        note: r.note ?? undefined,
+        filed: r.createdAt.toISOString(),
+        updated: r.updatedAt.toISOString(),
+      })),
     };
   },
 });

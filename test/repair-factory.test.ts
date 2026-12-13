@@ -132,8 +132,70 @@ test("only bounded changes to an existing program qualify for automatic release"
   assert.notEqual(shape(source), shape(source.replace("slice", "split")));
   const f = fixture();
   f.h.verify = async () => false;
-  await f.until("needs-info");
+  await f.until("awaiting-approval");
   assert.deepEqual(f.pushes, []);
+  f.job.phase = "approved";
+  await f.step();
+  assert.deepEqual(f.pushes, ["candidate"]);
+});
+test("approved commits cannot ship after main moves, expiry or unhealthy production", async () => {
+  for (const reason of ["moved", "expired", "unhealthy"]) {
+    const f = fixture();
+    f.h.verify = async () => false;
+    await f.until("awaiting-approval");
+    f.job.phase = "approved";
+    if (reason === "moved") f.h.head = async () => "new";
+    if (reason === "expired") f.job.evidence.started = Date.now() - 46 * 60000;
+    if (reason === "unhealthy") f.h.health = async () => false;
+    await f.step();
+    assert.equal(f.job.phase, "needs-info");
+    assert.deepEqual(f.pushes, []);
+  }
+});
+test("one revision keeps the original test and needs a fresh passing review", async () => {
+  for (const safe of [true, false]) {
+    const f = fixture();
+    f.answers.code = { edits: [{ path, before: "500", after: "502" }] };
+    f.answers.review = { safe: false, reason: "wrong limit" };
+    await f.until("review");
+    const test = f.job.evidence.spec.test;
+    await f.step();
+    assert.equal(f.job.phase, "code");
+    assert.equal(f.job.evidence.feedback, "wrong limit");
+    f.answers.code = patch;
+    f.answers.review = { safe, reason: "second review" };
+    await f.until(safe ? "watch" : "needs-info");
+    assert.equal(f.job.evidence.spec.test, test);
+    assert.deepEqual(f.pushes, safe ? ["candidate"] : []);
+  }
+});
+test("only direct owner default budget edits within bounds can ship without another tap", async () => {
+  const budget = "agent/lib/context-budget.ts";
+  for (const [tokens, directOwner, extra, automatic] of [
+    [64000, true, "", true],
+    [128000, true, "", true],
+    [63000, true, "", false],
+    [129000, true, "", false],
+    [96000, false, "", false],
+    [96000, true, "\nrun();", false],
+  ]) {
+    const f = fixture();
+    await f.until("verify");
+    Object.assign(f.job.evidence, {
+      directOwner,
+      paths: [budget],
+      spec: { ...spec, path: budget, name: "contextBudgetFromEnv", regression: { args: [""], expected: tokens }, test: "probe" },
+      patch: { edits: [{ path: budget, before: "100_000;", after: `${tokens};${extra}` }] },
+    });
+    f.h.read = async () => "export const DEFAULT_CONTEXT_BUDGET_TOKENS = 100_000;";
+    f.h.verify = async () => false;
+    f.h.prepare = async (_, files) => {
+      if (automatic) assert.deepEqual(Object.keys(files), [budget]);
+      return "candidate";
+    };
+    await f.step();
+    assert.equal(f.job.phase, automatic ? "watch" : "awaiting-approval");
+  }
 });
 test("an inconclusive or missing sample resets the stability window and a superseded release pauses the queue", async () => {
   const f = fixture();
