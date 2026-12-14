@@ -64,62 +64,55 @@ const hash = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).dige
 /** Replaces what the atlas knows about `source` with `found`, recording the differences. */
 export async function record(source: string, found: Found[]) {
   const pool = await db();
-  const client = await pool.connect();
-  const counts = { added: 0, changed: 0, removed: 0 };
-  try {
-    await client.query("begin");
-    const { rows } = await client.query(`select id, hash, data, gone_at from atlas_thing where source = $1`, [source]);
-    const known = new Map(rows.map((r) => [r.id as string, r]));
-    const seen = new Set<string>();
-    const change = (id: string, f: { kind: string; name: string }, kind: string, before: unknown, after: unknown) =>
-      client.query(
-        `insert into atlas_change (thing_id, source, kind, name, change, before, after) values ($1, $2, $3, $4, $5, $6, $7)`,
-        [id, source, f.kind, f.name, kind, before === undefined ? null : JSON.stringify(before), after === undefined ? null : JSON.stringify(after)],
-      );
-    for (const f of found) {
-      const id = `${source}:${f.kind}:${f.key}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const h = hash(f.stable ?? f.data);
-      const old = known.get(id);
-      if (!old) {
-        await client.query(
-          `insert into atlas_thing (id, source, kind, name, locator, data, hash) values ($1, $2, $3, $4, $5, $6, $7)`,
-          [id, source, f.kind, f.name, f.locator ?? null, JSON.stringify(f.data), h],
-        );
-        await change(id, f, "added", undefined, f.data);
-        counts.added++;
-        continue;
-      }
-      const changed = old.hash !== h;
-      await client.query(
-        `update atlas_thing set name = $2, locator = $3, data = $4, hash = $5, last_seen = now(), gone_at = null
-          ${changed || old.gone_at ? ", changed_at = now()" : ""} where id = $1`,
-        [id, f.name, f.locator ?? null, JSON.stringify(f.data), h],
-      );
-      if (old.gone_at) await change(id, f, "returned", undefined, f.data);
-      else if (changed) await change(id, f, "changed", old.data, f.data);
-      if (old.gone_at || changed) counts.changed++;
-    }
-    for (const [id, old] of known) {
-      if (seen.has(id) || old.gone_at) continue;
-      const r = await client.query(`update atlas_thing set gone_at = now() where id = $1 returning kind, name`, [id]);
-      await change(id, r.rows[0], "removed", old.data, undefined);
-      counts.removed++;
-    }
-    await client.query(
-      `insert into atlas_run (source, at, ok, error, count, added, changed, removed) values ($1, now(), true, null, $2, $3, $4, $5)
-       on conflict (source) do update set at = now(), ok = true, error = null, count = $2, added = $3, changed = $4, removed = $5`,
-      [source, seen.size, counts.added, counts.changed, counts.removed],
-    );
-    await client.query("commit");
-  } catch (error) {
-    await client.query("rollback");
-    throw error;
-  } finally {
-    client.release();
+  const seen = new Set<string>();
+  const items = [];
+  for (const f of found) {
+    const id = `${source}:${f.kind}:${f.key}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    items.push({ id, kind: f.kind, name: f.name, locator: f.locator, data: f.data, hash: hash(f.stable ?? f.data) });
   }
-  return counts;
+
+  // All three writes see the same pre-refresh snapshot and touch disjoint rows. RETURNING
+  // feeds the history and run counts without a round trip per item, even for an empty scan.
+  const { rows } = await pool.query<{ added: number; changed: number; removed: number }>(
+    `with incoming as (
+       select * from jsonb_to_recordset($2::jsonb) as f(id text, kind text, name text, locator text, data jsonb, hash text)
+     ), added as (
+       insert into atlas_thing (id, source, kind, name, locator, data, hash)
+       select id, $1, kind, name, locator, data, hash from incoming f
+       where not exists (select from atlas_thing t where t.source = $1 and t.id = f.id)
+       returning id, kind, name, data
+     ), refreshed as (
+       update atlas_thing t set name = f.name, locator = f.locator, data = f.data, hash = f.hash, last_seen = now(),
+         gone_at = null, changed_at = case when t.gone_at is not null or t.hash <> f.hash then now() else t.changed_at end
+       from incoming f where t.source = $1 and t.id = f.id
+       returning t.id, f.kind, t.name, t.data, t.hash
+     ), removed as (
+       update atlas_thing t set gone_at = now() where t.source = $1 and t.gone_at is null
+         and not exists (select from incoming f where f.id = t.id)
+       returning id, kind, name, data
+     ), changes as (
+       insert into atlas_change (thing_id, source, kind, name, change, before, after)
+       select id, $1, kind, name, 'added', null::jsonb, data from added
+       union all
+       select r.id, $1, r.kind, r.name, case when t.gone_at is null then 'changed' else 'returned' end,
+         case when t.gone_at is null then t.data end, r.data
+       from refreshed r join atlas_thing t using (id)
+       where t.gone_at is not null or t.hash <> r.hash
+       union all
+       select id, $1, kind, name, 'removed', data, null from removed
+       returning change
+     )
+     insert into atlas_run (source, at, ok, error, count, added, changed, removed)
+     select $1, now(), true, null, $3, count(*) filter (where change = 'added'),
+       count(*) filter (where change in ('changed', 'returned')), count(*) filter (where change = 'removed') from changes
+     on conflict (source) do update set at = now(), ok = true, error = null, count = excluded.count,
+       added = excluded.added, changed = excluded.changed, removed = excluded.removed
+     returning added, changed, removed`,
+    [source, JSON.stringify(items), items.length],
+  );
+  return rows[0]!;
 }
 
 /** Records a collector failure without touching what the atlas knows from earlier runs. */
@@ -144,7 +137,9 @@ export async function search(q: { text?: string; kind?: string; source?: string;
   const args: unknown[] = [];
   if (q.text) {
     args.push(`%${q.text}%`);
-    where.push(`(name ilike $${args.length} or kind ilike $${args.length} or locator ilike $${args.length} or data::text ilike $${args.length})`);
+    where.push(
+      `(name ilike $${args.length} or kind ilike $${args.length} or locator ilike $${args.length} or data::text ilike $${args.length})`,
+    );
   }
   if (q.kind) where.push(`kind = $${args.push(q.kind)}`);
   if (q.source) where.push(`source like $${args.push(`${q.source}%`)}`);
