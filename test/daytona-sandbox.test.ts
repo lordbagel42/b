@@ -250,6 +250,9 @@ test("start creates one sandbox per session and hands back the same one again", 
   assert.deepEqual(fake.created[0].labels, { app: "b", eve: "session" });
   // A stopped sandbox keeps its files, so Daytona must never auto-delete it.
   assert.equal(fake.created[0].autoDeleteInterval, -1);
+  // ...but its disk must not outlive the session by a week: archived frees the disk, keeps the files.
+  assert.equal(fake.created[0].autoStopInterval, 60);
+  assert.equal(fake.created[0].autoArchiveInterval, 24 * 60);
 
   const again = await env.start(sessionContext, undefined, { snapshotId: "eve-tpl-deadbeef" });
   assert.deepEqual(again.state, first.state);
@@ -274,6 +277,21 @@ test("resume wakes a stopped sandbox", async () => {
   assert.equal(connection.workspaceRoot, "/workspace");
   assert.equal(sandbox.record.starts, 1);
   assert.equal(sandbox.state, "started");
+});
+
+test("resume brings back an archived sandbox and keeps its files", async () => {
+  const fake = fakeDaytona();
+  await fake.create({ name: "eve-1" });
+  const sandbox = fake.sandboxes.get("eve-1")!;
+  await sandbox.fs.uploadFile(Buffer.from("hello"), "/workspace/notes.md");
+  // What Daytona does to a session nobody came back to within the archive interval.
+  sandbox.control.state = "archived";
+
+  const connection = await provider(fake).resume(sessionContext, null, { name: "eve-1" });
+  assert.equal(sandbox.record.starts, 1);
+  assert.equal(sandbox.state, "started");
+  const notes = await connection.readFile({ path: "/workspace/notes.md" });
+  assert.equal(new TextDecoder().decode(notes!), "hello");
 });
 
 test("spawn runs the command as a login shell in the workspace and reports its output", async () => {
