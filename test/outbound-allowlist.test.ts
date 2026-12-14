@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { allowlisted, mayMessage, outboundAllowlist } = await import("../agent/lib/outbound.ts");
+const { allowlisted, maskHandle, mayMessage, outboundAllowlist } = await import("../agent/lib/outbound.ts");
 const { normalizeHandle } = await import("../agent/lib/handles.ts");
 
 type Auth = { authenticator: string; principalId: string; attributes: Record<string, unknown> };
@@ -117,4 +117,67 @@ test("handles compare by number, not by spelling", () => {
   // A handle Photon sends as its own user id isn't a number and stays itself.
   assert.equal(normalizeHandle("pho_usr_abc123"), "pho_usr_abc123");
   assert.equal(normalizeHandle("   "), "");
+});
+
+test("maskHandle keeps only the last four digits of a phone handle", () => {
+  assert.equal(maskHandle("+12085550142"), "…0142");
+  assert.equal(maskHandle("(208) 555-0142"), "…0142");
+  assert.equal(maskHandle("whatsapp"), "whatsapp");
+  assert.equal(maskHandle("guest@example.com"), "guest@example.com");
+  assert.equal(maskHandle("U08R4KDL6UF"), "U08R4KDL6UF");
+});
+
+// A refusal b may repeat out loud must never hand a stranger the real number: only the trailing
+// four digits may survive from the original, never a run of six or more of its digits.
+function assertMasked(error: string, original = "+12085550142") {
+  assert.ok(error.includes("0142"), error);
+  assert.equal(error.includes("2085550142"), false, error);
+  assert.equal(error.includes("208"), false, error);
+  assert.equal(error.includes("+12085550142"), false, error);
+  const originalDigits = original.replace(/\D/g, "");
+  for (const run of error.match(/\d+/g) ?? []) {
+    if (run.length >= 6) assert.equal(originalDigits.includes(run), false, error);
+  }
+  const prefix = originalDigits.slice(0, -4);
+  for (let length = 6; length <= prefix.length; length++) {
+    for (let start = 0; start + length <= prefix.length; start++) {
+      assert.equal(error.includes(prefix.slice(start, start + length)), false, error);
+    }
+  }
+}
+
+test("a guest's refusal masks the denied number on whatsapp and imessage", () => {
+  withAllowlist(undefined, () => {
+    for (const app of ["whatsapp", "imessage"] as const) {
+      const decision = mayMessage({ principalId: "U0GUEST" }, app, "+12085550142");
+      assert.equal(decision.ok, false);
+      assertMasked(decision.ok === false ? decision.error : "");
+    }
+  });
+});
+
+test("a guest's SMS refusal masks the denied number", () => {
+  withAllowlist(undefined, () => {
+    const decision = mayMessage({ principalId: "U0GUEST" }, "sms", "+12085550142");
+    assert.equal(decision.ok, false);
+    assertMasked(decision.ok === false ? decision.error : "");
+  });
+});
+
+test("resolve's E.164 refusal masks the number and uses the example number", async () => {
+  const { resolve } = await import("../agent/lib/outbound.ts");
+  const owner: Auth = { authenticator: "sms", principalId: "+12085550123", attributes: { role: "owner" } };
+  const result = await resolve(owner, "sms", "2085550142");
+  assert.ok("error" in result);
+  assertMasked(result.error);
+  assert.match(result.error, /like \+15550100001/);
+});
+
+test("masking changes no decision: allowlisted and self handles still pass", () => {
+  withAllowlist("+12085550142", () => {
+    assert.equal(mayMessage({ principalId: "U0GUEST" }, "whatsapp", "+12085550142").ok, true);
+    assert.equal(mayMessage({ principalId: "U0GUEST" }, "imessage", "+12085550142").ok, true);
+  });
+  assert.equal(mayMessage({ principalId: "U0GUEST" }, "whatsapp", "U0GUEST").ok, true);
+  assert.equal(mayMessage({ principalId: "+12085550142" }, "whatsapp", "+12085550142").ok, true);
 });
