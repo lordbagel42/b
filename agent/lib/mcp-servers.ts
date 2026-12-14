@@ -54,8 +54,7 @@ export const mcpServers = {
     auth: connect({
       connector: "vercel/b-vercel",
       createSubject: ownerSubject,
-      instructions:
-        "Authorize Vercel in your browser. Pick the raygen team and grant access to all projects with full permissions.",
+      instructions: "Authorize Vercel in your browser. Pick the raygen team and grant access to all projects with full permissions.",
     }),
   },
 };
@@ -72,25 +71,53 @@ export async function withMcpClient<T>(
   use: (client: Client) => Promise<T>,
   capabilities: Record<string, unknown> = {},
 ): Promise<T> {
-  const { Client, StreamableHTTPClientTransport } = await import("@modelcontextprotocol/client");
-  const config: { url: string; auth: (typeof mcpServers)[McpServerName]["auth"]; protocolVersionDiscovery?: boolean } = mcpServers[server];
-  const { url, auth } = config;
+  const { url, auth } = mcpServers[server];
   // authKey keeps Atom's and Observe's static tokens apart in eve's token cache.
   const authOptions = { connection: { url }, authKey: server };
   const { token } = await ctx.getToken(auth, authOptions);
+  return connectWith(server, token, use, capabilities, ctx.abortSignal, (error) => {
+    // A rejected sign-in asks the owner to sign in again; a rejected env token can't be fixed that way.
+    if (/\b401\b|unauthorized/i.test(String(error)) && "startAuthorization" in auth) ctx.requireAuth(auth, authOptions);
+  });
+}
+
+/**
+ * Opens a client outside a turn, such as from a schedule, with the grant b holds for its owner. It never
+ * starts a sign-in: a server the owner hasn't signed in to yet just fails.
+ */
+export async function withOwnerMcpClient<T>(server: McpServerName, use: (client: Client) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const { url, auth } = mcpServers[server];
+  const { ownerSlackId } = await import("./owner.js");
+  const getToken = auth.getToken as (input: { principal: unknown; connection: { url: string } }) => Promise<{ token: string }>;
+  // The principal as eve hands it to getToken: app connectors get { type: "app" }, user ones the owner.
+  const principal =
+    "principalType" in auth && auth.principalType === "app" ? { type: "app" } : { type: "user", id: ownerSlackId, issuer: "slack" };
+  const { token } = await getToken({ principal, connection: { url } });
+  return connectWith(server, token, use, {}, signal);
+}
+
+async function connectWith<T>(
+  server: McpServerName,
+  token: string,
+  use: (client: Client) => Promise<T>,
+  capabilities: Record<string, unknown>,
+  signal: AbortSignal | undefined,
+  onConnectError?: (error: unknown) => void,
+): Promise<T> {
+  const { Client, StreamableHTTPClientTransport } = await import("@modelcontextprotocol/client");
+  const config: { url: string; protocolVersionDiscovery?: boolean } = mcpServers[server];
   const client = new Client(
     { name: "b", version: "1.0.0" },
     { capabilities, versionNegotiation: { mode: config.protocolVersionDiscovery === false ? "legacy" : "auto" } },
   );
-  const transport = new StreamableHTTPClientTransport(new URL(url), {
+  const transport = new StreamableHTTPClientTransport(new URL(config.url), {
     requestInit: { headers: { Authorization: `Bearer ${token}` } },
   });
   try {
     try {
-      await client.connect(transport, { signal: ctx.abortSignal });
+      await client.connect(transport, { signal });
     } catch (error) {
-      // A rejected sign-in asks the owner to sign in again; a rejected env token can't be fixed that way.
-      if (/\b401\b|unauthorized/i.test(String(error)) && "startAuthorization" in auth) ctx.requireAuth(auth, authOptions);
+      onConnectError?.(error);
       throw error;
     }
     return await use(client);

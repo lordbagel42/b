@@ -32,6 +32,8 @@ const db = () =>
       gone_at timestamptz
     );
     create index if not exists atlas_thing_source on atlas_thing (source);
+    alter table atlas_thing add column if not exists explored_at timestamptz;
+    alter table atlas_thing add column if not exists notes text;
     create table if not exists atlas_change (
       id bigserial primary key,
       thing_id text not null,
@@ -131,25 +133,40 @@ export async function runs() {
   return rows as { source: string; at: Date; ok: boolean; error: string | null; count: number | null }[];
 }
 
-export async function search(q: { text?: string; kind?: string; source?: string; includeGone?: boolean; limit?: number }) {
+export async function search(q: {
+  text?: string;
+  kind?: string;
+  source?: string;
+  includeGone?: boolean;
+  unexplored?: boolean;
+  limit?: number;
+}) {
   const pool = await db();
   const where = [q.includeGone ? "true" : "gone_at is null"];
+  if (q.unexplored) where.push("explored_at is null");
   const args: unknown[] = [];
   if (q.text) {
     args.push(`%${q.text}%`);
     where.push(
-      `(name ilike $${args.length} or kind ilike $${args.length} or locator ilike $${args.length} or data::text ilike $${args.length})`,
+      `(name ilike $${args.length} or kind ilike $${args.length} or locator ilike $${args.length} or data::text ilike $${args.length} or notes ilike $${args.length})`,
     );
   }
   if (q.kind) where.push(`kind = $${args.push(q.kind)}`);
   if (q.source) where.push(`source like $${args.push(`${q.source}%`)}`);
   args.push(Math.min(q.limit ?? 50, 200));
   const { rows } = await pool.query(
-    `select source, kind, name, locator, data, first_seen, last_seen, gone_at from atlas_thing
-      where ${where.join(" and ")} order by changed_at desc limit $${args.length}`,
+    `select id, source, kind, name, locator, data, notes, explored_at, first_seen, last_seen, gone_at from atlas_thing
+      where ${where.join(" and ")} order by ${q.unexplored ? "first_seen" : "changed_at"} desc limit $${args.length}`,
     args,
   );
   return json(rows);
+}
+
+/** Records what b learned about a thing, such as how to use it and the skill it wrote. Collectors never touch it. */
+export async function learn(id: string, notes: string) {
+  const pool = await db();
+  const { rows } = await pool.query(`update atlas_thing set notes = $2, explored_at = now() where id = $1 returning id, name`, [id, notes]);
+  return rows[0] as { id: string; name: string } | undefined;
 }
 
 export async function changes(sinceHours = 24, limit = 50) {
@@ -165,7 +182,8 @@ export async function changes(sinceHours = 24, limit = 50) {
 export async function summary() {
   const pool = await db();
   const { rows } = await pool.query(
-    `select source, kind, count(*)::int as n from atlas_thing where gone_at is null group by source, kind order by source, kind`,
+    `select source, kind, count(*)::int as n, count(explored_at)::int as explored from atlas_thing where gone_at is null
+      group by source, kind order by source, kind`,
   );
-  return rows as { source: string; kind: string; n: number }[];
+  return rows as { source: string; kind: string; n: number; explored: number }[];
 }

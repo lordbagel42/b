@@ -9,11 +9,10 @@ export default defineDynamic(async (ctx) => {
     const { runs, summary } = await import("../lib/atlas.js");
     const [rows, sources] = await Promise.all([summary(), runs()]);
     return sources.map((r) => {
-      const kinds = rows
-        .filter((k) => k.source === r.source)
-        .map((k) => `${k.n} ${k.kind}`)
-        .join(", ");
-      return `- ${r.source}: ${kinds || "nothing yet"}${r.ok ? "" : ` (last refresh failed: ${r.error})`}`;
+      const mine = rows.filter((k) => k.source === r.source);
+      const kinds = mine.map((k) => `${k.n} ${k.kind}`).join(", ");
+      const explored = mine.reduce((sum, k) => sum + k.explored, 0);
+      return `- ${r.source}: ${kinds || "nothing yet"}${explored ? `; ${explored} with your notes` : ""}${r.ok ? "" : ` (last refresh failed: ${r.error})`}`;
     });
   });
   mark(ctx.session.id, ctx.turn?.id, "atlas");
@@ -21,7 +20,7 @@ export default defineDynamic(async (ctx) => {
   return defineInstructions({
     content: `# Atlas
 
-You keep an atlas of everything you've found that your owner has, refreshed every 30 minutes. Use the atlas tool to search it or see what changed before asking your owner about their own infrastructure.
+You keep an atlas of everything your owner has and everything you can touch: their network and devices, their home, their cloud accounts, Executor apps, your own MCP tools, and the credentials you hold. It refreshes every 30 minutes. Search it, and read your notes on a thing, before asking your owner about their own infrastructure or saying you can't do something. When you work out how to use something, record it with \`learned\`.
 
 ${lines.join("\n")}`,
   });

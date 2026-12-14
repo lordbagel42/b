@@ -1,53 +1,9 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { HOME_ASSISTANT_MCP } from "../lib/mcp-servers";
-
 // Home Assistant's MCP server can switch things but not say which room they're in or move them, and
 // its REST API can't either: the area registries are only on its WebSocket API. Same host and token
 // as the home-assistant connection, so no Satellite and no approvals (owner rule: their own devices).
-
-type Ws = { send(data: string): void; close(): void };
-
-async function withHomeAssistant<T>(use: (call: (msg: Record<string, unknown>) => Promise<unknown>) => Promise<T>, signal?: AbortSignal) {
-  const { connectionToken } = await import("../lib/credentials.js");
-  const { token } = await connectionToken("HOME_ASSISTANT_TOKEN", HOME_ASSISTANT_MCP);
-  const url = new URL("/api/websocket", HOME_ASSISTANT_MCP);
-  url.protocol = "wss:";
-  const ws = new WebSocket(url) as unknown as Ws & EventTarget;
-  const pending = new Map<number, { resolve(v: unknown): void; reject(e: Error): void }>();
-  let nextId = 1;
-  const ready = new Promise<void>((resolve, reject) => {
-    ws.addEventListener("error", () => reject(new Error("Couldn't reach Home Assistant's WebSocket API.")));
-    ws.addEventListener("message", (event) => {
-      const msg = JSON.parse(String((event as MessageEvent).data)) as { type: string; id?: number; success?: boolean; result?: unknown; error?: { message?: string } };
-      if (msg.type === "auth_required") ws.send(JSON.stringify({ type: "auth", access_token: token }));
-      else if (msg.type === "auth_ok") resolve();
-      else if (msg.type === "auth_invalid") reject(new Error("Home Assistant rejected HOME_ASSISTANT_TOKEN."));
-      else if (msg.type === "result" && msg.id !== undefined) {
-        const p = pending.get(msg.id);
-        pending.delete(msg.id);
-        if (msg.success) p?.resolve(msg.result);
-        else p?.reject(new Error(msg.error?.message ?? "Home Assistant refused the request."));
-      }
-    });
-  });
-  const timeout = setTimeout(() => ws.close(), 20_000);
-  signal?.addEventListener("abort", () => ws.close());
-  try {
-    await ready;
-    const call = (msg: Record<string, unknown>) =>
-      new Promise<unknown>((resolve, reject) => {
-        const id = nextId++;
-        pending.set(id, { resolve, reject });
-        ws.send(JSON.stringify({ ...msg, id }));
-      });
-    return await use(call);
-  } finally {
-    clearTimeout(timeout);
-    ws.close();
-  }
-}
 
 type Area = { area_id: string; name: string };
 type Device = { id: string; name: string | null; name_by_user: string | null; area_id: string | null };
@@ -69,7 +25,8 @@ const home_assistant_areas = defineTool({
   availableInSubagents: false,
   label: { start: ({ action, target }) => (action === "list" ? "Reading Home Assistant rooms" : `Moving ${target}`) },
   async execute({ action, query, target, area }, ctx) {
-    return withHomeAssistant(async (call) => {
+    const { withWs } = await import("../lib/home-assistant.js");
+    return withWs(async (call) => {
       const [areas, devices, entities] = (await Promise.all([
         call({ type: "config/area_registry/list" }),
         call({ type: "config/device_registry/list" }),
@@ -91,8 +48,14 @@ const home_assistant_areas = defineTool({
 
       if (action === "list") {
         const q = query.trim().toLowerCase();
-        const matched = entities.filter((e) => !q || e.entity_id.includes(q) || (e.name ?? e.original_name ?? "").toLowerCase().includes(q));
-        return { areas: areas.map((a) => ({ id: a.area_id, name: a.name })), entities: matched.slice(0, 200).map(describe), more: Math.max(0, matched.length - 200) };
+        const matched = entities.filter(
+          (e) => !q || e.entity_id.includes(q) || (e.name ?? e.original_name ?? "").toLowerCase().includes(q),
+        );
+        return {
+          areas: areas.map((a) => ({ id: a.area_id, name: a.name })),
+          entities: matched.slice(0, 200).map(describe),
+          more: Math.max(0, matched.length - 200),
+        };
       }
 
       const wanted = area.trim();
