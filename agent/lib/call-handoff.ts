@@ -7,7 +7,7 @@ import { delegateAuth } from "./owner.js";
 
 const APPS = ["imessage", "whatsapp", "slack"] as const;
 
-async function textOwner(markdown: string) {
+export async function textOwner(markdown: string) {
   const { resolve, post } = await import("./outbound.js");
   for (const app of APPS) {
     const dest = await resolve(delegateAuth("voice") as never, app, "").catch(() => null);

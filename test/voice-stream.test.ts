@@ -11,6 +11,8 @@ const database = `
   import { DatabaseSync } from 'node:sqlite';
   const sql = new DatabaseSync(':memory:');
   export async function db(name, schema) {
+    if (name === 'call-ends') sql.exec(schema.replace('now()', 'CURRENT_TIMESTAMP'));
+    if (name === 'pages') return {query: async (_, [session]) => ({rows: [{call_tap: session === 'test' ? 'Harbor Inn' : null}]})};
     if (name === 'phone-openings') sql.exec(schema);
     return { query: async (query, values) => {
       if (query.includes('from b_transcript')) return { rows: [{role:'user', text:values[0]}] };
@@ -34,7 +36,7 @@ registerHooks({
 });
 const { default: voice } = await import("../agent/channels/voice-stream.ts");
 
-function connect(query: string, id?: string) {
+function connect(query: string, id?: string, stream: (turn: number) => unknown[] = () => []) {
   const firstTurn = Promise.withResolvers<void>();
   const turns: { text: string; options: any }[] = [];
   const sent: (string | Buffer)[] = [];
@@ -42,7 +44,7 @@ function connect(query: string, id?: string) {
     send: async (text: string, options: any) => {
       turns.push({ text, options });
       firstTurn.resolve();
-      return { sessionId: "test", stream: () => [] };
+      return { sessionId: "test", stream: () => stream(turns.length) };
     },
   });
   const peer = { send: (frame: string | Buffer) => sent.push(frame) };
@@ -53,10 +55,30 @@ function connect(query: string, id?: string) {
     firstTurn: firstTurn.promise,
     turns,
     sent,
+    close: () => socket.close(),
     pcm: (length: number, value = 1) => socket.message(peer, { uint8Array: () => new Uint8Array(length).fill(value) }),
     end: () => socket.message(peer, { rawData: '{"type":"end"}' }),
   };
 }
+
+test("a live page selection speaks on the phone without another utterance or answering an approval", async () => {
+  const reply = Promise.withResolvers<void>();
+  const line = connect("", undefined, (turn) => {
+    if (turn === 1) return [{ type: "call.requested", data: { capability: { name: "publish_page" } } }];
+    reply.resolve();
+    return [{ type: "content.delta", data: { kind: "text", partId: "pick", delta: "Two rooms available." } }];
+  });
+  line.pcm(6400);
+  line.pcm(11200, 0);
+  await reply.promise;
+  await setImmediate();
+  assert.equal(line.turns.length, 2);
+  assert.equal(line.turns[0].options.auth.attributes.device, "phone");
+  assert.match(line.turns[1].text, /Harbor Inn/);
+  assert.equal(line.turns[1].options.answerText, undefined);
+  assert.equal(String(line.sent.at(-1)), "Two rooms available.");
+  line.close();
+});
 
 test("speaker completes once per end marker even across the audio cap", async () => {
   const speaker = connect("&device=speaker&rate=16000");

@@ -3,8 +3,15 @@
 import { randomBytes } from "node:crypto";
 import { db as open } from "./db.js";
 
-/** A choice shown as a card with a photo, such as a restaurant; picking it sends its label. */
-export type PictureOption = { label: string; image: string; description: string };
+import {
+  hasOption,
+  select,
+  type Display,
+  type DisplayDetail,
+  type DisplayElement,
+  type DisplayStep,
+  type Selection,
+} from "./live-display.js";
 
 export type PageApp = {
   type: "app";
@@ -15,13 +22,7 @@ export type PageApp = {
 
 export type PageElement =
   | PageApp
-  | { type: "text"; text: string; style?: "plain" | "bold" | "muted" }
-  | { type: "field"; label: string; value: string }
-  | { type: "input"; id: string; label: string; placeholder?: string; multiline?: boolean }
-  | { type: "choice"; id: string; label: string; options: (string | PictureOption)[] }
-  | { type: "button"; id: string; label: string; style?: "default" | "primary" | "danger" }
-  | { type: "link"; label: string; url: string }
-  | { type: "divider" }
+  | DisplayElement
   // Only the credentials tool adds this: its value is encrypted into the credential store and never sent to the conversation.
   | { type: "secret"; id: string; label: string; credential: string; description: string; hosts: string[] }
   // Only a call handoff adds this: the page's buttons answer that open approval or question directly.
@@ -39,6 +40,7 @@ export interface Page {
   /** The last button tapped, so a revisited page says what already went through. */
   tappedLabel: string | null;
   tappedAt: Date | null;
+  display?: Display;
 }
 
 const db = () =>
@@ -59,6 +61,12 @@ const db = () =>
     alter table b_page add column if not exists tapped_label text;
     alter table b_page add column if not exists tapped_at timestamptz;
     alter table b_page add column if not exists notice jsonb;
+    alter table b_page add column if not exists call_revision integer;
+    alter table b_page add column if not exists call_steps jsonb;
+    alter table b_page add column if not exists call_detail jsonb;
+    alter table b_page add column if not exists call_focus jsonb;
+    alter table b_page add column if not exists call_taps jsonb;
+    create unique index if not exists b_page_call on b_page(session_id) where call_revision is not null;
     create table if not exists b_page_request (
       page_id text references b_page(id) on delete cascade,
       action text not null,
@@ -80,7 +88,132 @@ const row = (r: any): Page => ({
   closedAt: r.closed_at,
   tappedLabel: r.tapped_label,
   tappedAt: r.tapped_at,
+  display: r.call_revision
+    ? { title: r.title, elements: r.elements, revision: r.call_revision, steps: r.call_steps ?? [], detail: r.call_detail ?? undefined }
+    : undefined,
 });
+
+// The browser and the phone socket can land on different servers. Keep one link per
+// call, with a short lease renewed by the socket in case the bridge disappears.
+export async function publishDisplay(sessionId: string, title: string, elements: DisplayElement[], steps: DisplayStep[] = []) {
+  const id = randomBytes(12).toString("base64url");
+  const result = await (
+    await db()
+  ).query(
+    `insert into b_page (id, session_id, title, elements, call_steps, call_revision, expires_at)
+     values ($1, $2, $3, $4, $5, 1, now() + interval '30 seconds')
+     on conflict (session_id) where call_revision is not null do update set
+       title = excluded.title, elements = excluded.elements, call_revision = b_page.call_revision + 1,
+       call_steps = excluded.call_steps, call_detail = null, call_focus = null, tapped_label = null, tapped_at = null
+     where b_page.closed_at is null and b_page.expires_at > now() and b_page.call_taps is null
+     returning id`,
+    [id, sessionId, title, JSON.stringify(elements), JSON.stringify(steps)],
+  );
+  const current = result.rows[0]?.id as string | undefined;
+  return current ? { id: current, created: current === id } : null;
+}
+
+export async function showDisplayDetail(sessionId: string, detail: DisplayDetail) {
+  const result = await (
+    await db()
+  ).query(
+    `update b_page set call_detail = $2 where session_id = $1 and call_revision is not null
+       and closed_at is null and expires_at > now()`,
+    [sessionId, JSON.stringify({ ...detail, version: randomBytes(8).toString("hex") })],
+  );
+  return result.rowCount === 1;
+}
+
+/** Adapters receive only the current display and send selections back against that revision. */
+export async function readDisplay(id: string) {
+  const page = await getPage(id);
+  return page && isOpen(page) ? page.display : undefined;
+}
+
+// Browsing gives context to “does this one have a door?” without starting a turn.
+// Only existing option labels can be previewed. Typed drafts stay on the device.
+export async function focusDisplay(id: string, revision: number, choice: string, option: string) {
+  const display = await readDisplay(id);
+  if (display?.revision !== revision || !display.elements.some((e) => e.type === "choice" && e.id === choice && hasOption(e, option)))
+    return false;
+  const result = await (
+    await db()
+  ).query(`update b_page set call_focus = $3 where id = $1 and call_revision = $2 and closed_at is null and expires_at > now()`, [
+    id,
+    revision,
+    JSON.stringify({ choice, option }),
+  ]);
+  return result.rowCount === 1;
+}
+
+export async function displayContext(sessionId: string) {
+  const result = await (
+    await db()
+  ).query(
+    `select title, call_focus from b_page where session_id = $1 and call_revision is not null and closed_at is null and expires_at > now()`,
+    [sessionId],
+  );
+  const current = result.rows[0];
+  return current ? JSON.stringify({ screen: current.title, browsing: current.call_focus }) : undefined;
+}
+
+export async function submitDisplay(id: string, input: Selection) {
+  const display = await readDisplay(id);
+  if (!display) return { error: "closed" } as const;
+  const selection = select(display, input);
+  if (selection.error) return { error: selection.error } as const;
+  const { event, next } = selection;
+  const result = await (
+    await db()
+  ).query(
+    `update b_page set call_taps = coalesce(call_taps, '[]'::jsonb) || jsonb_build_array($3::text),
+       tapped_label = $4, tapped_at = case when $5::text is null then now() end,
+       title = coalesce($5, title), elements = coalesce($6, elements),
+       call_steps = case when $5 is null then call_steps end, call_detail = case when $5 is null then call_detail end, call_focus = null,
+       call_revision = call_revision + 1
+     where id = $1 and call_revision = $2 and closed_at is null and expires_at > now()
+       and (call_taps is null or jsonb_array_length(call_taps) < 4)`,
+    [
+      id,
+      display.revision,
+      JSON.stringify(event),
+      next ? null : event.button,
+      next?.title ?? null,
+      next ? JSON.stringify(next.elements) : null,
+    ],
+  );
+  if (result.rowCount !== 1) return { error: "stale" } as const;
+  return {
+    display: next
+      ? { title: next.title, elements: next.elements, steps: [], revision: display.revision + 1 }
+      : { ...display, revision: display.revision + 1 },
+    advanced: !!next,
+  };
+}
+
+export async function pollCallPage(sessionId: string): Promise<string | undefined> {
+  const result = await (
+    await db()
+  ).query(
+    `with live as (
+       select id, call_taps from b_page where session_id = $1 and call_revision is not null
+         and closed_at is null and expires_at > now()
+         and (call_taps is not null or expires_at < now() + interval '15 seconds') for update
+     ) update b_page p set call_taps = nullif(live.call_taps - 0, '[]'::jsonb), expires_at = now() + interval '30 seconds'
+       from live where p.id = live.id returning live.call_taps ->> 0 as call_tap`,
+    [sessionId],
+  );
+  return result.rows[0]?.call_tap ?? undefined;
+}
+
+export async function endCallPage(sessionId: string) {
+  await (
+    await db()
+  ).query(
+    `update b_page set closed_at = now(), call_taps = null where session_id = $1 and call_revision is not null and closed_at is null`,
+    [sessionId],
+  );
+}
 
 /**
  * How long a page takes taps unless publish_page asks for longer. A page whose answer is already in

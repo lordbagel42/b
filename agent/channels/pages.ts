@@ -1,15 +1,18 @@
 import { defineChannel, GET, POST } from "eve/channels";
 
 import { appResponse } from "../lib/page-app.js";
+import { detailPanel, displayScript, displayStyle } from "../lib/display-web.js";
 import {
   closePage,
   finishLookup,
+  focusDisplay,
   getPage,
   isExpired,
   isOpen,
   lookupResult,
   recordTap,
   startLookup,
+  submitDisplay,
   type Page,
   type PageElement,
 } from "../lib/pages.js";
@@ -69,7 +72,7 @@ function header(auth: unknown) {
   return `<header class="brand">${LOGO}<b>b</b>${from ? `<span class="muted">from ${from}</span>` : ""}</header>`;
 }
 
-function html({ title, auth }: { title: string; auth: unknown }, body: string, status = 200) {
+function html({ title, auth, display }: Pick<Page, "title" | "auth" | "display">, body: string, status = 200) {
   return new Response(
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex"><title>${esc(title)}</title><style>
@@ -128,7 +131,8 @@ button.danger{color:#ff9095;border-color:#713238;background:#281216}button:disab
 @media(hover:hover){button:enabled:hover{filter:brightness(1.18)}.link:hover{color:var(--accent)}.opt:hover{border-color:var(--mute)}.pic:hover img{transform:scale(1.045)}}
 @media(prefers-reduced-motion:no-preference){.pic img{transition:transform .45s cubic-bezier(.2,.8,.2,1)}.pic input:checked,.sent::before{animation:pop .28s ease-out}
   @keyframes pop{from{transform:scale(.75)}60%{transform:scale(1.12)}}}
-</style></head><body><main>${header(auth)}<h1>${esc(title)}</h1>${body}</main>${SCRIPT}</body></html>`,
+${display ? displayStyle : ""}
+</style></head><body><main>${display ? `<header class="brand">${LOGO}<b>b</b><span class="muted">${status === 410 ? "Call ended" : "On the call"}</span></header>` : header(auth)}<h1>${esc(title)}</h1>${body}</main>${SCRIPT}${display ? `<script>${displayScript}</script>` : ""}</body></html>`,
     { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } },
   );
 }
@@ -141,7 +145,7 @@ const stoppedReason = (page: Page) =>
 const closedPage = (page: Page | null) =>
   html(
     page ?? { title: "Page not found", auth: null },
-    `<p class="muted">${page ? stoppedReason(page) : "There's nothing here."}</p>`,
+    `<p class="muted">${page?.display ? "This page is no longer connected to the call." : page ? stoppedReason(page) : "There's nothing here."}</p>`,
     page ? 410 : 404,
   );
 
@@ -149,16 +153,66 @@ const closedPage = (page: Page | null) =>
 // the page for the chat instead of landing on a stale form. Without JavaScript the form posts normally.
 const SCRIPT = `<script>
 addEventListener("pageshow", (e) => { if (e.persisted) location.reload(); });
+function show(html, main) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const next = doc.querySelector("main");
+  if (!next) throw Error("Missing page");
+  if (!main.isConnected) return;
+  document.title = doc.title;
+  main.replaceWith(next);
+  if (main.querySelector('[data-call]')) {
+    const heading = next.querySelector('h1');
+    heading.tabIndex = -1;
+    heading.focus({preventScroll:true});
+    window.scrollTo(0,0);
+    mount(next);
+  }
+}
 document.addEventListener("submit", async (e) => {
   const form = e.target; if (!(form instanceof HTMLFormElement)) return;
   e.preventDefault();
   const body = new URLSearchParams(new FormData(form, e.submitter));
-  form.querySelectorAll("button").forEach((b) => (b.disabled = true));
+  const main = form.closest('main');
+  if (main.committing) {
+    await main.committing;
+    if (!main.isConnected || main.committing) return;
+  }
+  const live = form.querySelector('[data-call]');
+  if (live && e.submitter?.hasAttribute('data-picked')) return;
+  const steps = Array.from(main.querySelectorAll('template')).filter(t => t.dataset.button === body.get('action'));
+  const step = steps.find(t => !t.dataset.choice || t.dataset.option === body.get('f_' + t.dataset.choice));
+  if (steps.length && !step && !body.has('f_' + steps[0].dataset.choice)) {
+    const input = form.elements.namedItem('f_' + steps[0].dataset.choice)[0];
+    input.setCustomValidity('Choose an option first.'); input.reportValidity(); input.setCustomValidity(''); return;
+  }
+  const original = document.title;
+  let target = main;
+  if (step) {
+    target = document.createElement('main');
+    target.append(main.querySelector('header').cloneNode(true),step.content.cloneNode(true));
+    main.replaceWith(target);
+    document.title = target.querySelector('h1').textContent;
+    window.scrollTo(0,0);
+    target.querySelector('h1').focus({preventScroll:true});
+  }
+  target.setAttribute('aria-busy','true');
+  let finish;
+  target.committing = new Promise(resolve => { finish = resolve; });
+  if (!live) form.querySelectorAll("button").forEach((b) => (b.disabled = true));
   try {
-    const res = await fetch(location.href, { method: "POST", body });
-    const next = new DOMParser().parseFromString(await res.text(), "text/html").querySelector("main");
-    if (next) document.querySelector("main").replaceWith(next);
-  } catch { form.querySelectorAll("button").forEach((b) => (b.disabled = false)); alert("That didn't go through. Try again."); }
+    const res = await fetch(location.href, { method: "POST", body, ...(live && {signal:AbortSignal.timeout(10000)}) });
+    if (live && res.ok) {
+      if (!step) {
+        live.value = String(Number(live.value)+1);
+        form.querySelector('[data-picked]')?.removeAttribute('data-picked');
+        if (e.submitter) e.submitter.setAttribute('data-picked','');
+        form.oninput = () => form.querySelector('[data-picked]')?.removeAttribute('data-picked');
+      }
+    } else show(await res.text(), target);
+  } catch {
+    if (step) { target.replaceWith(main); document.title = original; }
+    form.querySelectorAll("button").forEach((b) => (b.disabled = false)); alert("That didn't go through. Try again.");
+  } finally { target.removeAttribute('aria-busy'); delete target.committing; finish(); }
 });
 function backToChat() { window.close(); setTimeout(() => history.length > 1 ? history.back() : null, 200); }
 </script>`;
@@ -170,8 +224,8 @@ function ago(at: Date) {
 }
 
 // What a visitor sees: the form, or what already went through when the page is closed by its tap.
-function pageBody(page: Page, justSent?: string) {
-  const sent = justSent ?? page.tappedLabel;
+function pageBody(page: Page, justSent?: string): string {
+  const sent = page.display ? null : (justSent ?? page.tappedLabel);
   if (!isOpen(page)) {
     return sent
       ? `<div class="done"><p class="sent"><span><b>${esc(sent)}</b><span class="muted">Sent · this page is closed now</span></span></p><div class="actions">${BACK}</div></div>`
@@ -184,9 +238,20 @@ function pageBody(page: Page, justSent?: string) {
   let split = page.elements.length;
   while (split > 0 && page.elements[split - 1]!.type === "button") split--;
   const actions = page.elements.slice(split);
-  return `${banner}<form method="post">${page.elements.slice(0, split).map(field).join("")}${
+  const display = page.display;
+  const revision = display
+    ? `<input type="hidden" name="revision" data-call value="${display.revision}" data-detail="${display.detail ? esc(JSON.stringify(display.detail)) : ""}">`
+    : "";
+  const prepared =
+    display?.steps
+      .map((s) => {
+        const next = { title: s.title, elements: s.elements, revision: display.revision + 1, steps: [] };
+        return `<template data-button="${esc(s.button)}" data-choice="${esc(s.choice ?? "")}" data-option="${esc(s.option ?? "")}"><h1 tabindex="-1">${esc(s.title)}</h1>${pageBody({ ...page, ...next, display: next })}</template>`;
+      })
+      .join("") ?? "";
+  return `${banner}<form method="post">${revision}${page.elements.slice(0, split).map(field).join("")}${display ? detailPanel : ""}${
     actions.length ? `<div class="actions">${actions.map(field).join("")}</div>` : ""
-  }</form>`;
+  }</form>${prepared}`;
 }
 
 export default defineChannel({
@@ -218,8 +283,17 @@ export default defineChannel({
       });
     }),
 
-    GET("/eve/v1/p/:id", async (_request, { params }) => {
+    GET("/eve/v1/p/:id", async (request, { params }) => {
       const page = await getPage(params.id!);
+      if (page?.display) {
+        if (!isOpen(page)) return closedPage(page);
+        const query = new URL(request.url).searchParams;
+        if (query.get("screen") === String(page.display.revision)) {
+          const detail = page.display.detail;
+          if (detail && query.get("detail") !== detail.version) return Response.json(detail, { headers: { "cache-control": "no-store" } });
+          return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+        }
+      }
       if (!page || (!isOpen(page) && !page.tappedLabel)) return closedPage(page);
       const app = page.elements[0];
       if (app?.type === "app") return isOpen(page) ? appResponse(page.title, app) : closedPage(page);
@@ -252,11 +326,33 @@ export default defineChannel({
 
     POST("/eve/v1/p/:id", async (request, { params, attachSession }) => {
       const page = await getPage(params.id!);
+      if (page?.display && !isOpen(page)) return closedPage(page);
       if (!page || !isOpen(page)) return page?.tappedLabel ? html(page, pageBody(page)) : closedPage(page);
       const form = await request.formData();
       const action = String(form.get("action") ?? "");
+      if (page.display) {
+        if (form.has("focus")) {
+          const ok = await focusDisplay(page.id, Number(form.get("revision")), String(form.get("focus")), String(form.get("option")));
+          return new Response(null, { status: ok ? 204 : 409 });
+        }
+        const values: Record<string, string> = Object.create(null);
+        form.forEach((value, key) => {
+          if (key.startsWith("f_") && typeof value === "string") values[key.slice(2)] = value;
+        });
+        const result = await submitDisplay(page.id, { revision: Number(form.get("revision")), button: action, values });
+        if ("error" in result) {
+          if (result.error === "closed") return closedPage(page);
+          if (result.error === "stale") {
+            const current = await getPage(page.id);
+            return current && isOpen(current) ? html(current, pageBody(current), 409) : closedPage(current);
+          }
+          return html(page, `<p>Choose an option first.</p>${pageBody(page)}`, 400);
+        }
+        const updated = { ...page, title: result.display.title, elements: result.display.elements, display: result.display };
+        return html(updated, pageBody(updated));
+      }
       const button = page.elements.find((e) => e.type === "button" && e.id === action);
-      if (!button || button.type !== "button") return html(page, `<p class="muted">Tap one of the buttons.</p>`, 400);
+      if (!button || button.type !== "button") return html(page, `<p class="muted">Tap one of the buttons.</p>${pageBody(page)}`, 400);
       // A call handoff: the tap answers the request the turn is waiting on, as the owner.
       const answer = page.elements.find((e) => e.type === "answer");
       if (answer?.type === "answer") {

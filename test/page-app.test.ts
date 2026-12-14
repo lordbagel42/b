@@ -3,11 +3,104 @@ import { test } from "node:test";
 import pg from "pg";
 
 import channel from "../agent/channels/pages.ts";
+import { detail, screenError, select, type Display } from "../agent/lib/live-display.ts";
+import { readDisplay } from "../agent/lib/pages.ts";
 import { appResponse } from "../agent/lib/page-app.ts";
 import { shortlist } from "../agent/lib/shortlist.ts";
 import answer from "../agent/tools/answer_page.ts";
 import publish from "../agent/tools/publish_app.ts";
 import guide from "../agent/tools/publish_shortlist.ts";
+
+test("a display adapter can resolve a prepared branch without HTML or a model turn", () => {
+  const display: Display = {
+    revision: 5,
+    title: "Printers",
+    elements: [
+      { type: "choice", id: "printer", label: "Device", options: ["Desk", "Garage"] },
+      { type: "button", id: "jobs", label: "Jobs" },
+    ],
+    steps: ["Desk", "Garage"].map((option) => ({
+      button: "jobs",
+      choice: "printer",
+      option,
+      title: option + " queue",
+      elements: [{ type: "button", id: "show", label: "Show job" }],
+    })),
+  };
+  const input = { revision: 5, button: "jobs", values: { printer: "Garage", ignored: "other" } };
+  assert.equal(screenError(display.elements, display.steps), undefined);
+  assert.ok(screenError(display.elements, [...display.steps, display.steps[0]]));
+  const result = select(display, input);
+  assert.equal(result.next?.title, "Garage queue");
+  assert.equal(result.event?.displayed, "Garage queue");
+  assert.equal(result.event?.values.ignored, undefined);
+  assert.equal(select(display, { ...input, values: {} }).error, "choice");
+  assert.equal(select(display, { ...input, revision: 4 }).error, "stale");
+});
+
+test("a highlight must fit its image and have a text equivalent", () => {
+  const region = { x: 75, y: 10, width: 25, height: 40, label: "Port" };
+  const input = {
+    title: "Rear panel",
+    text: "Connect here.",
+    image: "https://example.org/back.jpg",
+    alt: "Rear view",
+    highlights: [region],
+  };
+  assert.deepEqual(detail.parse(input), input);
+  assert.equal(detail.safeParse({ ...input, highlights: [{ ...region, width: 26 }] }).success, false);
+  assert.equal(detail.safeParse({ ...input, alt: undefined }).success, false);
+  assert.equal(detail.safeParse({ ...input, image: undefined }).success, false);
+});
+
+test("call pages reject stale and forged choices and send valid taps only to the phone bridge", async (t) => {
+  const page = {
+    id: "call",
+    title: "Stay",
+    call_revision: 3,
+    auth: { principalId: "private" },
+    call_steps: [
+      { button: "pick", choice: "room", option: "King", title: "King room", elements: [{ type: "button", id: "review", label: "Review" }] },
+    ],
+    call_detail: { title: "Plan", text: "Two windows", version: "a", highlights: [] },
+    expires_at: new Date(Date.now() + 30000),
+    elements: [
+      { type: "choice", id: "room", label: "Room", options: ["Queen", "King"] },
+      { type: "button", id: "pick", label: "Pick" },
+    ],
+  };
+  const taps: string[] = [];
+  t.mock.method(pg.Pool.prototype, "query", async (sql: string, args: string[]) => {
+    if (sql.includes("create table")) return { rows: [] };
+    if (sql.includes("select * from b_page")) return { rows: [page] };
+    assert.match(sql, /set call_tap/);
+    assert.deepEqual(args.slice(0, 2), [page.id, 3]);
+    taps.push(args[2]);
+    return { rowCount: 1 };
+  });
+  const route = channel.routes.find((r) => r.method === "POST" && r.path === "/eve/v1/p/:id")!.handler;
+  const get = channel.routes.find((r) => r.method === "GET" && r.path === "/eve/v1/p/:id")!.handler;
+  const poll = (version: string) => get(new Request("https://example.org/?screen=3&detail=" + version), { params: { id: page.id } });
+  assert.equal((await poll("a")).status, 204);
+  assert.deepEqual(await (await poll("old")).json(), page.call_detail);
+  const display = await readDisplay(page.id);
+  assert.ok(display && !("auth" in display) && !("sessionId" in display));
+  assert.equal(display.steps[0].title, "King room");
+  const submit = (revision: string, room: string) => {
+    const body = new URLSearchParams({ action: "pick", revision, f_room: room });
+    return route(new Request("https://example.org", { method: "POST", body }), { params: { id: page.id } });
+  };
+  assert.equal((await submit("2", "Queen")).status, 409);
+  assert.equal((await submit("3", "Suite")).status, 400);
+  const result = await submit("3", "King");
+  assert.equal(result.status, 200);
+  assert.match(await result.text(), /<h1>King room<\/h1>/);
+  assert.equal(taps.length, 1);
+  assert.deepEqual(JSON.parse(taps[0]).values, { room: "King" });
+  page.expires_at = new Date(0);
+  assert.equal(await readDisplay(page.id), undefined);
+  assert.equal((await submit("3", "Queen")).status, 410);
+});
 
 test("shortlists attribute ratings, distinguish missing evidence and keep lookups specific to the pick", async () => {
   const pick = {

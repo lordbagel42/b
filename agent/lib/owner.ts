@@ -12,9 +12,7 @@ export const ownerSlackId = process.env.B_OWNER_SLACK_ID;
 // spend cap now (lib/quota.ts). Being a guest is
 // unchanged either way: slackAuth marks only the owner as "owner", ownerApproval refuses everything
 // else, and the channel's owner-only commands still check the ID.
-export const replyAllowlist = (process.env.B_REPLY_ALLOWLIST ?? "")
-  .split(/[\s,]+/)
-  .filter(Boolean);
+export const replyAllowlist = (process.env.B_REPLY_ALLOWLIST ?? "").split(/[\s,]+/).filter(Boolean);
 
 export function repliesAllowed(userId: string | undefined): boolean {
   return Boolean(userId);
@@ -39,8 +37,8 @@ export function slackAuth(userId: string | undefined) {
 // its do_ calls only dry-run and nothing it says is learned from.
 export type Delegate = "events" | "mcp" | "voice" | "eval";
 
-// A voice delegate is a phone call unless `device` says it's the speaker in their room (the Inspiron).
-export function delegateAuth(via: Delegate, device?: "speaker") {
+// Only the live PBX socket can speak replies to page taps.
+export function delegateAuth(via: Delegate, device?: "speaker" | "phone") {
   const { attributes, ...auth } = slackAuth(ownerSlackId);
   return { ...auth, attributes: { ...attributes, via, ...(device && { device }) } };
 }
@@ -53,7 +51,6 @@ export function bearerMatches(request: Request, secret: string | undefined, fall
   const b = Buffer.from(secret);
   return a.length === b.length && timingSafeEqual(a, b);
 }
-
 
 // The owner's own handles on each Photon platform: their WhatsApp number in E.164, such as
 // +12085550123, and on iMessage both the Apple ID email their Mac's Messages app uses and their
@@ -129,7 +126,10 @@ export function isOwner(principal: Principal): boolean {
 function ask(ctx: ApprovalContext) {
   const via = ctx.session.auth.current?.attributes.via;
   if (via && via !== "voice") {
-    return { type: "denied" as const, reason: "This needs your owner's approval, which they can only give themselves on Slack, WhatsApp, or iMessage: ask them there." };
+    return {
+      type: "denied" as const,
+      reason: "This needs your owner's approval, which they can only give themselves on Slack, WhatsApp, or iMessage: ask them there.",
+    };
   }
   return "user-approval" as const;
 }
@@ -142,10 +142,16 @@ export function ownerApproval(runsFreely: (ctx: ApprovalContext) => boolean | Pr
       if (hints?.readOnlyHint === true || hints?.destructiveHint === false) return "not-applicable" as const;
       // Stays synchronous unless the check is async (a credential lookup), so plain policies answer at once.
       const free = runsFreely(ctx);
-      return free instanceof Promise ? free.then((yes) => (yes ? ("not-applicable" as const) : ask(ctx))) : free ? ("not-applicable" as const) : ask(ctx);
+      return free instanceof Promise
+        ? free.then((yes) => (yes ? ("not-applicable" as const) : ask(ctx)))
+        : free
+          ? ("not-applicable" as const)
+          : ask(ctx);
     },
     response: ({ response }: { response: { principal: Principal } }) =>
-      isOwner(response.principal) && response.principal?.authenticator !== "sms" && !(response.principal as { attributes?: { via?: unknown } })?.attributes?.via
+      isOwner(response.principal) &&
+      response.principal?.authenticator !== "sms" &&
+      !(response.principal as { attributes?: { via?: unknown } })?.attributes?.via
         ? { status: "allowed" as const }
         : { status: "rejected" as const, reason: "Only b's owner can approve this." },
   };
