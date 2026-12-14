@@ -1,10 +1,9 @@
+import { contextLine, escapeMrkdwn, markdownSection, noticeMessage } from "./notice-card.js";
 import { parseSlackThreadId } from "./slack-thread.js";
 import { getWorker, workerDb, workerEnv, workerRow, type Worker } from "./workers.js";
 
 type Step = { label: string; result: string | null; at: Date; thinking?: string | null };
 const plain = (text: string) => ({ type: "plain_text", text });
-const section = (text: string) => ({ type: "section", text: plain(text) });
-const context = (text: string) => ({ type: "context", elements: [plain(text)] });
 const clip = (text: string, limit: number) => (text.length > limit ? `${text.slice(0, limit - 1)}…` : text);
 const states: Record<string, string> = {
   working: "Running",
@@ -18,10 +17,6 @@ const states: Record<string, string> = {
 const LIVE = ["working", "waiting", "cancelling"];
 const CONTROLLABLE = ["working", "waiting"];
 const live = (w: { status: string }) => LIVE.includes(w.status);
-
-// Bold text in Slack is mrkdwn, and mrkdwn also reads `<…>` as a link or a mention. A job title is
-// only ever text, so escape the three characters that would start one.
-const md = (text: string) => ({ type: "mrkdwn", text: text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") });
 
 function elapsed(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
@@ -41,39 +36,48 @@ function progressButton(w: Worker) {
     type: "button",
     action_id: "b_worker_progress",
     text: plain("See progress"),
-    value: JSON.stringify([w.id, w.turnKey]),
+    value: progressValue(w),
   };
 }
+
+const progressValue = (w: Worker) => JSON.stringify([w.id, w.turnKey]);
 
 // Keep step previews, milestones and reports out of shared Slack channels.
 export function renderWorker(w: Worker, steps: Step[], detail = false, now = Date.now()) {
   const privateView = detail || w.cardThread?.startsWith("slack:D");
   const title = privateView ? w.title : "Background job";
   const status = `${statusLine(w, now)} · ${w.id}`;
-  const blocks: object[] = [{ type: "header", text: plain(clip(title, 145)) }, context(status)];
   const update = steps.find((s) => s.result === "update");
-  if (privateView && !live(w) && w.reply && w.status === "done") blocks.push(section(clip(w.reply, detail ? 2900 : 550)));
-  else if (w.status === "waiting")
-    blocks.push(section("Waiting on an interaction. Give guidance or stop this job. Input does not approve a request."));
-  else if (w.status === "failed") blocks.push(section("The job failed. See progress for the last recorded step."));
-  else if (privateView && update && live(w)) blocks.push(section(update.label));
+  let body: string | undefined;
+  if (privateView && !live(w) && w.reply && w.status === "done") body = clip(w.reply, detail ? 2900 : 550);
+  else if (w.status === "waiting") body = "Waiting on an interaction. Give guidance or stop this job. Input does not approve a request.";
+  else if (w.status === "failed") body = "The job failed. See progress for the last recorded step.";
+  else if (privateView && update && live(w)) body = update.label;
   const current = (live(w) && steps.find((s) => s.result === null)) || steps.find((s) => s.result !== "update");
   const recent = detail ? steps.slice(0, 20).reverse() : privateView && current ? [current] : [];
-  if (recent.length) {
-    blocks.push({ type: "divider" });
-    for (const s of recent) {
-      const when = elapsed(s.at.getTime() - w.startedAt.getTime());
-      const result = s.result === "update" ? "" : ` · ${s.result ?? (live(w) ? "In progress" : "No result recorded")}`;
-      blocks.push(context(`${when}   ${clip(s.label, 350)}${result}`));
-      // Why it ran that: the reasoning of the model run that asked for the step, under the step it
-      // explains. Every view of the timeline (the card's current step, "See progress", the modal)
-      // walks this same loop, so they never disagree about what a step was for.
-      if (s.thinking) blocks.push(context(clip(s.thinking, 350)));
-    }
-  } else if (!steps.length && w.status === "working") blocks.push(section("Starting work…"));
-  if (w.notice) blocks.push(context(w.notice));
-  if (!detail) blocks.push({ type: "actions", elements: [progressButton(w)] });
-  return { text: `${title} · ${status}`, blocks, mrkdwn: false, unfurl_links: false, unfurl_media: false };
+  const details: string[] = [];
+  for (const s of recent) {
+    const when = elapsed(s.at.getTime() - w.startedAt.getTime());
+    const result = s.result === "update" ? "" : ` · ${s.result ?? (live(w) ? "In progress" : "No result recorded")}`;
+    details.push(`${when}   ${clip(s.label, 350)}${result}`);
+    // Why it ran that: the reasoning of the model run that asked for the step, under the step it
+    // explains. Every view of the timeline (the card's current step, "See progress", the modal)
+    // walks this same loop, so they never disagree about what a step was for.
+    if (s.thinking) details.push(clip(s.thinking, 350));
+  }
+  if (!recent.length && !steps.length && w.status === "working") body ??= "Starting work…";
+  if (w.notice) details.push(w.notice);
+  const card = noticeMessage(
+    {
+      title,
+      status,
+      body: body && escapeMrkdwn(body),
+      details,
+      actions: detail ? [] : [{ id: "b_worker_progress", label: "See progress", value: progressValue(w) }],
+    },
+    `${title} · ${status}`,
+  );
+  return { ...card, unfurl_links: false, unfurl_media: false };
 }
 
 /**
@@ -92,15 +96,16 @@ export function renderGroup(members: { worker: Worker; steps: Step[] }[], now = 
   const privateView = jobs.every((j) => j.worker.cardThread?.startsWith("slack:D"));
   const head = headline(jobs.map((j) => j.worker));
   const span = Math.max(...jobs.map(({ worker }) => (live(worker) ? now : worker.updatedAt.getTime()) - worker.startedAt.getTime()));
-  const blocks: object[] = [{ type: "header", text: plain("Background jobs") }, context(`${head} · ${elapsed(span)}`)];
+  const blocks = noticeMessage({ title: "Background jobs", status: `${head} · ${elapsed(span)}` }).blocks;
   for (const [i, { worker, steps }] of jobs.entries()) {
-    const name = privateView ? `*${worker.title}*` : `*Job ${i + 1}*`;
-    blocks.push({ type: "section", text: md(`${name}\n${statusLine(worker, now)}`), accessory: progressButton(worker) });
+    const name = privateView ? worker.title : `Job ${i + 1}`;
+    // A row's button is a section accessory, a Slack-only shape, so the row is a raw section.
+    blocks.push(markdownSection(`*${escapeMrkdwn(name)}*\n${escapeMrkdwn(statusLine(worker, now))}`, progressButton(worker)));
     const current = privateView && live(worker) && steps.find((s) => s.result === null);
-    if (current) blocks.push(context(clip(current.label, 350)));
+    if (current) blocks.push(contextLine(clip(current.label, 350)));
     // The answer to a finished job, where the thread is private enough to say it.
-    if (privateView && worker.status === "done" && worker.reply) blocks.push(section(clip(worker.reply, 550)));
-    if (worker.notice) blocks.push(context(clip(worker.notice, 300)));
+    if (privateView && worker.status === "done" && worker.reply) blocks.push(markdownSection(escapeMrkdwn(clip(worker.reply, 550))));
+    if (worker.notice) blocks.push(contextLine(clip(worker.notice, 300)));
   }
   return { text: `Background jobs · ${head}`, blocks, mrkdwn: false, unfurl_links: false, unfurl_media: false };
 }

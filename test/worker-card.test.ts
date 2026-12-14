@@ -132,9 +132,9 @@ test("private cards show the running Bash command and retain it in progress hist
 
 test("two jobs in one group render one message with one row each, in start order", () => {
   const card = renderGroup(group, 512000);
-  // One message, not two: one header, one context line, one row per job.
-  assert.equal(card.blocks.filter((b) => b.type === "header").length, 1);
-  assert.deepEqual((card.blocks[0] as { text: { text: string } }).text.text, "Background jobs");
+  // One message, not two: one bold title, one context line, one row per job. No header block.
+  assert.equal(card.blocks.filter((b) => b.type === "header").length, 0);
+  assert.deepEqual((card.blocks[0] as { text: { text: string } }).text.text, "*Background jobs*");
   assert.deepEqual((card.blocks[1] as { elements: { text: string }[] }).elements[0].text, "2 running · 8m 32s");
   assert.equal(card.text, "Background jobs · 2 running");
   const jobRows = rows(card);
@@ -193,7 +193,7 @@ test("a finished group is one message with every job's final state, and the repl
 
 test("a worker with no group still gets the card it got before, on its own message", () => {
   const card = renderGroup([{ worker, steps }], 512000);
-  assert.equal((card.blocks[0] as { text: { text: string } }).text.text, "Repair deployment");
+  assert.equal((card.blocks[0] as { text: { text: string } }).text.text, "*Repair deployment*");
   assert.equal((card.blocks[1] as { elements: { text: string }[] }).elements[0].text, "Running · 8m 32s · w-1");
   assert.equal(card.text, "Repair deployment · Running · 8m 32s · w-1");
   assert.equal(rows(card).length, 0);
@@ -269,7 +269,7 @@ test("a job started in a channel thread gets one card in that thread, keyed to t
     [{ worker: row({ id: "w-a", status: "working", card_thread: target!.thread, card_group: target!.group }), steps }],
     60000,
   );
-  assert.equal(one.blocks.filter((b) => (b as { type: string }).type === "header").length, 1);
+  assert.equal(one.blocks.filter((b) => (b as { type: string }).type === "header").length, 0);
   assert.match(one.text, /^Background job · Running/);
 });
 

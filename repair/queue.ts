@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { reportsDb } from "../agent/lib/reports.js";
+import { escapeMrkdwn, noticeMessage } from "../agent/lib/notice-card.js";
 import { ownerSlackId } from "../agent/lib/owner.js";
 import { advance, type Job } from "./factory.js";
 
@@ -19,18 +20,16 @@ const labels: Record<string, string> = {
   "needs-info": "Needs attention",
 };
 export function progress(job: Row) {
-  const plain = (text: string) => ({ type: "plain_text", text });
-  const status = `${labels[job.phase]} · ${job.kind} · ${job.id}`;
-  return {
-    text: status,
-    mrkdwn: false,
-    blocks: [
-      { type: "header", text: plain(job.title.slice(0, 145) || job.id) },
-      { type: "context", elements: [plain(status)] },
-      { type: "section", text: plain(job.note || "Finding the affected code.") },
-      ...(job.evidence.spec ? [{ type: "context", elements: [plain(job.evidence.spec.criteria.join(" · ").slice(0, 1500))] }] : []),
-    ],
-  };
+  const status = [labels[job.phase], job.kind, job.id];
+  return noticeMessage(
+    {
+      title: job.title || job.id,
+      status,
+      body: escapeMrkdwn(job.note || "Finding the affected code."),
+      details: job.evidence.spec ? [job.evidence.spec.criteria.join(" · ")] : [],
+    },
+    status.join(" · "),
+  );
 }
 
 async function notify(job: Row) {

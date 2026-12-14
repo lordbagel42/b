@@ -1,3 +1,4 @@
+import { escapeMrkdwn, noticeMessage } from "./notice-card";
 import { ownerSlackId } from "./owner";
 import type { Routine } from "./routine-control";
 
@@ -41,21 +42,17 @@ export function routineCard(r: Routine) {
   }
   elements.push(button("card", "Refresh"));
   const detail = [r.pauseReason, last?.error, last?.deliveryError].filter((s): s is string => !!s);
-  return {
-    text: `${title} · Next: ${next} · ${summary}`,
-    blocks: [
-      { type: "header", text: plain(title.slice(0, 150)) },
-      { type: "section", text: plain(`${r.when || zone}\nNext: ${next}`.slice(0, 2900)) },
-      { type: "divider" },
-      {
-        type: "section",
-        text: plain(
-          [last?.startedAt && `Last run: ${local(last.startedAt)}`, summary, ...new Set(detail)].filter(Boolean).join("\n").slice(0, 2900),
-        ),
-      },
-      { type: "actions", elements },
-    ],
-  };
+  const card = noticeMessage(
+    {
+      title: r.display,
+      status: paused ? "paused" : r.state,
+      body: escapeMrkdwn(`${r.when || zone}\nNext: ${next}`),
+      details: [last?.startedAt ? `Last run: ${local(last.startedAt)}` : "", summary, ...new Set(detail)],
+    },
+    `${title} · Next: ${next} · ${summary}`,
+  );
+  // Buttons with confirm dialogs are Slack-only, so they ride beside the notice.
+  return { ...card, blocks: [...card.blocks, { type: "actions", elements }] };
 }
 
 export async function sendRoutineCard(routine: Routine) {
