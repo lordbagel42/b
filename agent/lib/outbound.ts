@@ -9,14 +9,21 @@ export type App = "slack" | "whatsapp" | "imessage" | "sms";
 // SMS through Telnyx is off unless its keys are set: carriers dropped its texts without 10DLC.
 export const APPS: App[] = ["slack", "whatsapp", "imessage", ...(process.env.TELNYX_API_KEY ? ["sms" as const] : [])];
 
-const OWNER_HANDLE: Record<App, string | undefined> = {
-  slack: process.env.B_OWNER_SLACK_ID,
-  whatsapp: process.env.B_OWNER_WHATSAPP,
+export function ownerHandle(app: App): string | undefined {
+  if (app === "slack") return process.env.B_OWNER_SLACK_ID;
+  if (app === "whatsapp") return process.env.B_OWNER_WHATSAPP;
   // Their phone (RCS texts arrive through Photon as iMessage), never their Mac's Apple ID: that chat
   // is only a fast client for talking to b, and the owner doesn't want anything sent there on its own.
-  imessage: ownerSmsNumber ?? process.env.B_OWNER_IMESSAGE,
-  sms: ownerSmsNumber,
-};
+  if (app === "imessage") return ownerSmsNumber ?? process.env.B_OWNER_IMESSAGE;
+  return ownerSmsNumber;
+}
+
+/** Whether `target` is the owner themselves, however their handle is spelled. b can always reach the
+ * owner, from any conversation and any turn: a guest asking b to tell them something has to land. */
+export function isOwnerHandle(app: App, target: string): boolean {
+  const own = ownerHandle(app);
+  return !!own && normalizeHandle(own) === normalizeHandle(target);
+}
 
 type Caller =
   | { authenticator?: string; principalId?: string; principalType?: string; attributes?: Record<string, unknown> }
@@ -73,11 +80,13 @@ export function allowlisted(app: App, target: string, entries: Allowed[] = outbo
   return !!handle && entries.some((entry) => entry.handle === handle && (!entry.app || entry.app === app));
 }
 
-/** When the caller is not the owner: themselves, or someone the owner put on the allowlist. */
+/** When the caller is not the owner: themselves, the owner, or someone on the allowlist. */
 export function mayMessage(caller: Caller, app: App, target: string): { ok: true } | { ok: false; error: string } {
   // The person b is already talking to, however their handle is spelled on this call.
   const self = normalizeHandle(caller?.principalId ?? "");
   if (target === caller?.principalId || (!!self && normalizeHandle(target) === self)) return { ok: true };
+  // The owner is reachable whoever is talking, which is the one door a guest always has.
+  if (isOwnerHandle(app, target)) return { ok: true };
   if (allowlisted(app, target)) return { ok: true };
   const reason = ALLOWLISTED_APPS.includes(app)
     ? `This is a permission issue, not a missing chat: ${maskHandle(target)} is not on b's outbound allowlist, so only your owner can have b message them there. ` +
@@ -85,7 +94,7 @@ export function mayMessage(caller: Caller, app: App, target: string): { ok: true
     : app === "sms"
       ? `This is a permission issue: b's outbound allowlist never covers SMS, because texts cost money and reach any number. Only your owner can have b text ${maskHandle(target)}. Nothing was sent.`
       : `This is a permission issue: b's outbound allowlist covers only WhatsApp and iMessage, and Slack follows its own rules. Only your owner can have b message people on Slack. Nothing was sent.`;
-  return { ok: false, error: reason };
+  return { ok: false, error: `${reason} b can still pass a message to its owner, which is the one person b always reaches.` };
 }
 
 /**
@@ -120,8 +129,8 @@ export function channelSendProblem(input: {
 
 /**
  * Resolves `app` ("current" for the conversation's own) and `to` ("" for the caller, or the owner
- * on another app) to a chat. The owner may reach anyone; anyone else may reach themselves or a
- * handle on B_OUTBOUND_ALLOWLIST, and a scheduled run may reach only the owner.
+ * on another app) to a chat. The owner may reach anyone; anyone else may reach themselves, the
+ * owner, or a handle on B_OUTBOUND_ALLOWLIST, and a scheduled run may reach only the owner.
  */
 export async function resolve(caller: Caller, app: App | "current", to: string): Promise<Destination | { error: string }> {
   const callerApp = APPS.find((a) => a === caller?.authenticator);
@@ -132,19 +141,22 @@ export async function resolve(caller: Caller, app: App | "current", to: string):
   // owner and to nobody else: the handle comes from their own env, never from the call. That is what
   // lets the optimizer DM them a line about what it shipped without opening a door to anyone.
   const scheduled = isScheduleAuth(caller as Parameters<typeof isScheduleAuth>[0]);
-  let target = to.trim() || (chosen === callerApp ? caller?.principalId : owner || scheduled ? OWNER_HANDLE[chosen] : undefined);
+  // Naming another app with no recipient means "the owner there", for anyone: a guest can't be reached
+  // on an app they aren't on, and b has to be able to reach the owner from a guest's turn too.
+  let target = to.trim() || (chosen === callerApp ? caller?.principalId : ownerHandle(chosen));
   // "Text me" from the Mac client resolves to the Apple ID chat; send it to their phone instead.
   const appleId = process.env.B_OWNER_IMESSAGE?.toLowerCase();
   if (chosen === "imessage" && appleId && target?.toLowerCase() === appleId) {
-    if (!OWNER_HANDLE.imessage || OWNER_HANDLE.imessage === process.env.B_OWNER_IMESSAGE) {
+    const phone = ownerHandle("imessage");
+    if (!phone || phone === process.env.B_OWNER_IMESSAGE) {
       return { error: "Your owner's Mac iMessage chat is only for talking to you, and no phone number is set to text them at. Nothing was sent." };
     }
-    target = OWNER_HANDLE.imessage;
+    target = phone;
   }
   if (!target) return { error: `No recipient on ${chosen}: pass \`to\`.` };
   // A scheduled run stays owner-only even with an allowlist: it is b writing to itself about what it
   // did, with nobody in the conversation to say who it meant, so a list entry can't widen it.
-  if (scheduled && target !== OWNER_HANDLE[chosen]) {
+  if (scheduled && target !== ownerHandle(chosen)) {
     return { error: "A scheduled run can only message your owner. Nothing was sent." };
   }
   if (!owner && !scheduled) {
