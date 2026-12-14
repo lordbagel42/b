@@ -41,9 +41,11 @@ const slack_as_me = defineTool({
       if (!id) return { error: `Couldn't open a DM with ${channel}: ${opened.error}` };
       channel = id;
     }
+    // Their words untouched, except that a link takes Slack's own form, the same as every post b makes.
+    const { slackLinks } = await import("../lib/slack-markdown.js");
     const posted = await call("chat.postMessage", {
       channel,
-      markdown_text: text,
+      markdown_text: slackLinks(text),
       ...(thread_ts.trim() && { thread_ts: thread_ts.trim() }),
     });
     if (!posted.ok || !posted.ts) return { error: `Slack chat.postMessage failed: ${posted.error}` };

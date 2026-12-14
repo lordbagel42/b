@@ -192,7 +192,10 @@ export async function currentChat(caller: Caller, metadata: unknown): Promise<{ 
 export async function post(app: App, threadId: string, markdown: string, files: File[] = [], replyTo = "", source = "a message b sent") {
   if (app === "slack") {
     const { slackBot } = await import("./slack-bot.js");
-    const sent = await (await slackBot()).thread(threadId).post({ markdown, files });
+    // Slack shows `[text](url)` as typed under markdown_text instead of making it a link, so the
+    // message carries its own words wrapped around the URL, as `<url|text>` (lib/slack-markdown.ts).
+    const { slackLinks } = await import("./slack-markdown.js");
+    const sent = await (await slackBot()).thread(threadId).post({ markdown: slackLinks(markdown), files });
     // eve records the reply a turn streams and nothing else, so this one goes into the
     // conversation's own record itself, after the send: a send that failed records nothing.
     const { rememberPost } = await import("./slack-outbound.js");

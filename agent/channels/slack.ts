@@ -28,6 +28,7 @@ import { NOTHING_OPEN } from "../lib/call-ends";
 import { db } from "../lib/db";
 import { CONTEXT_LINES, decideReply, replyGateEnabled, type ThreadLine } from "../lib/reply-gate";
 import { hasRealContent } from "../lib/reply-text";
+import { slackLinks, stableSlackText } from "../lib/slack-markdown";
 import { personId, resolveMentions } from "../lib/slack-mentions";
 import { stepsEnabled, turnPlan } from "../lib/steps-card";
 import {
@@ -318,6 +319,11 @@ export async function accept(ctx: SlackInboundMessageContext, message: SlackMess
 // list goes on as `blocks` when the stream stops: one message either way.
 type Stream = {
   partId: string;
+  /** The reply as b wrote it, accumulating: `text` is derived from it, and a link split across two
+   * deltas only becomes a link once the piece that finishes it arrives. */
+  raw?: string;
+  /** The reply as Slack has to receive it this moment: `raw` with links in Slack's own form, cut
+   * where a link or code span is still being written (lib/slack-markdown.ts). */
   text: string;
   ts: string | null;
   sent: number;
@@ -350,6 +356,18 @@ const APPEND_INTERVAL_MS = 1000;
 
 function readyToStream(text: string) {
   return hasRealContent(text) && (text.length >= 200 || /[.!?…:]\s|\n/.test(text));
+}
+
+/**
+ * The event eve posts a reply from, with its text in Slack's own form. eve posts a reply itself when no
+ * stream message is open (the workspace refused streaming, or an update was refused and the partial
+ * deleted), and it sends the part's text as `markdown_text`, so that path gets the same conversion as
+ * every other one (lib/slack-markdown.ts). Anything that isn't reply text passes through untouched.
+ */
+function forEve<T extends { data: { kind: string; value?: unknown } }>(event: T): T {
+  const { value } = event.data;
+  if (event.data.kind !== "text" || typeof value !== "string") return event;
+  return { ...event, data: { ...event.data, value: slackLinks(mentioned(value)) } } as T;
 }
 
 const slackCall = callSlack;
@@ -560,10 +578,11 @@ export const nativeStreaming = defineSlackRenderer({
         // the reply lands under the step list instead of beside it. Any later part with no stream of
         // its own adopts the turn's message the same way, so one turn stays one message.
         if (open?.ts && open.pending) stream = { ...open, partId, pending: false };
-        else if (turn) stream = { partId, text: "", ts: turn.ts, sent: 0, lastAt: 0, native: true, chunks: turn.chunks };
+        else if (turn) stream = { partId, raw: "", text: "", ts: turn.ts, sent: 0, lastAt: 0, native: true, chunks: turn.chunks };
         else
           stream = {
             partId,
+            raw: "",
             text: "",
             ts: null,
             sent: 0,
@@ -573,7 +592,10 @@ export const nativeStreaming = defineSlackRenderer({
           };
       }
       if (!stream) return next();
-      stream.text += mentioned(delta);
+      // The reply as typed, then the Slack-ready view of it: a link is only converted once its
+      // `](url)` has arrived, so what Slack already shows stays the beginning of what it shows next.
+      stream.raw = `${stream.raw ?? stream.text}${mentioned(delta)}`;
+      stream.text = stableSlackText(stream.raw);
       if (!state.bStreamOff && slack.channelId) {
         const call = (op: string, body: unknown) => slackCall((o, b) => slack.request(o, b), op, body);
         const sendStarted = Date.now();
@@ -650,6 +672,7 @@ export const nativeStreaming = defineSlackRenderer({
       ) {
         state.bStream = {
           partId: event.data.partId,
+          raw: "",
           text: "",
           ts: turn.ts,
           sent: 0,
@@ -683,7 +706,7 @@ export const nativeStreaming = defineSlackRenderer({
         if (event.data.kind !== "text" || event.data.phase !== "reply") return next();
         const sendStarted = Date.now();
         try {
-          await next();
+          await next(forEve(event));
           markReply(state.replyClock, sendStarted, true);
         } catch (error) {
           markReply(state.replyClock, sendStarted, false);
@@ -695,7 +718,10 @@ export const nativeStreaming = defineSlackRenderer({
       // The turn's message is finished here: a later model or call event must not open another.
       if (turnMessage) state.bTurn = { ...turn!, closed: true };
       const { slack } = ctx.channel;
-      const text = mentioned(typeof event.data.value === "string" ? event.data.value : stream.text);
+      // The finished reply in full: links become Slack's `<url|text>`, and a link the stream was
+      // still holding back (a half-written `](url)` at the last delta) is here in one piece.
+      const written = typeof event.data.value === "string" ? mentioned(event.data.value) : (stream.raw ?? stream.text);
+      const text = slackLinks(written);
       const streamed = stream.text.slice(0, stream.sent);
       if (!stream.native) {
         const plan = stepPlan(ctx, eventTurnId(event, ctx.view), true);
@@ -708,7 +734,7 @@ export const nativeStreaming = defineSlackRenderer({
         } catch {
           // Too long for one message: drop the partial and let eve post it (as a snippet if needed).
           await slack.request("chat.delete", { channel: slack.channelId, ts: stream.ts }).catch(() => undefined);
-          return next();
+          return next(forEve(event));
         }
         if (event.data.phase !== "reply") await next();
         return;

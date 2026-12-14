@@ -24,7 +24,9 @@ const slack_edit_message = defineTool({
     const { botToken } = connectSlackAdapter("slack/b");
     const token = typeof botToken === "function" ? await botToken() : botToken;
     const method = action === "edit" ? "chat.update" : "chat.delete";
-    const body = action === "edit" ? { channel, ts, markdown_text: text } : { channel, ts };
+    // The same conversion every other Slack post gets, so an edit's links work too.
+    const { slackLinks } = await import("../lib/slack-markdown.js");
+    const body = action === "edit" ? { channel, ts, markdown_text: slackLinks(text) } : { channel, ts };
     const response = await fetch(`https://slack.com/api/${method}`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json; charset=utf-8" },
