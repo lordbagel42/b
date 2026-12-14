@@ -31,6 +31,12 @@ const DEFAULT_DISK = 10;
 // Backstop for a sandbox eve never sees go idle (a keyed tool session, or a crash): Daytona stops its
 // compute by itself and `resume` wakes it again.
 const AUTO_STOP_MINUTES = 60;
+// Archive a sandbox a day after it stops, which frees its disk without losing its files. Left at
+// Daytona's 7-day default, a session whose `onSessionEnd` never ran (a crash, a deploy mid-turn, a
+// retry) holds 10 GiB for a week: 22 of those filled 220 GiB of the org's 300 GiB cap on
+// 2026-12-14 and every new sandbox failed for two hours. A day still covers a session idle
+// overnight, so the morning's first turn wakes a stopped sandbox rather than a cold archive.
+const AUTO_ARCHIVE_MINUTES = 24 * 60;
 
 /** The slice of the Daytona SDK this provider uses, so a test can hand it a fake. */
 export interface DaytonaClient {
@@ -223,8 +229,10 @@ export function daytonaEnvironment(options: DaytonaSandboxOptions = {}) {
             envVars: { ...SANDBOX_AGENT_ENV },
             labels: { app: "b", eve: ctx.kind },
             autoStopInterval: AUTO_STOP_MINUTES,
+            autoArchiveInterval: AUTO_ARCHIVE_MINUTES,
             // A stopped sandbox keeps its files: onSessionIdle stops the compute, and a negative
-            // delete interval is what stops Daytona from throwing that disk away.
+            // delete interval is what stops Daytona from throwing that disk away. The archive
+            // interval above is what frees the disk of one nobody will come back to.
             autoDeleteInterval: -1,
           },
           { timeout: 300 },
