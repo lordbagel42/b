@@ -81,6 +81,67 @@ export async function withMcpClient<T>(
   });
 }
 
+// Connected clients kept between ability replays on a warm instance. Connecting is two round trips
+// (initialize, then initialized) before the call itself, so a replayed "turn off the lights" through
+// Home Assistant's MCP server took about 240 ms instead of 100.
+const IDLE_MS = 4 * 60_000;
+const kept = new Map<McpServerName, { token: string; client: Promise<Client>; used: number }>();
+
+/** Calls one tool on a kept connection, opening it on first use or when its token changed. */
+export async function callMcpTool(server: McpServerName, ctx: ToolCtx, name: string, args: Record<string, unknown>) {
+  const { url, auth } = mcpServers[server];
+  const { token } = await ctx.getToken(auth, { connection: { url }, authKey: server });
+  const open = () => {
+    const client = (async () => {
+      const { Client, StreamableHTTPClientTransport } = await import("@modelcontextprotocol/client");
+      const config: { url: string; protocolVersionDiscovery?: boolean } = mcpServers[server];
+      const c = new Client(
+        { name: "b", version: "1.0.0" },
+        { versionNegotiation: { mode: config.protocolVersionDiscovery === false ? "legacy" : "auto" } },
+      );
+      await c.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
+      return c;
+    })();
+    const entry = { token, client, used: Date.now() };
+    kept.set(server, entry);
+    client.catch(() => kept.get(server) === entry && kept.delete(server));
+    return entry;
+  };
+  const drop = (entry: { client: Promise<Client> }) => {
+    if (kept.get(server) === entry) kept.delete(server);
+    void entry.client.then((c) => c.close()).catch(() => {});
+  };
+  let entry = kept.get(server);
+  if (entry && (entry.token !== token || Date.now() - entry.used > IDLE_MS)) {
+    drop(entry);
+    entry = undefined;
+  }
+  const reused = !!entry;
+  entry ??= open();
+  entry.used = Date.now();
+  const connected = async (e: { client: Promise<Client> }) => {
+    try {
+      return await e.client;
+    } catch (error) {
+      // As in withMcpClient: a rejected sign-in asks the owner to sign in again.
+      if (/\b401\b|unauthorized/i.test(String(error)) && "startAuthorization" in auth)
+        ctx.requireAuth(auth, { connection: { url }, authKey: server });
+      throw error;
+    }
+  };
+  const client = await connected(entry);
+  try {
+    return await client.callTool({ name, arguments: args }, { signal: ctx.abortSignal });
+  } catch (error) {
+    drop(entry);
+    // A server that forgot the session answers 404 before running anything (MCP spec), so one retry
+    // on a fresh connection is safe. Anything else may have run; the caller reports it as unknown.
+    if (reused && /\b404\b/.test(String(error)))
+      return (await connected(open())).callTool({ name, arguments: args }, { signal: ctx.abortSignal });
+    throw error;
+  }
+}
+
 /**
  * Opens a client outside a turn, such as from a schedule, with the grant b holds for its owner. It never
  * starts a sign-in: a server the owner hasn't signed in to yet just fails.

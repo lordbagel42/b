@@ -60,7 +60,8 @@ const stubs: Record<string, string> = {
     export const mcpServers = {home: {}};
     export const withMcpClient = async (_, ctx, fn) => fn({callTool({name}) {
       s.sent.push(name); return {content: 'done'};
-    }});`,
+    }});
+    export const callMcpTool = async (_, ctx, name) => { s.sent.push(name); return {content: 'done'}; };`,
   ai: `
     export const Output = {object: x => x};
     export async function generateText({system}) {

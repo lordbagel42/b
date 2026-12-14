@@ -51,6 +51,17 @@ async function servers() {
 }
 
 function asCall(ran: Ran, known: string[]): AbilityCall | null {
+  // b's own home_assistant tool: an action (service) is one request, saved and replayed like a connection call.
+  if (ran.name === "home_assistant") {
+    const input = ran.input as { action?: unknown; target?: unknown; data?: unknown } | null;
+    if (input?.action !== "service" || typeof input.target !== "string") return null;
+    try {
+      const data = typeof input.data === "string" && input.data.trim() ? JSON.parse(input.data) : {};
+      return { server: "home_assistant", tool: "service", input: { target: input.target, data } };
+    } catch {
+      return null;
+    }
+  }
   const [server, ...rest] = ran.name.split("__");
   const tool = rest.join("__");
   if (!server || !tool || !known.includes(server) || !ran.input || typeof ran.input !== "object") return null;
@@ -164,10 +175,10 @@ export async function learnFromTurn(turn: Turn, signal?: AbortSignal) {
       `b replied: ${turn.replied.slice(0, 1_000)}`,
       "",
       "Calls b made, in order (only connection calls with ok: true can be picked):",
-      ...ran.map(
-        (r, i) =>
-          `[${i}] ${r.name} ok: ${r.ok}${asCall(r, known) ? ` (server ${r.name.split("__")[0]}, tool ${r.name.split("__").slice(1).join("__")})` : " (not a connection call)"}\n  input: ${JSON.stringify(r.input).slice(0, 1_500)}\n  result: ${r.result.slice(0, 600)}`,
-      ),
+      ...ran.map((r, i) => {
+        const call = asCall(r, known);
+        return `[${i}] ${r.name} ok: ${r.ok}${call ? ` (server ${call.server}, tool ${call.tool}, input ${JSON.stringify(call.input).slice(0, 1_500)})` : " (not a connection call)"}\n  input: ${JSON.stringify(r.input).slice(0, 1_500)}\n  result: ${r.result.slice(0, 600)}`;
+      }),
       "",
       "Existing abilities:",
       ...(existing.length

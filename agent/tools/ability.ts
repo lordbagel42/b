@@ -10,7 +10,9 @@ import { isOwner } from "../lib/owner.js";
 // instead of a note search, a tool search, and a guess at the arguments. Parameters fill {{slots}}
 // in the saved calls, so one ability covers on and off, or any brightness.
 
-const SERVERS = Object.keys(mcpServers) as McpServerName[];
+// home_assistant is b's own tool, not a connection: its service action is one direct request to Home
+// Assistant, so it is saved and replayed like an MCP call, and faster than the MCP server's intents.
+const SERVERS = [...(Object.keys(mcpServers) as McpServerName[]), "home_assistant"];
 
 const paramSchema = z.object({
   name: z.string().regex(/^\w+$/),
@@ -63,7 +65,11 @@ growing a duplicate.
         .array(
           z.object({
             server: z.string().describe(`The connection: ${SERVERS.join(", ")}.`),
-            tool: z.string().describe("The MCP tool name without the connection prefix, such as call."),
+            tool: z
+              .string()
+              .describe(
+                'The MCP tool name without the connection prefix, such as call. For home_assistant, "service" with input {target, data}.',
+              ),
             input: z.record(z.string(), z.unknown()).describe("The exact arguments that worked, with {{param}} slots."),
           }),
         )
@@ -137,7 +143,7 @@ growing a duplicate.
     }
 
     if (input.action === "grow") {
-      const unknown = input.run?.find((call) => !SERVERS.includes(call.server as McpServerName));
+      const unknown = input.run?.find((call) => !SERVERS.includes(call.server));
       if (unknown) return { error: `"${unknown.server}" isn't one of your connections (${SERVERS.join(", ")}).` };
       const declared = new Set((input.params ?? []).map((p) => p.name));
       const slots = [...JSON.stringify(input.run ?? []).matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]!);
@@ -201,10 +207,31 @@ const brief = (value: unknown) => {
 type CallResult = { isError?: unknown; structuredContent?: unknown; content?: unknown };
 
 async function send(call: AbilityCall, ctx: ToolContext): Promise<CallResult> {
-  const { withMcpClient } = await import("../lib/mcp-servers.js");
-  return withMcpClient(call.server as McpServerName, ctx, (client) =>
-    client.callTool({ name: call.tool, arguments: call.input }, { signal: ctx.abortSignal }),
-  );
+  if (call.server === "home_assistant") return sendService(call, ctx);
+  const { callMcpTool } = await import("../lib/mcp-servers.js");
+  return callMcpTool(call.server as McpServerName, ctx, call.tool, call.input);
+}
+
+// One Home Assistant action over REST, like the home_assistant tool's service action. Webhook events
+// and texts can be forged, so they don't get to change the house this way either.
+async function sendService(call: AbilityCall, ctx: ToolContext): Promise<CallResult> {
+  const via = String(ctx.session.auth.current?.attributes.via ?? "");
+  if (via === "events" || via === "sms") return { isError: true, content: "A webhook event or a text can't change the house." };
+  const { target, data } = call.input as { target?: string; data?: Record<string, unknown> };
+  const [domain, service] = String(target).split(".");
+  if (call.tool !== "service" || !domain || !service) return { isError: true, content: `Not a Home Assistant action: ${target}` };
+  const { rest } = await import("../lib/home-assistant.js");
+  try {
+    const changed = await rest<{ entity_id: string; state: string }[]>(`/api/services/${domain}/${service}`, {
+      body: data ?? {},
+      signal: ctx.abortSignal,
+    });
+    return { structuredContent: { changed: changed.map((s) => ({ entity_id: s.entity_id, state: s.state })) } };
+  } catch (error) {
+    // Home Assistant answered with an error: nothing ran. A network failure stays a thrown error.
+    if (String((error as Error).message).startsWith("Home Assistant /")) return { isError: true, content: (error as Error).message };
+    throw error;
+  }
 }
 
 async function replay(listed: Ability, args: Record<string, unknown>, ctx: ToolContext) {
