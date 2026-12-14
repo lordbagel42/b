@@ -81,11 +81,12 @@ function viewForTurn(turnId = TURN): SessionView {
 type Sent = { op: string; body: Record<string, any> };
 
 /** A stub Slack that records every call and hands out a new ts for each message it opens. */
-function harness() {
+function harness(rejectAppend = false) {
   const sent: Sent[] = [];
   let messages = 0;
   const request = async (op: string, body: unknown) => {
     sent.push({ op, body: body as Record<string, any> });
+    if (rejectAppend && op === "chat.appendStream") throw new Error("rate limited");
     if (op === "chat.startStream" || op === "chat.postMessage") {
       messages += 1;
       return { ok: true, ts: `1700000000.0002${messages}` };
@@ -116,6 +117,80 @@ function harness() {
     stopped: () => sent.filter((one) => one.op === "chat.stopStream" || one.op === "chat.update"),
   };
 }
+
+test("successive deltas stream the first sentence before completion and keep the same message", async () => {
+  const run = harness();
+  await run.fire("turn.started", {});
+  const part = { partId: "reply", kind: "text", phase: "reply" };
+  for (const delta of ["The disk ", "is fine."]) await run.fire("content.delta", { ...part, delta });
+  assert.equal(run.opened().length, 1);
+  assert.match(JSON.stringify(run.opened()[0].body), /The disk is fine\./);
+  assert.ok(run.state.replyClock.first);
+  for (const delta of [" Next", " check."]) await run.fire("content.delta", { ...part, delta });
+  await run.fire("content.completed", { ...part, value: "The disk is fine. Next check." });
+  assert.equal(run.opened().length, 1);
+  assert.match(JSON.stringify(run.stopped()[0].body), / Next check\./);
+});
+
+test("a decimal point alone doesn't trigger a notification", async () => {
+  const run = harness();
+  const part = { partId: "reply", kind: "text" };
+  await run.fire("content.delta", { ...part, delta: "The total is 12." });
+  assert.equal(run.opened().length, 0);
+  await run.fire("content.delta", { ...part, delta: "50 now!" });
+  assert.equal(run.opened().length, 1);
+});
+
+test("provisional narration leaves the same message and timer available for the answer", async () => {
+  const run = harness();
+  await run.fire("turn.started", {});
+  await run.fire("model.settled", {});
+  const part = { partId: "checking", kind: "text" };
+  for (const delta of ["Let me ", "check. "]) await run.fire("content.delta", { ...part, delta });
+  await run.fire("content.completed", { ...part, phase: "narration", value: "Let me check. " });
+  assert.equal(run.state.replyClock.first, undefined);
+  assert.equal(run.stopped().length, 0);
+  await run.fire("content.completed", { partId: "answer", kind: "text", phase: "reply", value: "All clear." });
+  assert.equal(run.opened().length, 1);
+  assert.equal(run.sent.at(-1)?.body.markdown_text, "All clear.");
+  assert.ok(run.state.replyClock.first);
+});
+
+test("a rejected append waits for completion instead of retrying per token", async () => {
+  const run = harness(true);
+  await run.fire("turn.started", {});
+  await run.fire("model.settled", {});
+  const part = { partId: "answer", kind: "text" };
+  for (const delta of ["Done. ", "All ", "clear."]) await run.fire("content.delta", { ...part, delta });
+  assert.equal(run.sent.filter(({ op }) => op === "chat.appendStream").length, 1);
+  assert.equal(run.state.replyClock.first, undefined);
+  await run.fire("content.completed", { ...part, phase: "reply", value: "Done. All clear." });
+  assert.match(JSON.stringify(run.stopped()[0].body), /Done\. All clear\./);
+});
+
+test("a split mention stays out of the acknowledged prefix", async () => {
+  const run = harness();
+  const part = { partId: "answer", kind: "text" };
+  for (const delta of ["Done. <hn", "a>"]) await run.fire("content.delta", { ...part, delta });
+  await run.fire("content.completed", { ...part, phase: "reply", value: "Done. <hna>" });
+  assert.doesNotMatch(JSON.stringify(run.opened()[0].body), /<hn/);
+  assert.match(JSON.stringify(run.stopped()[0].body), /@hna/);
+});
+
+test("a progress card counts as a reply only when its first text reaches Slack", async () => {
+  for (const deltas of [[], ["The disk ", "is fine. Next"]]) {
+    const run = harness();
+    await run.fire("turn.started", {});
+    await run.fire("model.settled", {});
+    const part = { partId: "reply", kind: "text", phase: "reply" };
+    assert.equal(run.state.replyClock.first, undefined);
+    for (const delta of deltas) await run.fire("content.delta", { ...part, delta });
+    if (deltas.length) assert.ok(run.state.replyClock.first);
+    await run.fire("content.completed", { ...part, value: "The disk is fine. Next check." });
+    assert.ok(run.state.replyClock.first);
+    assert.equal(run.opened().length, 1);
+  }
+});
 
 test("a refresh opens the turn's message and later ones update it, never a second message", async () => {
   const run = harness();
