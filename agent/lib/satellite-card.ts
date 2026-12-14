@@ -1,5 +1,6 @@
-// Slack messages outlive the helper. Only publish fixed activity names and numeric
-// evidence, never a task, command arguments, model text, file contents or log lines.
+// Derive only fixed activity names and numeric evidence from scripts and logs.
+import { machineName } from "./satellite-name.js";
+
 const commands =
   /^(?:npm|pnpm|yarn|bun|make|cargo|go|git|docker|systemctl|journalctl|pytest|python3?|node|tsc|curl|wget|ls|cat|head|tail|rg|grep|find|df|du|ps|uptime|uname|bash|sh|apt|apt-get|pip|uv|tar|cp|mv|mkdir|chmod|rm|echo|printf|pwd|stat|wc|sed|awk|jq|env|cd)$/;
 const actions =
@@ -7,13 +8,18 @@ const actions =
 
 export function commandName(command: unknown) {
   if (typeof command !== "string") return "Shell command";
-  const [program, action, target] = command
-    .trim()
-    .replace(/^sudo\s+/, "")
-    .split(/\s+/, 3);
+  // Skip setup, but don't try to interpret arbitrary shell syntax or print arguments.
+  const lines = command.split(/&&|[;\n]/).map((line) => line.trim());
+  const work = lines.find((line) => line && !/^(?:#|cd\s|set\s+-|export\s)/.test(line)) ?? lines[0];
+  const [program, action, target] = work.replace(/^sudo\s+/, "").split(/\s+/, 3);
   if (!commands.test(program)) return "Shell command";
   if (!actions.test(action)) return program;
   return action === "run" && actions.test(target) ? `${program} run ${target}` : `${program} ${action}`;
+}
+
+export function jobActivity(input: unknown) {
+  const { satellite, command } = (input ?? {}) as { satellite?: unknown; command?: unknown };
+  return `${machineName(typeof satellite === "string" ? satellite : undefined)} · ${commandName(command)}`;
 }
 
 export function activityName(tool: string, input: unknown) {

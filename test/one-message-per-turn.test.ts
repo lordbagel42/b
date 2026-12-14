@@ -13,6 +13,32 @@ process.env.B_SLACK_BOT_USER_ID = "UBOT";
 process.env.HACKCLUB_AI_API_KEY = "offline";
 const { nativeStreaming } = await import("../agent/channels/slack.ts");
 
+test("satellite jobs acknowledge the goal on the card and replace it with the command outcome", () => {
+  const job = {
+    name: "satellite_job",
+    taskId: "job1",
+    callId: "call1",
+    state: "running",
+    input: { satellite: "pi", purpose: "rebuilding the firmware", command: "set -eu\ncd /PRIVATE && make build PRIVATE" },
+  };
+  const render = (calls: unknown[], audience = "private") =>
+    nativeStreaming.taskCard!({ calls, audience } as never, (card) => ({
+      text: card.calls.map((call) => call.name).join(","),
+      blocks: [{ type: "task_card", block_id: "stable" }],
+    }))!;
+  const start = render([job]);
+  assert.equal(start.blocks[0].block_id, "stable");
+  assert.deepEqual(start.blocks[0].text, { type: "plain_text", text: "I’m rebuilding the firmware." });
+  assert.match(start.text, /pi · make build · Running/);
+  assert.doesNotMatch(JSON.stringify(render([job], "public")), /firmware|PRIVATE/);
+  const failed = { ...job, state: "completed", output: { exitCode: 2, stderr: "PRIVATE" } };
+  const mixed = render([failed, { ...job, name: "workers", taskId: "other" }]);
+  assert.match(mixed.text, /Failed: rebuilding the firmware\npi · make build · Exit 2/);
+  assert.match(mixed.text, /\nworkers$/);
+  assert.doesNotMatch(JSON.stringify(mixed), /PRIVATE/);
+  assert.match(render([{ ...failed, output: { exitCode: 0 } }]).text, /Done: rebuilding the firmware/);
+});
+
 const TURN = "turn-1";
 const T0 = Date.UTC(2026, 11, 12, 0, 0, 0);
 const at = (seconds: number) => new Date(T0 + seconds * 1000).toISOString();

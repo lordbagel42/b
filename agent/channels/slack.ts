@@ -16,21 +16,14 @@ import { handleBugReaction } from "../lib/bug-reaction";
 import { handleSaveReaction, handleSaveShortcut } from "../lib/save-reaction";
 import { nameSatelliteField } from "../lib/approval-card";
 import { STALE_CARD_NOTE, staleCard } from "../lib/card-age";
-import {
-  BOT_REPLY_CAP,
-  botUserIdFor,
-  followsThread,
-  postedBySelf,
-  slackSender,
-  trailingBotMessages,
-} from "../lib/bot-thread";
+import { BOT_REPLY_CAP, botUserIdFor, followsThread, postedBySelf, slackSender, trailingBotMessages } from "../lib/bot-thread";
 import { NOTHING_OPEN } from "../lib/call-ends";
 import { db } from "../lib/db";
 import { CONTEXT_LINES, decideReply, replyGateEnabled, type ThreadLine } from "../lib/reply-gate";
 import { hasRealContent } from "../lib/reply-text";
 import { slackLinks, stableSlackText } from "../lib/slack-markdown";
 import { personId, resolveMentions } from "../lib/slack-mentions";
-import { stepsEnabled, turnPlan } from "../lib/steps-card";
+import { satelliteJobStep, stepsEnabled, turnPlan } from "../lib/steps-card";
 import {
   appendReplyText,
   appendSteps,
@@ -501,7 +494,32 @@ export const nativeStreaming = defineSlackRenderer({
   // would just repeat their names.
   taskCard(card, next) {
     const tasks = card.calls.filter((call) => call.taskId !== undefined);
-    return tasks.length > 0 && tasks.every((call) => call.name === "on_satellite") ? null : next(card);
+    const jobs = tasks.filter((call) => call.name === "satellite_job");
+    if (!jobs.length) return tasks.length > 0 && tasks.every((call) => call.name === "on_satellite") ? null : next(card);
+
+    // Put the heads-up in the message itself. Narration before a tool can disappear
+    // into Slack's temporary thread status, and mobile collapses task details.
+    const others = tasks.filter((call) => call.name !== "satellite_job" && call.name !== "on_satellite");
+    const base = next(others.length ? { ...card, calls: others } : card);
+    const lines: string[] = [];
+    // Two blocks per job, leaving room under Slack's 50-block limit for other tasks.
+    const blocks = jobs.slice(-20).flatMap((job) => {
+      const step = satelliteJobStep(job);
+      const purpose = (job.input as { purpose?: unknown } | undefined)?.purpose;
+      const goal =
+        card.audience === "private" && typeof purpose === "string" && purpose.trim() ? purpose.trim() : "running a background job";
+      const running = step.status === "in_progress";
+      const status = step.status === "complete" ? "Done" : job.state === "cancelled" ? "Cancelled" : "Failed";
+      const heading = running ? `I’m ${goal}.` : `${status}: ${goal}`;
+      const detail = `${step.title} · ${step.output ?? "Running"}`;
+      lines.push(heading, detail);
+      return [
+        { type: "section", text: { type: "plain_text", text: heading } },
+        { type: "context", elements: [{ type: "plain_text", text: detail }] },
+      ];
+    });
+    if (others.length && base) return { text: [...lines, base.text].join("\n"), blocks: [...blocks, ...base.blocks] };
+    return { text: lines.join("\n"), blocks: [{ ...blocks[0], block_id: base?.blocks[0]?.block_id }, ...blocks.slice(1)] };
   },
   // eve prints a call's raw input on an approval card and renders an empty string as a literal "". A
   // satellite field the model left empty means b itself, so name it (lib/approval-card.ts).

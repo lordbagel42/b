@@ -13,18 +13,11 @@
 // This file is pure: it builds chunks and blocks, agent/channels/slack.ts does the Slack calls. A
 // turn whose steps can't ride the stream falls back to `blocks` on the final message, so a step
 // never becomes a second message again.
-import {
-  calls,
-  parts,
-  reply,
-  runs,
-  turn,
-  type RunObservation,
-  type SessionView,
-} from "eve/events";
+import { calls, parts, reply, runs, turn, type RunObservation, type SessionView } from "eve/events";
 import type { BlockKitBlock } from "eve/channels/slack";
 
 import { clip, titleFor } from "./step-labels.js";
+import { activityResult, jobActivity } from "./satellite-card.js";
 
 export type StepStatus = "pending" | "in_progress" | "complete" | "error";
 
@@ -98,11 +91,16 @@ export function resultLine(call: StepCall): string | undefined {
   if (output && typeof output === "object" && !Array.isArray(output)) {
     const record = output as Record<string, unknown>;
     if ("exitCode" in record || "stdout" in record || "stderr" in record) {
-      const exitCode =
-        typeof record.exitCode === "number" && Number.isFinite(record.exitCode) ? record.exitCode : undefined;
+      const exitCode = typeof record.exitCode === "number" && Number.isFinite(record.exitCode) ? record.exitCode : undefined;
       const failed = exitCode !== undefined ? exitCode !== 0 : failedState;
       const lastLine = (value: unknown) =>
-        typeof value === "string" ? value.split("\n").map((line) => line.trim()).filter(Boolean).at(-1) : undefined;
+        typeof value === "string"
+          ? value
+              .split("\n")
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .at(-1)
+          : undefined;
       const text = failed ? (lastLine(record.stderr) ?? lastLine(record.stdout)) : (lastLine(record.stdout) ?? lastLine(record.stderr));
       const parts = [head(failed)];
       if (exitCode !== undefined) parts.push(`exit ${exitCode}`);
@@ -159,7 +157,12 @@ export function inputPreview(input: unknown): string | undefined {
 /** The last sentence of a piece of reasoning: what b was about to do with it. */
 function lastSentence(text: string): string {
   const flat = flatten(text);
-  return flat.split(/(?<=[.!?])\s+/).filter(Boolean).at(-1) ?? flat;
+  return (
+    flat
+      .split(/(?<=[.!?])\s+/)
+      .filter(Boolean)
+      .at(-1) ?? flat
+  );
 }
 
 function stepStatus(state: string): StepStatus {
@@ -197,6 +200,7 @@ export function buildSteps(input: {
     });
 
   const callSteps = ordered.map(({ call }): Step => {
+    if (call.name === "satellite_job") return satelliteJobStep(call);
     const step: Step = { id: call.callId, title: titleFor(call), status: stepStatus(call.state) };
     const details = inputPreview(call.input);
     if (details) step.details = details;
@@ -217,6 +221,17 @@ export function buildSteps(input: {
   const replyStatus: StepStatus = input.settled ? (input.failed ? "error" : "complete") : input.replyStarted ? "in_progress" : "pending";
   steps.push({ id: "reply", title: "Responding", status: replyStatus });
   return steps;
+}
+
+// The task card and the reply's step list must agree, including when the workflow
+// completed normally but the command exited nonzero. Neither needs the raw script.
+export function satelliteJobStep(call: StepCall): Step {
+  const step = { id: call.callId, title: jobActivity(call.input), status: stepStatus(call.state) };
+  if (step.status === "in_progress") return step;
+  const result = activityResult(call.state, call.output, call.error);
+  const duration = durationBetween(call.startedAt, call.endedAt);
+  const output = [result.output, duration].filter(Boolean).join(" · ");
+  return { ...step, status: result.failed ? "error" : "complete", output };
 }
 
 function richText(text: string) {
@@ -321,11 +336,7 @@ export function tokenText(tokens: TurnTokens | undefined, options: { live?: bool
 }
 
 /** The collapsed row's text: what the plan block is titled, and what plan_update rewrites. */
-export function planTitle(
-  steps: readonly Step[],
-  timing: { ms: number; running: boolean; failed: boolean },
-  tokens?: TurnTokens,
-): string {
+export function planTitle(steps: readonly Step[], timing: { ms: number; running: boolean; failed: boolean }, tokens?: TurnTokens): string {
   const took = durationText(timing.ms);
   const count = `${steps.length} ${steps.length === 1 ? "step" : "steps"}`;
   const head = timing.running
