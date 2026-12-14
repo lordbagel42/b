@@ -1,14 +1,18 @@
 // What comes with each of the owner's messages from b's memory: note lines and past conversation
 // lines that match it. Hybrid like OpenClaw's memory search: BM25 keywords (lib/relevant.ts) plus
-// embedding similarity, weighted 0.3 / 0.7, so "make it bright in here" can still find the lights
-// note. Embeddings are cached in Postgres by chunk content, so only new or edited lines are embedded.
+// embedding similarity, so "make it bright in here" can still find the lights
+// note. Embeddings are cached in Postgres by chunk content, so only new or edited lines are embedded,
+// and, for scheduled and routine turns only, by query text, because those repeat their prompts word
+// for word. Slack hands off only a short-lived vector, never the message text, to the turn worker.
 //
 // Everything here is bounded: when embeddings or the database are slow or down, the keywords alone
 // carry the turn.
 
 import type { Phrase } from "./abilities.js";
+import { comparePicks, localScores, memoryMode } from "./bge.js";
 import type { Chunk } from "./relevant.js";
 import { isArchived } from "./retire.js";
+import { activeClock } from "./turn-clock.js";
 
 const EMBEDDING_MODEL = "openai/text-embedding-3-small";
 const DIMENSIONS = 1536;
@@ -30,8 +34,10 @@ export async function bounded<T>(task: Promise<T>, signal: AbortSignal): Promise
   }
 }
 
+export const isThanks = (said: string) => /^(?:thanks(?: a lot| so much)?|thank you(?: so much)?|thx|ty)[!.,\s]*$/i.test(said.trim());
+
 export async function skipRecall(said: string, lookup: () => PhraseLookup) {
-  if (/^(?:thanks(?: a lot| so much)?|thank you(?: so much)?|thx|ty)[!.,\s]*$/i.test(said.trim())) return true;
+  if (isThanks(said)) return true;
   return !!(await bounded(lookup(), AbortSignal.timeout(150)).catch(() => null));
 }
 
@@ -46,10 +52,10 @@ export function recallDepth(query: string) {
   if (query.length <= 100 && command.test(query.trim())) return { limit: 4, budget: 2_000, past: 0 };
   return { limit: 8, budget: 4_000, past: 3 };
 }
-const VECTOR_WEIGHT = 0.7;
-// text-embedding-3-small puts related note lines at 0.36 to 0.53 cosine and unrelated ones under
-// 0.25 (measured on b's notes, 2026-12-10), so a related line clears this on meaning alone.
-const MIN_SCORE = 0.24;
+// Similarity scales differ. Calibrated separately on paraphrases with competing notes.
+const MIN_SCORE = { openai: 0.27, bge: 0.47 };
+// A weaker BGE hit can support recall if the provider fails, but shouldn't replace it.
+const BGE_PRIMARY_MIN = 0.6;
 // Cache-fill slices: embed at most this many values, or this many characters of chunk text,
 // per embedMany call, and insert the slice before starting the next (see similarity).
 const SLICE_VALUES = 32;
@@ -88,11 +94,22 @@ create table if not exists memory_chunk (
   id text primary key,
   embedding vector(${DIMENSIONS}) not null,
   created_at timestamptz not null default now()
+);
+create table if not exists memory_query (
+  id text primary key,
+  embedding vector(${DIMENSIONS}) not null,
+  created_at timestamptz not null default now()
 );`;
 
 async function chunkId(chunk: Chunk) {
   const { createHash } = await import("node:crypto");
   return createHash("sha256").update(`${chunk.path}\0${chunk.heading}\0${chunk.text}`).digest("hex").slice(0, 32);
+}
+
+// Keyed by model too, so changing EMBEDDING_MODEL can never score against another model's vectors.
+async function queryId(query: string) {
+  const { createHash } = await import("node:crypto");
+  return createHash("sha256").update(`${EMBEDDING_MODEL}\0${query}`).digest("hex").slice(0, 32);
 }
 
 const asText = (chunk: Chunk) => `${chunk.path}${chunk.heading ? ` › ${chunk.heading}` : ""}: ${chunk.text}`;
@@ -108,7 +125,7 @@ const pastText = (said: string, limit: number) =>
     : said;
 // Round to 6 decimals: full precision numbers make a 1536 dim vector about 12 KB of text,
 // so a slice insert carries hundreds of KB of parameter. The column is float4 (about 7
-// significant digits) and MIN_SCORE is 0.24, so this loses nothing in practice.
+// significant digits), so this loses nothing in practice.
 const asVector = (values: number[]) => `[${values.map((value) => value.toFixed(6)).join(",")}]`;
 
 /** Phase durations in ms, filled in as each phase settles; read by the memory_recall log line. */
@@ -125,20 +142,135 @@ type PendingSlice = { id?: string; text: string }[];
  * attaching a settle handler here means a caller that never awaits it (a known phrase skips
  * vectors, or recall fails first) neither records a missing phase nor surfaces an unhandled
  * rejection, while awaiting the promise itself still throws on failure.
+ *
+ * With opts.cache (background turns only: scheduled and routine prompts repeat word for word, a
+ * person's messages essentially never do), the embedding call and a memory_query lookup start
+ * together and the first vector wins: a hit cancels the call, a miss or a failed lookup just waits
+ * for it, and a fresh vector is stored for next time. `phases.cached` marks a hit. Slack instead
+ * checks a short-lived handoff from the inbound webhook (`phases.slackWarm`).
+ *
+ * With opts.turn, an embedding the model resolver already started for this turn and this exact
+ * text (prestartQueryEmbedding) is used instead of starting another; `phases.early` is its head start.
  */
-export function startQueryEmbedding(query: string, signal: AbortSignal, phases?: RecallPhases): QueryEmbedding {
+export function startQueryEmbedding(
+  query: string,
+  signal: AbortSignal,
+  phases?: RecallPhases,
+  opts?: { cache?: boolean; turn?: string; slack?: boolean },
+): QueryEmbedding {
   const startedAt = Date.now();
   const settled = () => {
     if (phases) phases.embed = Date.now() - startedAt;
   };
+  const clock = opts?.turn ? activeClock(opts.turn) : undefined;
+  const early = clock?.embedding;
+  if (clock && early?.query === query) {
+    delete clock.embedding;
+    if (phases) phases.early = startedAt - early.startedAt;
+    // The webhook may have finished between the resolver's cache miss and recall.
+    const pending =
+      opts?.slack && early.phases.slackMiss && early.phases.embed === undefined
+        ? Promise.race([
+            early.promise,
+            slackVector(query).then((vector) => {
+              if (vector && phases) phases.slackWarm = 1;
+              return vector ?? early.promise;
+            }),
+          ])
+        : early.promise;
+    const promise = bounded(pending, signal).then((vector) => {
+      if (phases && early.phases.slackWarm) phases.slackWarm = 1;
+      return vector;
+    });
+    promise.then(settled, settled);
+    return promise;
+  }
   const promise = (async () => {
-    const { embedMany } = await import("ai");
-    const signalWithTimeout = AbortSignal.any([signal, AbortSignal.timeout(VECTOR_TIMEOUT_MS)]);
-    const { embeddings } = await embedMany({ model: EMBEDDING_MODEL, values: [query], abortSignal: signalWithTimeout });
-    return embeddings[0]!;
+    if (opts?.slack) {
+      const vector = await slackVector(query);
+      if (vector) {
+        if (phases) phases.slackWarm = 1;
+        return vector;
+      }
+      if (phases) phases.slackMiss = 1;
+    }
+    if (!opts?.cache) return embedQuery(query, signal);
+    const id = await queryId(query);
+    const cancel = new AbortController();
+    const fresh = embedQuery(query, AbortSignal.any([signal, cancel.signal]));
+    const cached = (async () => {
+      const { db } = await import("./db.js");
+      const pool = await db("memory-chunks", SCHEMA);
+      const { rows } = await pool.query(`select embedding::text as embedding from memory_query where id = $1`, [id]);
+      return rows[0] ? (JSON.parse(rows[0].embedding as string) as number[]) : null;
+    })().catch(() => null);
+    const fromFresh = fresh.then((vector) => ({ vector, hit: false }));
+    const fromCache = cached.then((vector) => (vector ? { vector, hit: true } : fromFresh));
+    // A failed call still lets a hit answer; with no hit either, its error is what the caller sees.
+    const { vector, hit } = await Promise.race([fromCache, fromFresh.catch(() => fromCache)]);
+    if (hit) {
+      cancel.abort();
+      if (phases) phases.cached = 1;
+    } else {
+      void (async () => {
+        const { db } = await import("./db.js");
+        const pool = await db("memory-chunks", SCHEMA);
+        await pool.query(`insert into memory_query (id, embedding) values ($1, $2::vector) on conflict (id) do nothing`, [
+          id,
+          asVector(vector),
+        ]);
+      })().catch(() => {});
+    }
+    return vector;
   })();
   promise.then(settled, settled);
   return promise;
+}
+
+async function embedQuery(query: string, signal: AbortSignal) {
+  const { embedMany } = await import("ai");
+  const abortSignal = AbortSignal.any([signal, AbortSignal.timeout(VECTOR_TIMEOUT_MS)]);
+  const { embeddings } = await embedMany({ model: EMBEDDING_MODEL, values: [query], abortSignal });
+  return embeddings[0]!;
+}
+
+// On the same worker, join the in-flight call rather than sending the same query twice.
+const slackPending = new Map<string, QueryEmbedding>();
+
+// The webhook and the workflow may run on different workers. Don't put personal queries in
+// memory_query: the regional handoff expires in seconds, keyed by model and exact text hash.
+export async function warmSlackEmbedding(query: string) {
+  if (!query || (await skipRecall(query, () => startPhraseLookup(query)))) return;
+  const id = await queryId(query);
+  if (slackPending.has(id)) return;
+  const pending = embedQuery(query, new AbortController().signal);
+  slackPending.set(id, pending);
+  try {
+    const [vector, { getCache }] = await Promise.all([pending, import("@vercel/functions")]);
+    await getCache({ namespace: "slack-embedding" }).set(id, vector, { ttl: 30, name: "" });
+  } finally {
+    slackPending.delete(id);
+  }
+}
+
+async function slackVector(query: string) {
+  const id = await queryId(query);
+  const pending = slackPending.get(id);
+  if (pending) return pending.catch(() => null);
+  const read = async () => {
+    const { getCache } = await import("@vercel/functions");
+    const vector = await getCache({ namespace: "slack-embedding" }).get(id);
+    return Array.isArray(vector) ? (vector as number[]) : null;
+  };
+  return bounded(read(), AbortSignal.timeout(20)).catch(() => null);
+}
+
+export function prestartQueryEmbedding(turn: string, query: string, slack = false) {
+  const clock = activeClock(turn);
+  if (!clock || clock.embedding || clock.recallStart !== undefined) return;
+  const phases: RecallPhases = {};
+  const promise = startQueryEmbedding(query, new AbortController().signal, phases, { slack });
+  clock.embedding = { query, startedAt: Date.now(), promise, phases };
 }
 
 /** Starts the ability-phrase lookup now, for the same reason; see startQueryEmbedding. */
@@ -199,7 +331,7 @@ async function similarity(
   fill.missing = missing.length;
   // Embed missing chunks in bounded slices (SLICE_VALUES values / SLICE_CHARS of text),
   // inserting each slice before any next one starts. A slice that lands stays landed, so
-  // the fill converges slice by slice over later turns; a chunk not yet cached scores 0.
+  // the fill converges slice by slice over later turns; uncached chunks use keywords.
   // With no pre-started query embedding, the query rides in the first slice.
   const hadQueryVector = !!queryVector;
   const pending: PendingSlice = [
@@ -254,7 +386,7 @@ async function similarity(
   // the memory_fill lines are how convergence (or its absence) shows up in the logs.
   const startBackgroundFill = (current: PendingSlice) => {
     const startedAt = Date.now();
-    void (async () => {
+    return (async () => {
       try {
         await embedSlice(current, AbortSignal.timeout(FILL_TIMEOUT_MS), fill);
         console.log("memory_fill " + JSON.stringify({ missing: fill.missing, inserted: fill.inserted, ms: Date.now() - startedAt }));
@@ -288,9 +420,10 @@ async function similarity(
     [asVector(queryVector!), unique.map(([id]) => id)],
   );
   const sim = new Map(near.map((r) => [r.id as string, Number(r.sim)]));
-  const scores = ids.map((id) => sim.get(id) ?? 0);
-  // Scoring is done, so starting the background slice now cannot change these scores: a
-  // chunk it is about to embed still scored 0 this turn. On the no query vector path the
+  // Distinguish a new note from one the index scored below the nearest 40.
+  const scores = ids.map((id) => sim.get(id) ?? (have.has(id) ? 0 : null));
+  // Scoring is done, so starting the background slice cannot change this turn's scores.
+  // On the no query vector path the
   // next slice keeps the reserve semantics it had in the loop (not started on an aborted
   // signal or this close to the deadline); the background slice itself never sees the
   // turn signal either way. Silent when nothing is missing, because then there is no slice.
@@ -305,20 +438,62 @@ async function similarity(
 export async function matchNotes(
   query: string,
   all: Chunk[],
-  opts: { vectors: boolean; signal: AbortSignal; queryEmbedding?: QueryEmbedding; phases?: RecallPhases },
+  opts: { vectors: boolean; signal: AbortSignal; queryEmbedding?: QueryEmbedding; phases?: RecallPhases; app?: string },
 ) {
-  const { bm25, pick } = await import("./relevant.js");
+  const { bm25, pick, words } = await import("./relevant.js");
   const keyword = bm25(query, all);
+  const { limit, budget } = recallDepth(query);
+  const mode = memoryMode(opts.app);
+  const identifiers = words(query).filter((word) => /[a-z0-9][._-][a-z0-9]|[a-z]\d|\d[a-z]/.test(word));
+  const rank = (scores: (number | null)[], model: keyof typeof MIN_SCORE) => {
+    const combined = scores.map((score, i) => {
+      // Don't let a near-identical hostname or device ID displace the literal match.
+      const exact = identifiers.length && words(all[i].text).some((word) => identifiers.includes(word));
+      const lexical = keywordWeight(keyword[i]);
+      // A freshly written fact must be discoverable before its background embedding lands.
+      // Adding generic keyword overlap to BGE favored distractors over paraphrases.
+      const relevance = score === null ? lexical : model === "bge" ? score : 0.9 * score + 0.1 * lexical;
+      return relevance + (exact ? MIN_SCORE[model] : 0);
+    });
+    return pick(all, combined, { limit, budget, min: MIN_SCORE[model] });
+  };
+  const local = async (stop: AbortSignal) => {
+    const ids = await Promise.all(all.map(chunkId));
+    const scores = await localScores(query, ids, all.map(asText), stop);
+    return scores && { picked: rank(scores, "bge"), confident: scores.some((score) => score >= BGE_PRIMARY_MIN) };
+  };
   const signal = AbortSignal.any([opts.signal, AbortSignal.timeout(VECTOR_TIMEOUT_MS)]);
-  const deadlineAt = Date.now() + VECTOR_TIMEOUT_MS;
+  const vectorStartedAt = Date.now();
+  const deadlineAt = vectorStartedAt + VECTOR_TIMEOUT_MS;
   const fill: FillProgress = { missing: 0, embedded: 0, inserted: 0, chars: 0 };
-  let vector: number[] | null = null;
+  let vector: (number | null)[] | null = null;
+  let backup: Chunk[] | undefined;
   if (opts.vectors) {
-    const vectorStartedAt = Date.now();
     try {
+      const adaptive = mode === "bge" && all.length > 0;
+      const remoteSignal = adaptive ? AbortSignal.timeout(VECTOR_TIMEOUT_MS) : signal;
+      const queryEmbedding =
+        opts.queryEmbedding ??
+        (adaptive ? startQueryEmbedding(query, remoteSignal, opts.phases, { slack: opts.app === "slack" }) : undefined);
+      if (adaptive) {
+        const stop = AbortSignal.any([signal, AbortSignal.timeout(400)]);
+        const candidate = await bounded(local(stop), stop).catch(() => null);
+        if (opts.phases) opts.phases.bge = candidate?.confident ? 1 : 0;
+        if (candidate?.confident && candidate.picked.length) {
+          const { waitUntil } = await import("@vercel/functions");
+          const shadow = async () => {
+            const result = await bounded(similarity(query, all, remoteSignal, { queryEmbedding }), remoteSignal);
+            comparePicks(rank(result.scores, "openai"), candidate.picked, Date.now() - vectorStartedAt, true);
+            await result.background?.();
+          };
+          waitUntil(shadow().catch(() => console.warn("memory_bge OpenAI comparison failed")));
+          return { picked: candidate.picked, hybrid: true };
+        }
+        backup = candidate?.picked;
+      }
       const result = await bounded(
         similarity(query, all, signal, {
-          queryEmbedding: opts.queryEmbedding,
+          queryEmbedding,
           phases: opts.phases,
           deadlineAt,
           fill,
@@ -335,15 +510,19 @@ export async function matchNotes(
         ),
       );
       vector = result?.scores ?? null;
-      result?.background?.();
+      if (result?.background) {
+        const { waitUntil } = await import("@vercel/functions");
+        waitUntil(result.background());
+      }
     } finally {
       if (opts.phases) opts.phases.vector = Date.now() - vectorStartedAt;
     }
   }
-  const { limit, budget } = recallDepth(query);
+  if (!vector && backup?.length) return { picked: backup, hybrid: true };
   if (!vector) return { picked: pick(all, keyword, { limit, budget, min: 0 }), hybrid: false };
-  const scores = all.map((_, i) => VECTOR_WEIGHT * vector[i]! + (1 - VECTOR_WEIGHT) * keywordWeight(keyword[i]!));
-  return { picked: pick(all, scores, { limit, budget, min: MIN_SCORE }), hybrid: true };
+  const picked = rank(vector, "openai");
+  if (backup) comparePicks(picked, backup, Date.now() - vectorStartedAt, false);
+  return { picked, hybrid: true };
 }
 
 // when the dream findings are stable, relevantFor could inject an entry from a curated index (path:line
@@ -359,6 +538,7 @@ export async function relevantFor(
   notes: { path: string; content: string }[],
   opts: {
     sessionId: string;
+    app?: string;
     signal: AbortSignal;
     queryEmbedding?: QueryEmbedding;
     phraseLookup?: PhraseLookup;
@@ -410,7 +590,13 @@ export async function relevantFor(
     }
   })();
   const [{ picked, hybrid }, past, reachResult] = await Promise.all([
-    matchNotes(said, all, { vectors: !known, signal: opts.signal, queryEmbedding: opts.queryEmbedding, phases: opts.phases }),
+    matchNotes(said, all, {
+      vectors: !known,
+      signal: opts.signal,
+      queryEmbedding: opts.queryEmbedding,
+      phases: opts.phases,
+      app: opts.app,
+    }),
     pastPromise,
     reachPromise,
   ]);

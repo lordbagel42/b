@@ -3,11 +3,26 @@ import { defineDynamic } from "eve/models";
 import { isScheduleAuth } from "eve/schedules";
 
 import { warmSoul } from "./instructions/soul.js";
+import { memoryMode, warmBge } from "./lib/bge.js";
 import { contextBudget } from "./lib/context-budget.js";
 import { fireworksCacheProviderOptions } from "./lib/fireworks-cache.js";
 import { createUltrafastFallbackModel } from "./lib/model-fallback.js";
-import { clearDemotion, demoteSession, getDemotionExpiry, noteTtftTrip, rememberedUltrafastOn, rememberUltrafastSwitch, rootSessionId, selectModel, ultrafastOffUntilFromEnv, ultrafastSwitch } from "./lib/model-selection.js";
-import { offsetMs } from "./lib/turn-clock.js";
+import {
+  clearDemotion,
+  demoteSession,
+  getDemotionExpiry,
+  noteTtftTrip,
+  rememberedUltrafastOn,
+  rememberUltrafastSwitch,
+  rootSessionId,
+  selectModel,
+  ultrafastOffUntilFromEnv,
+  ultrafastSwitch,
+} from "./lib/model-selection.js";
+import { isOwner } from "./lib/owner.js";
+import { isThanks, prestartQueryEmbedding } from "./lib/recall.js";
+import { saidIn } from "./lib/said.js";
+import { offsetMs, setWorkload } from "./lib/turn-clock.js";
 
 // DeepSeek V4.1 Flash reads images too and reasons far less than GLM-5.3-Flash, so replies come back faster.
 // It is the non-ultrafast model: what background workers always run, what an explicit
@@ -110,6 +125,16 @@ export default defineAgent({
       sessionId = ctx.session?.id;
       turnId = ctx.turn?.id ?? undefined;
       at = sessionId && turnId ? offsetMs(sessionId, turnId) : undefined;
+      if (sessionId && turnId && at !== undefined) {
+        const caller = ctx.session.auth.current;
+        const source = String(caller?.attributes.via ?? caller?.authenticator);
+        const workload = isScheduleAuth(caller)
+          ? `schedule:${ctx.session.schedule?.definition ?? "unknown"}`
+          : ["slack", "whatsapp", "imessage", "sms", "voice", "worker", "worker-report", "routine", "events", "mcp"].includes(source)
+            ? source
+            : "other";
+        setWorkload(sessionId, turnId, workload);
+      }
     } catch {
       // The turn matters more than the timing line.
     }
@@ -156,12 +181,26 @@ export default defineAgent({
     // landing in the gap before the first model call (a trace shows a 187 ms read at +1.9 s, after
     // recall was done). A warm turn returns the cached text and makes no request at all.
     void warmSoul().catch(() => undefined);
+    // The turn clock ends at the first model call. Don't re-embed on every tool step.
+    const caller = ctx.session.auth.current;
+    if (
+      at !== undefined &&
+      ctx.turn &&
+      caller &&
+      isOwner(caller) &&
+      !["worker-report", "events", "routine"].includes(String(caller.attributes.via))
+    ) {
+      const said = saidIn(ctx.turn.input);
+      if (said && !isThanks(said)) {
+        const mode = memoryMode(String(caller.attributes.via ?? caller.authenticator));
+        warmBge(mode);
+        prestartQueryEmbedding(`${ctx.session.id}:${ctx.turn.id}`, said, caller.authenticator === "slack" && !caller.attributes.via);
+      }
+    }
     const messages = await ctx.messages();
     const toolCalls = (from: typeof messages) =>
       from.flatMap((message) =>
-        message.role === "assistant" && Array.isArray(message.content)
-          ? message.content.filter((part) => part.type === "tool-call")
-          : [],
+        message.role === "assistant" && Array.isArray(message.content) ? message.content.filter((part) => part.type === "tool-call") : [],
       );
     const turn = toolCalls(messages.slice(messages.map((message) => message.role).lastIndexOf("user") + 1));
     const needsThought = turn.some((call) => call.toolName === "think") || turn.length >= 3;
@@ -179,12 +218,7 @@ export default defineAgent({
     const reasoning = needsThought ? "provider-default" : "none";
     mark("messages");
     if (!decision.ultrafast) {
-      logSelect(
-        "deepseek",
-        decision.reason === "off-until" && offUntil !== undefined
-          ? { ultrafast: "off-until", offUntil }
-          : undefined,
-      );
+      logSelect("deepseek", decision.reason === "off-until" && offUntil !== undefined ? { ultrafast: "off-until", offUntil } : undefined);
       return { model, reasoning };
     }
     const providerOptions = fireworksCacheProviderOptions(ctx.session);
@@ -200,9 +234,7 @@ export default defineAgent({
         // `now` for both calls keeps the pin's expiry identical either way.
         const now = Date.now();
         if (reason === "error" || noteTtftTrip(rootId, now)) demoteSession(rootId, now);
-        console.log(
-          `model_fallback ${JSON.stringify({ reason, stage, primary, fallback, session: rootId, budgetMs, elapsedMs })}`,
-        );
+        console.log(`model_fallback ${JSON.stringify({ reason, stage, primary, fallback, session: rootId, budgetMs, elapsedMs })}`);
       },
     });
     mark("wrap");

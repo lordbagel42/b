@@ -3,7 +3,9 @@ import { isScheduleAuth } from "eve/schedules";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 import type { Phrase } from "../lib/abilities";
+import { memoryMode, warmBge } from "../lib/bge";
 import type { QueryEmbedding, RecallPhases } from "../lib/recall";
+import { applyEdits, editInput } from "../lib/memory-edit";
 import * as repo from "../lib/memory-repo";
 import { rememberPersonName } from "../lib/slack-mentions";
 import { isOwner } from "../lib/owner";
@@ -38,9 +40,7 @@ function turnLines(messages: readonly Message[], turn: { id: string; input: read
 function turnText(messages: readonly Message[], turn: { id: string; input: readonly unknown[] }) {
   let start = messages.findIndex((m) => m.metadata?.["eve.turn"] === turn.id);
   if (start < 0) start = Math.max(0, messages.lastIndexOf(turn.input[0] as Message));
-  const kept = messages
-    .slice(start)
-    .filter((m) => m.role === "assistant" || m.role === "tool");
+  const kept = messages.slice(start).filter((m) => m.role === "assistant" || m.role === "tool");
   // Escaped newlines would glue an "n" onto the next word and hide a repeated phrase.
   return JSON.stringify(kept)
     .replace(/\\[nrt]/g, " ")
@@ -205,6 +205,7 @@ async function relevantNotes(
   const notes = await timedPhase(opts.phases, "folderRead", () => repo.readListed(searchable, signal));
   return relevantFor(said, notes, {
     sessionId,
+    app: opts.app,
     signal,
     queryEmbedding: opts.queryEmbedding,
     phraseLookup: opts.phraseLookup,
@@ -342,7 +343,17 @@ async function recall(
     // Leave room for keyword results when optional network work runs out of time.
     const optional = AbortSignal.any([signal, AbortSignal.timeout(privateApp === "voice" ? 550 : 4_000)]);
     const filesPromise = timedPhase(phases, "listFiles", () => repo.listFiles(signal));
-    const queryEmbedding = said ? startQueryEmbedding(said, optional, phases) : undefined;
+    // Only background turns (scheduled: no app; routines) repeat their text, so only they use the query cache.
+    const mode = memoryMode(app);
+    if (said) warmBge(mode);
+    // The OpenAI shadow can finish after the foreground recall budget expires.
+    const queryEmbedding = said
+      ? startQueryEmbedding(said, mode === "bge" ? AbortSignal.timeout(2500) : optional, phases, {
+          cache: app === undefined || app === "routine",
+          slack: app === "slack",
+          turn: turnId && `${sessionId}:${turnId}`,
+        })
+      : undefined;
     const phraseLookup = Promise.resolve(null); // eligible shortcuts were checked before listing
     const files = await bounded(filesPromise, signal);
     // SOUL.md loads separately, as identity (agent/instructions/soul.ts).
@@ -355,10 +366,9 @@ async function recall(
         signal,
       ),
       said
-        ? bounded(
-            relevantNotes(said, files, sessionId, optional, { queryEmbedding, phraseLookup, phases, turnId, app }),
-            signal,
-          ).catch((error) => `Matching notes couldn't load: ${(error as Error).message}`)
+        ? bounded(relevantNotes(said, files, sessionId, optional, { queryEmbedding, phraseLookup, phases, turnId, app }), signal).catch(
+            (error) => `Matching notes couldn't load: ${(error as Error).message}`,
+          )
         : "No matching notes for this message.",
       said || guest
         ? bounded(
@@ -439,16 +449,7 @@ const provider = defineMemoryProvider({
             : null;
         const space = ctx.conversation?.space?.id ?? "";
         const oneOnOne = app !== "slack" || /^slack:[^:]+:D/.test(space);
-        const messages = await recall(
-          signal,
-          said,
-          ctx.session.id,
-          guest,
-          ctx.turn?.id,
-          oneOnOne ? app : undefined,
-          plain,
-          appOf(caller),
-        );
+        const messages = await recall(signal, said, ctx.session.id, guest, ctx.turn?.id, oneOnOne ? app : undefined, plain, appOf(caller));
         if (!messages) return { messages: cleared("Recall skipped for this turn.") };
         // In a long session SOUL.md sits under hundreds of thousands of tokens of tool output and
         // reports, and replies drift into a flat assistant register. Its voice section rides along
@@ -639,25 +640,15 @@ const provider = defineMemoryProvider({
       }),
 
       edit: defineTool({
-        description: "Replace one exact, unique piece of text in a memory file; one commit. Read the file first.",
-        inputSchema: z.object({
-          path: z.string().min(1),
-          old: z.string().min(1).describe("Exact text to replace; must appear exactly once"),
-          new: z.string().describe("Replacement text; empty to delete"),
-          why: z.string().min(1).max(200),
-        }),
-        async execute({ path, old, new: replacement, why }, call) {
+        description:
+          "Replace exact, unique pieces of text in a memory file; one commit. Read the file first. " +
+          "For several changes to one file, pass the rest in edits instead of making more edit calls.",
+        inputSchema: editInput,
+        async execute({ path, old, new: replacement, edits = [], why }, call) {
           const file = await repo.readFile(path, call.abortSignal);
           if (!file) throw new Error(`${path} doesn't exist.`);
-          const count = file.content.split(old).length - 1;
-          if (count !== 1) throw new Error(`The text appears ${count} times in ${path}; it must appear exactly once.`);
-          return repo.writeFile(
-            path,
-            file.content.replace(old, () => replacement),
-            commitMessage(why),
-            file.sha,
-            call.abortSignal,
-          );
+          const content = applyEdits(path, file.content, [{ old, new: replacement }, ...edits]);
+          return repo.writeFile(path, content, commitMessage(why), file.sha, call.abortSignal);
         },
       }),
 

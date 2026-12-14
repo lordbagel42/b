@@ -13,6 +13,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 type StubConfig = {
+  bge?: number[];
   reach?: { sessions: number; latest: string | null };
   // Every requested chunk id is already in memory_chunk, with this embedding.
   haveAll?: boolean;
@@ -30,9 +31,10 @@ type StubState = {
   embedCalls: string[][];
   inserts: string[][];
   cache: Map<string, number[]>;
+  queries: Map<string, number[]>;
 };
 
-const state: StubState = { cfg: {}, embedCalls: [], inserts: [], cache: new Map() };
+const state: StubState = { cfg: {}, embedCalls: [], inserts: [], cache: new Map(), queries: new Map() };
 (globalThis as any).__recallStub = state;
 
 function resetStub(cfg: StubConfig = {}) {
@@ -40,6 +42,7 @@ function resetStub(cfg: StubConfig = {}) {
   state.embedCalls.length = 0;
   state.inserts.length = 0;
   state.cache.clear();
+  state.queries.clear();
 }
 
 const aiStubSource = `
@@ -70,6 +73,18 @@ export async function db() {
   const s = globalThis.__recallStub;
   return {
     async query(sql, params = []) {
+      if (sql.includes("from memory_bge_base_v15")) {
+        const ids = params.at(-1);
+        return { rows: ids.map((id, i) => ({ id, score: s.cfg.bge[i] })) };
+      }
+      if (sql.includes("insert into memory_query")) {
+        s.queries.set(params[0], parseVector(params[1]));
+        return { rows: [] };
+      }
+      if (sql.includes("from memory_query")) {
+        const hit = s.queries.get(params[0]);
+        return { rows: hit ? [{ embedding: JSON.stringify(hit) }] : [] };
+      }
       if (sql.includes("insert into memory_chunk")) {
         const ids = params[0];
         const vectors = params[1];
@@ -107,12 +122,17 @@ export async function reach() {
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith("/bge-base-v1.5/runtime.mjs")) return { url: "recall-test:bge", shortCircuit: true };
     if (specifier === "ai") return { url: "recall-test:ai", shortCircuit: true };
     if (/(^|\/)db\.(js|ts)$/.test(specifier)) return { url: "recall-test:db", shortCircuit: true };
     if (/(^|\/)transcripts\.(js|ts)$/.test(specifier)) return { url: "recall-test:transcripts", shortCircuit: true };
     return nextResolve(specifier, context);
   },
   load(url, context, nextLoad) {
+    if (url === "recall-test:bge") {
+      const source = `export let ready = false; export async function embed() { return [1, 0]; } export function warm() { ready = true; }`;
+      return { format: "module", source, shortCircuit: true };
+    }
     if (url === "recall-test:ai") return { format: "module", source: aiStubSource, shortCircuit: true };
     if (url === "recall-test:db") return { format: "module", source: dbStubSource, shortCircuit: true };
     if (url === "recall-test:transcripts") return { format: "module", source: transcriptsStubSource, shortCircuit: true };
@@ -120,7 +140,88 @@ registerHooks({
   },
 });
 
-const { matchNotes, relevantFor, skipRecall, recallBudget, recallDepth } = await import("../agent/lib/recall.ts");
+const { matchNotes, relevantFor, skipRecall, recallBudget, recallDepth, startQueryEmbedding, prestartQueryEmbedding } =
+  await import("../agent/lib/recall.ts");
+
+const settle = async (done: () => boolean) => {
+  for (let i = 0; i < 50 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 1));
+};
+
+test("a repeated background query is answered by its stored vector while the embedding call hangs; another query is not", async () => {
+  resetStub({ embedding: [0, 1] });
+  const signal = new AbortController().signal;
+  assert.deepEqual(await startQueryEmbedding("make it bright in here", signal, {}, { cache: true }), [0, 1]);
+  await settle(() => state.queries.size > 0);
+  assert.equal(state.queries.size, 1);
+
+  // From here every embedding call hangs and would answer [1, 0], so only the stored vector can answer [0, 1].
+  state.cfg = { embedding: [1, 0], waitOnEmbedCall: 2, embedGate: new Promise(() => {}) };
+  const phases: Record<string, number> = {};
+  assert.deepEqual(await startQueryEmbedding("make it bright in here", signal, phases, { cache: true }), [0, 1]);
+  assert.equal(phases.cached, 1);
+
+  state.cfg = { embedding: [1, 0] };
+  const other: Record<string, number> = {};
+  assert.deepEqual(await startQueryEmbedding("turn off the porch lights", signal, other, { cache: true }), [1, 0]);
+  assert.equal(other.cached, undefined);
+  await settle(() => state.queries.size > 1);
+});
+
+test("without the cache option a query is neither looked up nor stored, even when a stored vector exists", async () => {
+  resetStub({ embedding: [1, 0] });
+  state.queries.set("anything", [0, 1]);
+  const phases: Record<string, number> = {};
+  assert.deepEqual(await startQueryEmbedding("make it bright in here", new AbortController().signal, phases), [1, 0]);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual([...state.queries.keys()], ["anything"]);
+  assert.equal(phases.cached, undefined);
+});
+
+test("Slack hands off only the exact query vector, even when recall runs without the resolver's clock", async () => {
+  const { warmSlackEmbedding } = await import("../agent/lib/recall.ts");
+  const { beginTurn, endTurn } = await import("../agent/lib/turn-clock.ts");
+  resetStub({ embedding: [0, 1] });
+  const query = "Where did the garden tools go?";
+  await warmSlackEmbedding("thanks!");
+  await warmSlackEmbedding(query);
+  assert.deepEqual(state.embedCalls, [[query]]);
+  state.cfg = { embedding: [1, 0] };
+  const signal = new AbortController().signal;
+  const phases: Record<string, number> = {};
+  beginTurn("s", "t");
+  prestartQueryEmbedding("s:t", query, true);
+  assert.deepEqual(await startQueryEmbedding(query, signal, phases, { turn: "s:t", slack: true }), [0, 1]);
+  endTurn("s", "t");
+  assert.equal(phases.slackWarm, 1);
+  assert.deepEqual(await startQueryEmbedding(query, signal, {}, { slack: true }), [0, 1]);
+  assert.deepEqual(await startQueryEmbedding(query + "!", signal, {}, { slack: true }), [1, 0]);
+  assert.deepEqual(await startQueryEmbedding(query, signal), [1, 0]);
+  assert.equal(state.queries.size, 0);
+  assert.equal(state.embedCalls.length, 3);
+});
+
+test("recall uses the embedding the resolver prestarted for its turn and text, and only that one", async () => {
+  const { beginTurn, endTurn } = await import("../agent/lib/turn-clock.ts");
+  beginTurn("sess", "turn_1");
+  beginTurn("sess", "turn_2");
+  resetStub({ embedding: [0, 1] });
+  prestartQueryEmbedding("sess:turn_1", "make it bright in here");
+  prestartQueryEmbedding("sess:turn_2", "make it bright in here");
+  await settle(() => state.embedCalls.length === 2);
+  // Later calls would answer [1, 0], so [0, 1] can only come from the prestarted call.
+  state.cfg = { embedding: [1, 0] };
+  const signal = new AbortController().signal;
+  const phases: Record<string, number> = {};
+  assert.deepEqual(await startQueryEmbedding("make it bright in here", signal, phases, { turn: "sess:turn_1" }), [0, 1]);
+  assert.ok(phases.early !== undefined);
+  // Taken once: a retry in the same turn, another turn, or other text embeds afresh.
+  assert.deepEqual(await startQueryEmbedding("make it bright in here", signal, {}, { turn: "sess:turn_1" }), [1, 0]);
+  assert.deepEqual(await startQueryEmbedding("something else", signal, {}, { turn: "sess:turn_2" }), [1, 0]);
+  assert.deepEqual(await startQueryEmbedding("make it bright in here", signal, {}, { turn: "other:turn_2" }), [1, 0]);
+  endTurn("sess", "turn_1");
+  endTurn("sess", "turn_2");
+  assert.equal(state.embedCalls.length, 5);
+});
 
 test("thanks don't even look up a phrase; exact shortcuts skip recall, requests do not", async () => {
   assert.equal(await skipRecall("Thank you!", () => assert.fail("lookup")), true);
@@ -186,6 +287,68 @@ async function flushFill() {
 }
 
 const noteChunk = (i: number) => ({ path: `notes/note-${i}.md`, heading: "Lanterns", text: `lanterns note ${i}`, line: i + 1 });
+
+test("BGE skips cold starts, trusts strong paraphrases and defers weak matches to OpenAI", async () => {
+  resetStub({ haveAll: true, bge: [0.59, 0.6] });
+  const previous = process.env.B_MEMORY_EMBEDDING;
+  process.env.B_MEMORY_EMBEDDING = "bge";
+  try {
+    const all = [noteChunk(0), { ...noteChunk(1), text: "Porch lighting" }];
+    const run = () => matchNotes("lanterns", all, { app: "voice", signal: new AbortController().signal, vectors: true });
+    assert.equal((await run()).picked[0], all[0]);
+    assert.equal(state.embedCalls.length, 1);
+    const runtime = "recall-test:bge";
+    (await import(runtime)).warm();
+    // A stalled OpenAI shadow must not delay the BGE answer. Once released it fills the rollback index.
+    const gate = Promise.withResolvers<void>();
+    state.cache.clear();
+    state.cfg.haveAll = false;
+    state.cfg.waitOnEmbedCall = 2;
+    state.cfg.embedGate = gate.promise;
+    assert.equal((await run()).picked[0], all[1]);
+    assert.equal(state.embedCalls.length, 2);
+    gate.resolve();
+    await settle(() => state.cache.size === 2);
+    assert.equal(state.cache.size, 2);
+    state.cfg.bge = [0.48, 0.599];
+    assert.equal((await run()).picked[0], all[0]);
+    assert.equal(state.embedCalls.length, 4);
+    process.env.B_MEMORY_EMBEDDING = "openai";
+    state.cfg.bge = [0.59, 0.9];
+    assert.equal((await run()).picked[0], all[0]);
+    assert.equal(state.embedCalls.length, 5);
+  } finally {
+    if (previous === undefined) delete process.env.B_MEMORY_EMBEDDING;
+    else process.env.B_MEMORY_EMBEDDING = previous;
+  }
+});
+
+test("distinctive words retrieve a fresh note while its embedding is pending", async () => {
+  resetStub();
+  const fresh = { ...noteChunk(0), text: "Spare porch key lives upstairs" };
+  const { picked } = await matchNotes("where is the spare porch key?", [noteChunk(1), fresh, noteChunk(2)], {
+    vectors: true,
+    signal: new AbortController().signal,
+    queryEmbedding: Promise.resolve([1, 0]),
+  });
+  assert.deepEqual(picked, [fresh]);
+  await settle(() => state.inserts.length > 0);
+});
+
+test("literal device IDs beat close neighbors, while paraphrases beat repeated generic words", async () => {
+  resetStub({ haveAll: true });
+  const all = [
+    { ...noteChunk(0), text: "room lights room lights light.h612e" },
+    { ...noteChunk(1), text: "Cinema shades light.h612d" },
+  ];
+  const opts = { vectors: true, signal: new AbortController().signal, queryEmbedding: Promise.resolve([1, 0]) };
+  await matchNotes("lights", all, opts);
+  const [neighbor, target] = [...state.cache.keys()];
+  state.cache.set(target, [0.8, 0.6]);
+  assert.equal((await matchNotes("light.h612d", all, opts)).picked[0], all[1]);
+  state.cache.set(neighbor, [0.6, 0.8]);
+  assert.equal((await matchNotes("dim the room lights", all, opts)).picked[0], all[1]);
+});
 test("routine commands omit past conversations; contextual questions expand the actual keyword selection", async () => {
   const all = Array.from({ length: 15 }, (_, i) => noteChunk(i));
   const opts = { vectors: false, signal: new AbortController().signal };
