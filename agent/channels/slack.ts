@@ -139,40 +139,46 @@ const threadControls = () =>
   );
 let botUserId: string | undefined;
 
+// Every Slack call here runs in parallel: on a cold instance nothing is cached, and serial
+// users.info lookups used to cost more than the Jev call itself.
 async function threadLines(ctx: SlackInboundMessageContext, message: SlackMessage): Promise<ThreadLine[]> {
-  botUserId ??= await botUserIdFor((op, body) => ctx.slack.request(op, body));
-  const data = (await ctx.slack
+  const [auth, data] = await Promise.all([
+    botUserId ? undefined : botUserIdFor((op, body) => ctx.slack.request(op, body)),
     // replies pages oldest-first, so bound the window to the last 30 minutes to land on recent ones.
-    .request("conversations.replies", {
+    ctx.slack.request("conversations.replies", {
       channel: message.channelId,
       ts: message.threadTs,
       oldest: String(Number(message.ts) - 1_800),
       latest: message.ts,
       inclusive: false,
       limit: 200,
-    })
-    .catch(() => ({}))) as { messages?: { user?: string; bot_id?: string; text?: string }[] };
+    }).catch(() => ({})) as Promise<{ messages?: { user?: string; bot_id?: string; text?: string }[] }>,
+  ]);
+  botUserId ??= auth;
   const recent = (data.messages ?? []).filter((m) => m.text).slice(-CONTEXT_LINES);
-  const lines: ThreadLine[] = [];
-  for (const m of recent) {
-    const who =
-      botUserId !== undefined && m.user === botUserId
-        ? "b"
-        : m.bot_id || !m.user
-          ? "a bot"
-          : `${(await profile(ctx, m.user)).name}${m.user === ownerId ? " (b's owner)" : ""}`;
-    lines.push({ who, text: withB(m.text ?? "") });
-  }
-  return lines;
+  return Promise.all(
+    recent.map(async (m) => ({
+      who:
+        botUserId !== undefined && m.user === botUserId
+          ? "b"
+          : m.bot_id || !m.user
+            ? "a bot"
+            : `${(await profile(ctx, m.user)).name}${m.user === ownerId ? " (b's owner)" : ""}`,
+      text: withB(m.text ?? ""),
+    })),
+  );
 }
 
 const withB = (text: string) => (botUserId ? text.replaceAll(`<@${botUserId}>`, "@b") : text);
 
 async function gate(ctx: SlackInboundMessageContext, message: SlackMessage, userId: string, key: string, since: string) {
-  const { name } = await profile(ctx, userId);
+  const started = Date.now();
+  const [{ name }, context] = await Promise.all([profile(ctx, userId), threadLines(ctx, message)]);
   const sender = `${name}${userId === ownerId ? " (b's owner)" : ""}`;
-  const decision = await decideReply({ sender, text: withB(message.text), context: await threadLines(ctx, message) });
-  console.log(`[reply-gate] ${decision.action} ${key} ${message.ts}: ${decision.reason}`);
+  const fetched = Date.now();
+  const decision = await decideReply({ sender, text: withB(message.text), context });
+  const timing = `slack=${fetched - started}ms jev=${Date.now() - fetched}ms`;
+  console.log(`[reply-gate] ${decision.action} ${key} ${message.ts}: ${decision.reason} ${timing}`);
   if (decision.action === "skip") {
     const held = skippedByThread.get(key);
     const lines = held?.since === since ? held.lines : [];
