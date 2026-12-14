@@ -57,6 +57,15 @@ export function outboundAllowlist(raw: string = process.env.B_OUTBOUND_ALLOWLIST
   return entries;
 }
 
+/** A destination as it may be said back to someone: a phone number keeps only its last four
+ * digits, so a refusal b repeats can never hand a stranger a real number. */
+export function maskHandle(target: string): string {
+  if (!/^\+?[\d\s().-]+$/.test(target.trim())) return target;
+  const digits = target.replace(/\D/g, "");
+  if (digits.length < 7) return target;
+  return `…${digits.slice(-4)}`;
+}
+
 /** Whether `target` is on the allowlist for this app. SMS and Slack are never on it. */
 export function allowlisted(app: App, target: string, entries: Allowed[] = outboundAllowlist()): boolean {
   if (!ALLOWLISTED_APPS.includes(app)) return false;
@@ -71,10 +80,10 @@ export function mayMessage(caller: Caller, app: App, target: string): { ok: true
   if (target === caller?.principalId || (!!self && normalizeHandle(target) === self)) return { ok: true };
   if (allowlisted(app, target)) return { ok: true };
   const reason = ALLOWLISTED_APPS.includes(app)
-    ? `This is a permission issue, not a missing chat: ${target} is not on b's outbound allowlist, so only your owner can have b message them there. ` +
-      `Your owner adds people with the B_OUTBOUND_ALLOWLIST env var on b's Vercel project (comma- or space-separated handles, such as whatsapp:+15550100001, or just +15550100001 for both WhatsApp and iMessage). Nothing was sent.`
+    ? `This is a permission issue, not a missing chat: ${maskHandle(target)} is not on b's outbound allowlist, so only your owner can have b message them there. ` +
+      `Your owner adds people with the B_OUTBOUND_ALLOWLIST env var on b's Vercel project (comma- or space-separated handles, such as whatsapp:+15550100001 (an example, not a real number), or just +15550100001 for both WhatsApp and iMessage). Nothing was sent.`
     : app === "sms"
-      ? `This is a permission issue: b's outbound allowlist never covers SMS, because texts cost money and reach any number. Only your owner can have b text ${target}. Nothing was sent.`
+      ? `This is a permission issue: b's outbound allowlist never covers SMS, because texts cost money and reach any number. Only your owner can have b text ${maskHandle(target)}. Nothing was sent.`
       : `This is a permission issue: b's outbound allowlist covers only WhatsApp and iMessage, and Slack follows its own rules. Only your owner can have b message people on Slack. Nothing was sent.`;
   return { ok: false, error: reason };
 }
@@ -150,7 +159,7 @@ export async function resolve(caller: Caller, app: App | "current", to: string):
   }
   // SMS reaches any number, so its "chat" is just the number.
   if (chosen === "sms") {
-    if (!/^\+[1-9]\d{6,14}$/.test(target)) return { error: `${target} isn't a phone number in E.164 form, like +12085550123.` };
+    if (!/^\+[1-9]\d{6,14}$/.test(target)) return { error: `${maskHandle(target)} isn't a phone number in E.164 form, like +15550100001.` };
     // Texts cost money and reach anyone, so a forged email, event, or SMS can't pick the number.
     if (caller?.attributes?.via && target !== ownerSmsNumber) {
       return { error: "From here you can only text your owner. Ask them on Slack to text anyone else. Nothing was sent." };
@@ -162,7 +171,7 @@ export async function resolve(caller: Caller, app: App | "current", to: string):
   if (!threadId) {
     return {
       error:
-        `This one is a missing chat, not a permission issue: b has no ${chosen} chat with ${target} yet, and it can only reply in a chat that already exists. ` +
+        `This one is a missing chat, not a permission issue: b has no ${chosen} chat with ${maskHandle(target)} yet, and it can only reply in a chat that already exists. ` +
         `(B_OUTBOUND_ALLOWLIST decides who b may message, not whether a chat exists.) They need to message b on ${chosen} once first. Nothing was sent.`,
     };
   }
