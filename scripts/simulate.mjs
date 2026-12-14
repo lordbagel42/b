@@ -32,7 +32,7 @@ console.log = () => {};
 const db = new DatabaseSync(":memory:");
 db.exec(`
   create table ability_phrase (phrase text, slug text, args text, reply text, disabled_at integer);
-  insert into ability_phrase values ('turn off the lights','lights','{"power":"off"}','Lights off.',null);
+  insert into ability_phrase values ('turn off lights','lights','{"power":"off"}','Lights off.',null);
   create table ability_run (slug text, ok integer, kind text, note text, detail text);
   create table b_worker (id text, env text, status text, command_until integer, command_id text, updated_at integer, cancelling integer, turn_key text);
   insert into b_worker (id,env,status,cancelling) values ('w-demo','development','working',0);

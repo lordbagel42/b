@@ -370,13 +370,46 @@ const PHRASES = `create table if not exists ability_phrase (
 );
 alter table ability_phrase add column if not exists token uuid not null default gen_random_uuid();
 create index if not exists ability_phrase_slug on ability_phrase (slug);`;
-const phrasesDb = () => open("ability-phrases", PHRASES);
+let migrated: Promise<void> | undefined;
+// Saved before phrases were canonical, a row could hold "turn the lights on". Rewrite each to its
+// canonical key once per process; a row whose key is already taken by another stays as it was.
+async function migrate(pool: Awaited<ReturnType<typeof open>>) {
+  const { rows } = await pool.query<{ phrase: string }>(`select phrase from ability_phrase`);
+  for (const { phrase } of rows) {
+    const key = phraseOf(phrase);
+    if (key && key !== phrase) {
+      await pool.query(
+        `update ability_phrase set phrase = $2 where phrase = $1 and not exists (select from ability_phrase where phrase = $2)`,
+        [phrase, key],
+      );
+    }
+  }
+}
+const phrasesDb = async () => {
+  const pool = await open("ability-phrases", PHRASES);
+  // A failure never blocks lookups or writes; old rows miss until the next call retries it.
+  await (migrated ??= migrate(pool).catch((error) => {
+    migrated = undefined;
+    console.error("phrase key migration failed", error);
+  }));
+  return pool;
+};
 
 const FILLER =
   /^(?:(?:hey|hi|ok|okay|yo|so|um+|uh+|and|alright|all right)\s+)*(?:(?:b|bee)\s+)?(?:(?:can|could|would|will) you\s+)?(?:please\s+)?|\s+(?:please|for me|thanks|thank you)$/g;
 const CONTEXTUAL = /\b(it|its|them|they|that|this|those|these|again|back|same|too|also|instead|other|one)\b/;
 
-/** A message as a phrase key: lowercase words, filler and punctuation gone. Null when it can't be one. */
+// Words that change nothing about a command, dropped from the key: "turn on lights" is "turn on the lights".
+const ARTICLES = new Set(["the", "a", "an"]);
+// "turn the lights on" says "turn on the lights" with the particle moved to the end. Only these verbs,
+// and only a particle at the very end, so "is the light on" keeps its meaning.
+const PHRASAL = /^(turn|switch|shut|power|flip|put|crank|dim|bring|start|warm|cool|heat|light) (.+) (on|off|up|down)$/;
+
+/**
+ * A message as a phrase key: lowercase words, filler, punctuation and articles gone, and a phrasal
+ * verb's particle moved next to it, so "turn the lights on" and "turn on the lights" are one key. Null
+ * when it can't be one. Applying it to a key gives the same key.
+ */
 export function phraseOf(text: string) {
   let phrase = text
     .toLowerCase()
@@ -386,8 +419,52 @@ export function phraseOf(text: string) {
     .replace(/\s+/g, " ")
     .trim();
   for (let i = 0; i < 3; i++) phrase = phrase.replace(FILLER, "").trim();
-  const words = phrase.split(" ").filter(Boolean);
-  return words.length && words.length <= 10 ? words.join(" ") : null;
+  const words = phrase.split(" ").filter((word) => word && !ARTICLES.has(word));
+  if (!words.length || words.length > 10) return null;
+  return words
+    .join(" ")
+    .replace(PHRASAL, (whole, verb: string, rest: string, particle: string) =>
+      rest.split(" ").includes(particle) ? whole : `${verb} ${particle} ${rest}`,
+    );
+}
+
+/**
+ * The same command with an enum argument swapped: "turn on lights" with state On gives "turn off lights"
+ * with state Off. Only when the argument's value is one word that appears exactly once in the phrase.
+ */
+export function siblings(phrase: string, args: Record<string, unknown>, params: AbilityParam[]) {
+  const words = phrase.split(" ");
+  const out: { phrase: string; args: Record<string, unknown> }[] = [];
+  for (const param of params) {
+    const value = args[param.name];
+    if (typeof value !== "string" || param.enum.length < 2 || !param.enum.includes(value)) continue;
+    const at = words.flatMap((word, i) => (word === value.toLowerCase() ? [i] : []));
+    if (at.length !== 1) continue;
+    for (const other of param.enum) {
+      if (other === value || !/^[a-z0-9]+$/i.test(other)) continue;
+      const swapped = phraseOf(words.map((word, i) => (i === at[0] ? other.toLowerCase() : word)).join(" "));
+      if (swapped) out.push({ phrase: swapped, args: { ...args, [param.name]: other } });
+    }
+  }
+  return out;
+}
+
+/** Saves an inferred phrase only where nothing is saved yet, so it never replaces or revives one. */
+export async function recordSibling(p: Phrase, from: string) {
+  if (!selfContained(p.phrase)) return false;
+  await db();
+  const { rows } = await (
+    await phrasesDb()
+  ).query(
+    `with mapping as (
+       insert into ability_phrase (phrase, slug, args, reply) values ($1, $2, $3, $4) on conflict (phrase) do nothing returning *
+     ), logged as (
+       insert into ability_run (slug, ok, kind, note, detail)
+       select slug, true, 'shortcut', 'Inferred from a sibling phrase', jsonb_build_object('phrase', phrase, 'args', args, 'from', $5::text) from mapping
+     ) select phrase from mapping`,
+    [p.phrase, p.slug, JSON.stringify(p.args), p.reply.slice(0, 200), from],
+  );
+  return rows.length > 0;
 }
 
 /** Whether a phrase means the same thing whenever it's said, so it can be dispatched. */

@@ -60,7 +60,7 @@ export async function claim(limit: number) {
     learned: boolean;
     reviewed: boolean;
     attempts: number;
-    mapping: (Phrase & { updated: string }) | null;
+    mapping: (Phrase & { updated: string; siblings?: { phrase: string; args: Record<string, unknown>; reply: string }[] }) | null;
   }[];
 }
 
@@ -109,7 +109,10 @@ export async function drain() {
           mapping = learned?.mapping ?? null;
           if (mapping) await pool.query(`update b_learn set mapping = $2 where id = $1`, [job.id, JSON.stringify(mapping)]);
         }
-        if (mapping) await lib.recordPhrase(mapping);
+        if (mapping) {
+          await lib.recordPhrase(mapping);
+          for (const s of mapping.siblings ?? []) await lib.recordSibling({ ...s, slug: mapping.slug }, mapping.phrase);
+        }
         await pool.query(`update b_learn set learned = true, mapping = null where id = $1`, [job.id]);
       };
       pending.push(learn());

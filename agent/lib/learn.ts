@@ -245,7 +245,15 @@ export async function learnFromTurn(turn: Turn, signal?: AbortSignal) {
   await lib.decision(output.slug, before ? "updated" : "learned", output.reason, { calls: actions.map(({ r }) => r.name), args });
   const phrase = output.selfContained ? lib.phraseOf(turn.said) : null;
   const mapping = phrase
-    ? { phrase, slug: output.slug, args, reply: lib.fill(output.reply, args) || shortReply(turn.replied), updated: grown.ability.updated }
+    ? {
+        phrase,
+        slug: output.slug,
+        args,
+        reply: lib.fill(output.reply, args) || shortReply(turn.replied),
+        updated: grown.ability.updated,
+        // "turn on lights" learned with state On also answers "turn off lights" with state Off.
+        siblings: lib.siblings(phrase, args, params).map((s) => ({ ...s, reply: lib.fill(output.reply, s.args) })),
+      }
     : null;
   return { ...grown, mapping };
 }

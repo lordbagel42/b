@@ -14,6 +14,8 @@ function simulate(...args: string[]) {
 test("offline dispatch replays the normalized shortcut once, not its opposite", () => {
   const trace = simulate("slack", "turn off the lights");
   assert.deepEqual(simulate("slack", "Please turn off the lights!"), trace);
+  assert.deepEqual(simulate("slack", "turn the lights off"), trace);
+  assert.deepEqual(simulate("slack", "turn lights off"), trace);
   assert.equal(trace.model, "dispatch");
   assert.equal(trace.tools[0].name, `do_${trace.match.slug}`);
   assert.deepEqual(trace.tools[0].input, { power: "off" });
