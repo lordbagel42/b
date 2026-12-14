@@ -82,11 +82,19 @@ const keywordWeight = (score: number) => score / (score + 3);
  * - `archive/` is retired material. A claim gets there because it was wrong, so picking it by meaning is
  *   exactly the poisoning the retirement exists to stop; it stays readable on purpose, never automatic.
  * - `audit/` is the memory-integrity ledger: bookkeeping about notes, not notes.
+ * - `optimizer/` is the optimizer's ledger: measurements and dead ends about b's code, not notes.
  *
  * memory.ts applies this to the folders it reads for recall, so this file is the single place the rule lives.
  */
 export function recallable(path: string) {
-  return path.includes("/") && /\.md$/i.test(path) && !path.startsWith("dream/") && !path.startsWith("audit/") && !isArchived(path);
+  return (
+    path.includes("/") &&
+    /\.md$/i.test(path) &&
+    !path.startsWith("dream/") &&
+    !path.startsWith("audit/") &&
+    !path.startsWith("optimizer/") &&
+    !isArchived(path)
+  );
 }
 
 const SCHEMA = `create extension if not exists vector;

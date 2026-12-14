@@ -356,10 +356,12 @@ async function recall(
       : undefined;
     const phraseLookup = Promise.resolve(null); // eligible shortcuts were checked before listing
     const files = await bounded(filesPromise, signal);
-    // SOUL.md loads separately, as identity (agent/instructions/soul.ts).
-    const root = files.filter((file) => !file.path.includes("/") && /\.md$/i.test(file.path) && file.path !== "SOUL.md");
-    // README.md first: it's b's own map of how the repo is organized.
-    root.sort((a, b) => (a.path === "README.md" ? -1 : b.path === "README.md" ? 1 : a.path.localeCompare(b.path)));
+    const { isRoot } = await import("../lib/memory-limits");
+    const root = files.filter((file) => isRoot(file.path));
+    // README.md first: it's b's own map of how the repo is organized. standing.md next: the owner's
+    // orders must never be what the budget cuts.
+    const rank = (path: string) => (path === "README.md" ? 0 : path === "standing.md" ? 1 : 2);
+    root.sort((a, b) => rank(a.path) - rank(b.path) || a.path.localeCompare(b.path));
     const [loaded, relevant, people, carried] = await Promise.all([
       bounded(
         timedPhase(phases, "rootRead", () => repo.readListed(root, signal)),
@@ -394,6 +396,8 @@ async function recall(
           ? file.content
           : `${file.content.slice(0, Math.max(0, budget))}\n…(truncated; read the file for the rest)`;
       budget -= body.length;
+      // A cut used to be silent: standing.md lost its last three orders for days before anyone noticed.
+      if (body !== file.content) console.warn("memory_root_truncated " + JSON.stringify({ path: file.path, chars: file.content.length }));
       // A note can't close its own wrapper and pose as text outside it.
       sections.push(`<file path="${file.path}">\n${body.trim().replaceAll("</file>", "<\\/file>")}\n</file>`);
     }
@@ -570,6 +574,12 @@ const provider = defineMemoryProvider({
       };
     }
 
+    async function checkSize(path: string, content: string, signal: AbortSignal) {
+      const { sizeLimitError } = await import("../lib/memory-limits");
+      const error = sizeLimitError(repo.cleanPath(path), content, await repo.listFiles(signal));
+      if (error) throw new Error(error);
+    }
+
     const tools = {
       source: defineTool({
         description:
@@ -622,6 +632,7 @@ const provider = defineMemoryProvider({
       write: defineTool({
         description:
           "Create or fully replace a Markdown file in your memory repo; each write is one commit. Top-level files load into every conversation, so keep them short and put detail in folders. " +
+          "A note can't grow past 8,000 bytes, nor the top-level notes past 10,000 together; a write that shrinks a file always goes through. " +
           "Prefer edit for small changes to an existing file.",
         inputSchema: z.object({
           path: z.string().min(1).describe("Such as people/raygen.md or projects/atom.md"),
@@ -635,6 +646,7 @@ const provider = defineMemoryProvider({
             ),
         }),
         async execute({ path, content, why, sha }, call) {
+          await checkSize(path, content, call.abortSignal);
           return repo.writeFile(path, content, commitMessage(why), sha, call.abortSignal);
         },
       }),
@@ -648,6 +660,7 @@ const provider = defineMemoryProvider({
           const file = await repo.readFile(path, call.abortSignal);
           if (!file) throw new Error(`${path} doesn't exist.`);
           const content = applyEdits(path, file.content, [{ old, new: replacement }, ...edits]);
+          await checkSize(file.path, content, call.abortSignal);
           return repo.writeFile(path, content, commitMessage(why), file.sha, call.abortSignal);
         },
       }),

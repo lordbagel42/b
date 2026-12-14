@@ -77,7 +77,7 @@ test("a heading is never retired, and nothing retires without a reason or a repl
   );
 });
 
-test("archive material is never recallable, and top-level and dream/audit bookkeeping stay out too", () => {
+test("archive material is never recallable, and top-level and dream/audit/optimizer bookkeeping stay out too", () => {
   assert.equal(recallable("people/U08R4KDL6UF.md"), true);
   assert.equal(recallable("projects/raygen-phone-voice.md"), true);
   assert.equal(recallable("lessons.md"), false);
@@ -85,6 +85,7 @@ test("archive material is never recallable, and top-level and dream/audit bookke
   assert.equal(recallable("archive/people/U08R4KDL6UF.md"), false);
   assert.equal(recallable("dream/notes.md"), false);
   assert.equal(recallable("audit/ledger.md"), false);
+  assert.equal(recallable("optimizer/ledger.md"), false);
   assert.equal(isArchived("archive"), true);
 });
 
