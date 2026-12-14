@@ -81,7 +81,7 @@ function viewForTurn(turnId = TURN): SessionView {
 type Sent = { op: string; body: Record<string, any> };
 
 /** A stub Slack that records every call and hands out a new ts for each message it opens. */
-function harness(rejectAppend = false) {
+function harness(rejectAppend = false, dm?: { via?: string }) {
   const sent: Sent[] = [];
   let messages = 0;
   const request = async (op: string, body: unknown) => {
@@ -95,9 +95,11 @@ function harness(rejectAppend = false) {
   };
   // `stepsMode` starts undefined, as it does on a channel state eve has just built.
   const state: Record<string, any> = {};
-  const channel = { slack: { channelId: "C1", threadTs: "1.0", request }, state };
+  // A top-level DM has no thread to stream into, and its turns carry the sender's Slack auth.
+  const channel = { slack: { channelId: dm ? "D1" : "C1", threadTs: dm ? "" : "1.0", request }, state };
+  const auth = { current: { authenticator: "slack", attributes: { role: "owner", ...(dm?.via && { via: dm.via }) } } };
   let nexts = 0;
-  const ipc: Record<string, unknown> = { channel, view: viewForTurn(), session: { id: "s1" } };
+  const ipc: Record<string, unknown> = { channel, view: viewForTurn(), session: { id: "s1", auth } };
   const next = async () => {
     nexts += 1;
   };
@@ -154,6 +156,49 @@ test("provisional narration leaves the same message and timer available for the 
   assert.equal(run.opened().length, 1);
   assert.equal(run.sent.at(-1)?.body.markdown_text, "All clear.");
   assert.ok(run.state.replyClock.first);
+});
+
+test("a top-level DM keeps b's heads-up as its own message with the steps, and the answer posts fresh", async () => {
+  const run = harness(false, {});
+  await run.fire("turn.started", {});
+  const narration = { partId: "checking", kind: "text" };
+  // Too short to stream on its own: before, it only reached a thread status a DM doesn't have.
+  await run.fire("content.delta", { ...narration, delta: "on it, reading the commits" });
+  await run.fire("content.completed", { ...narration, phase: "narration", value: "on it, reading the commits" });
+  assert.equal(run.opened().length, 1);
+  const ack = "1700000000.00021";
+  assert.match(JSON.stringify(run.sent.findLast(({ body }) => body.ts === ack)?.body.blocks), /"type":"plan"/);
+
+  await run.fire("content.delta", { partId: "answer", kind: "text", delta: "All clear. " });
+  await run.fire("content.completed", { partId: "answer", kind: "text", phase: "reply", value: "All clear. Nothing to fix." });
+  assert.equal(run.opened().length, 2, "the answer is a new message, so it notifies");
+  const answer = run.sent.findLast(({ body }) => body.ts !== ack && body.ts)!.body;
+  assert.equal(answer.blocks, undefined, "the steps stay on the heads-up");
+  assert.match(JSON.stringify(answer), /Nothing to fix\./);
+
+  await run.fire("turn.settled", { turnId: TURN, outcome: "completed" });
+  const settled = run.sent.at(-1)!.body;
+  assert.equal(settled.ts, ack);
+  assert.match(JSON.stringify(settled.blocks), /on it, reading the commits/);
+});
+
+test("a person's top-level DM turn that goes quiet into a second tool call gets a heads-up, once", async () => {
+  const call = (callId: string, name = "slack_read") => ({ callId, owner: { runId: "r" }, capability: { kind: "tool", name } });
+  for (const [via, replied, expected] of [
+    [undefined, false, 1],
+    ["events", false, 0],
+    // "started a job, ~5 min" goes out while the turn waits on it; an "on it" after that is noise.
+    [undefined, true, 0],
+  ] as const) {
+    const run = harness(false, { via });
+    await run.fire("turn.started", {});
+    await run.fire("call.requested", call("think", "think"));
+    await run.fire("call.requested", call("one"));
+    assert.equal(run.opened().length, 0, "a single lookup stays quiet");
+    if (replied) await run.fire("content.completed", { partId: "started", kind: "text", phase: "reply", value: "started it, ~5 min" });
+    for (const id of ["two", "three", "four"]) await run.fire("call.requested", call(id));
+    assert.equal(run.opened().length, expected, `${via ?? "owner"}${replied ? " after a reply" : ""}`);
+  }
 });
 
 test("a rejected append waits for completion instead of retrying per token", async () => {

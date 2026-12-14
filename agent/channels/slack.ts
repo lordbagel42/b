@@ -21,10 +21,10 @@ import { BOT_REPLY_CAP, botUserIdFor, followsThread, postedBySelf, slackSender, 
 import { NOTHING_OPEN } from "../lib/call-ends";
 import { db } from "../lib/db";
 import { CONTEXT_LINES, decideReply, replyGateEnabled, type ThreadLine } from "../lib/reply-gate";
-import { hasRealContent } from "../lib/reply-text";
+import { hasRealContent, headsUp } from "../lib/reply-text";
 import { slackLinks, stableSlackText } from "../lib/slack-markdown";
 import { personId, resolveMentions } from "../lib/slack-mentions";
-import { satelliteJobStep, stepsEnabled, turnPlan } from "../lib/steps-card";
+import { planMessage, satelliteJobStep, stepsEnabled, turnPlan } from "../lib/steps-card";
 import {
   appendReplyText,
   appendSteps,
@@ -362,6 +362,11 @@ type StreamState = SlackChannelState & {
   threadStatus?: { atMs: number; text: string } | null;
   stepsMode?: StepsMode;
   stepsAt?: number;
+  /** A top-level DM turn's heads-up: its own message, which carries the live step list. */
+  bAck?: { turnId: string; ts: string; text: string } | null;
+  /** Real tool calls a top-level DM turn has asked for, and whether b has said anything yet, so the
+   * second call in silence can say "on it". */
+  bWorkCalls?: { turnId: string; count: number; said?: boolean } | null;
 };
 
 const APPEND_INTERVAL_MS = 1000;
@@ -411,7 +416,22 @@ async function refreshLiveSteps(ctx: StepsContext, turnId: string | undefined, f
 
 async function updateLiveSteps(ctx: StepsContext, turnId: string | undefined, force = false) {
   const state = ctx.channel.state;
-  if (!turnId || !stepsEnabled() || state.stepsMode === "off" || state.stepsMode === "blocks") return;
+  if (!turnId || !stepsEnabled() || state.stepsMode === "off") return;
+  // A top-level DM can't stream, so its heads-up message carries the step list, rewritten in place.
+  const ack = state.bAck?.turnId === turnId ? state.bAck : undefined;
+  if (ack) {
+    if (!force && Date.now() - (state.stepsAt ?? 0) < 900) return;
+    const plan = stepPlan(ctx, turnId);
+    if (!plan || !ctx.channel.slack.channelId) return;
+    await callSlack(ctx.channel.slack.request, "chat.update", {
+      channel: ctx.channel.slack.channelId,
+      ts: ack.ts,
+      ...ackBody(ack.text, plan),
+    });
+    state.stepsAt = Date.now();
+    return;
+  }
+  if (state.stepsMode === "blocks") return;
   if (state.bStreamOff) return; // eve posts this reply whole; a message of its own would have no reply under it
   if (!force && Date.now() - (state.stepsAt ?? 0) < 900) return;
   const channel = ctx.channel.slack.channelId;
@@ -488,6 +508,51 @@ async function updateLiveSteps(ctx: StepsContext, turnId: string | undefined, fo
   const taken = await appendSteps({ request, channel, ts, plan });
   if (taken) state.stepsAt = Date.now();
   else state.stepsMode = "off";
+}
+
+/** The heads-up line with the step list under it. */
+function ackBody(text: string, plan: NonNullable<ReturnType<typeof stepPlan>>) {
+  return {
+    text,
+    // A heads-up is one line; a section holds 3,000 characters, and a longer one would refuse every update.
+    blocks: [
+      { type: "section", text: { type: "mrkdwn", text: text.slice(0, 3000) } },
+      ...planMessage(plan.steps, plan.timing, plan.tokens).blocks,
+    ],
+  };
+}
+
+/**
+ * A person's own turn in a top-level DM. Slack only streams in threads, so nothing shows the work
+ * there unless b says something. Worker reports, events, and other turns with a `via` stay as quiet
+ * as they were.
+ */
+function dmTurn(ctx: StepsContext & { session: { auth: { current: { authenticator: string; attributes: { via?: unknown } } | null } } }) {
+  if (ctx.channel.slack.threadTs || ctx.channel.state.replyThreadTs) return false;
+  const caller = ctx.session.auth?.current;
+  return caller?.authenticator === "slack" && !caller.attributes.via;
+}
+
+/**
+ * Keeps a top-level DM heads-up ("on it, reading the commits") as its own message, so the person
+ * sees the work start, and the answer posts as a new message that notifies them when it lands. The
+ * first one in a turn becomes the turn's ack and takes the live step list. A failure only logs.
+ */
+async function keepHeadsUp(ctx: StepsContext, turnId: string, value: string, ts?: string | null) {
+  const { slack, state } = ctx.channel;
+  if (!slack.channelId) return;
+  const text = slackLinks(mentioned(value));
+  try {
+    if (ts) await callSlack(slack.request, "chat.update", { channel: slack.channelId, ts, markdown_text: text });
+    else
+      ts = (await callSlack(slack.request, "chat.postMessage", { channel: slack.channelId, markdown_text: text, unfurl_links: false })).ts;
+  } catch (error) {
+    console.warn("[slack] couldn't post the heads-up", error);
+    return;
+  }
+  if (!ts || state.bAck?.turnId === turnId) return;
+  state.bAck = { turnId, ts, text };
+  await refreshLiveSteps(ctx, turnId, true);
 }
 
 type StepsContext = {
@@ -585,6 +650,21 @@ export const nativeStreaming = defineSlackRenderer({
       // eve records a call's usage (`usage.recorded`) in the same commit as this event, so the row
       // counts up while the turn is still working instead of only once it ends.
       await refreshLiveSteps(ctx, eventTurnId(event, ctx.view));
+      await next();
+    },
+    // b is told to send a heads-up before slow work but often doesn't. In a top-level DM nothing else
+    // shows the work, so once a person's turn reaches its second real tool call with nothing said in
+    // the turn yet, say it for b, as WhatsApp does. One-tool lookups stay quiet.
+    async "call.requested"(event, ctx, next) {
+      const state = ctx.channel.state as StreamState;
+      const { owner, capability } = event.data;
+      const turnId = eventTurnId(event, ctx.view);
+      const real = !("callId" in owner) && capability.kind !== "control" && !capability.hidden && capability.name !== "think";
+      if (turnId && real && dmTurn(ctx)) {
+        const prior = state.bWorkCalls?.turnId === turnId ? state.bWorkCalls : undefined;
+        state.bWorkCalls = { turnId, count: (prior?.count ?? 0) + 1, said: prior?.said };
+        if (state.bWorkCalls.count === 2 && !prior?.said) await keepHeadsUp(ctx, turnId, headsUp());
+      }
       await next();
     },
     // The step list follows the calls: it is refreshed as each one starts and settles, then eve's
@@ -703,8 +783,25 @@ export const nativeStreaming = defineSlackRenderer({
       // A thinking-only turn makes no calls, so reasoning completing is its cue for the step list.
       if (event.data.kind === "reasoning") await refreshLiveSteps(ctx, eventTurnId(event, ctx.view));
       const state = ctx.channel.state as StreamState;
+      // Any text b finishes counts as having spoken, so the "on it" fallback never follows a reply.
+      if (event.data.kind === "text" && typeof event.data.value === "string" && hasRealContent(event.data.value)) {
+        const turnId = eventTurnId(event, ctx.view);
+        const prior = state.bWorkCalls?.turnId === turnId ? state.bWorkCalls : undefined;
+        if (turnId) state.bWorkCalls = { turnId, count: prior?.count ?? 0, said: true };
+      }
       // Eve classifies text only at completion. Keep a provisional message for the answer,
       // but never count its narration as first answer text or append the answer to it.
+      if (event.data.kind === "text" && event.data.phase === "narration" && dmTurn(ctx)) {
+        // eve shows narration as a thread status, which a top-level DM doesn't have, so it would
+        // vanish. Keep it as the person's heads-up instead of a placeholder the answer overwrites.
+        const open = state.bStream?.partId === event.data.partId ? state.bStream : undefined;
+        state.bStream = null;
+        if (open?.sent && state.replyClock) state.replyClock = { started: state.replyClock.started };
+        const value = typeof event.data.value === "string" ? event.data.value : (open?.raw ?? "");
+        const turnId = eventTurnId(event, ctx.view);
+        if (turnId && hasRealContent(value) && !NOTHING_OPEN.test(value)) await keepHeadsUp(ctx, turnId, value, open?.ts);
+        return next();
+      }
       if (event.data.kind === "text" && event.data.phase === "narration") {
         const open = state.bStream;
         if (open?.partId === event.data.partId) {
@@ -782,7 +879,9 @@ export const nativeStreaming = defineSlackRenderer({
       const text = slackLinks(written);
       const streamed = stream.text.slice(0, stream.sent);
       if (!stream.native) {
-        const plan = stepPlan(ctx, eventTurnId(event, ctx.view), true);
+        // A turn that sent a heads-up shows its steps there, so the answer stays just the answer.
+        const turnId = eventTurnId(event, ctx.view);
+        const plan = state.bAck?.turnId === turnId ? undefined : stepPlan(ctx, turnId, true);
         const sendStarted = Date.now();
         try {
           await slackCall((op, body) => slack.request(op, body), "chat.update", {
@@ -836,6 +935,18 @@ export const nativeStreaming = defineSlackRenderer({
       delete state.replyClock;
       const stream = state.bStream;
       const turn = state.bTurn && !state.bTurn.closed ? state.bTurn : undefined;
+      // The heads-up's step list settles with the turn: its last write reads as done, with the tokens.
+      const ack = state.bAck?.turnId === eventTurnId(event, ctx.view) ? state.bAck : undefined;
+      state.bAck = null;
+      state.bWorkCalls = null;
+      const ackPlan = ack && stepPlan(ctx, ack.turnId, true);
+      if (ack && ackPlan && ctx.channel.slack.channelId) {
+        await callSlack(ctx.channel.slack.request, "chat.update", {
+          channel: ctx.channel.slack.channelId,
+          ts: ack.ts,
+          ...ackBody(ack.text, ackPlan),
+        }).catch((error) => console.warn("[steps] couldn't settle the heads-up's step list", error));
+      }
       state.bStream = null;
       if (turn) state.bTurn = { ...turn, closed: true };
       // A step-only message whose stream object went missing is closed here too, so it never sits on

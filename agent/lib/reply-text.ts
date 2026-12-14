@@ -7,3 +7,10 @@ const REAL_CONTENT = /[\p{L}\p{N}\p{Extended_Pictographic}]/u;
 export function hasRealContent(text: string): boolean {
   return REAL_CONTENT.test(text);
 }
+
+// What b says when a turn turns into real work before it has said anything itself.
+const HEADS_UP = ["on it", "on it, one sec", "doing that now", "working on it", "one sec"];
+
+export function headsUp(): string {
+  return HEADS_UP[Math.floor(Math.random() * HEADS_UP.length)]!;
+}

@@ -6,6 +6,7 @@ import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
 
 import { delegateAuth, isPhotonOwner, photonAuth, type PhotonPlatform } from "../lib/owner";
 import { NOTHING_OPEN } from "../lib/call-ends";
+import { headsUp } from "../lib/reply-text";
 import { photon, platformOfAgent, rememberPlatform } from "../lib/photon";
 import { parentOf } from "../lib/photon-parent";
 import { isPhotonMessageId, replyContext, sendQuoted } from "../lib/photon-reply";
@@ -76,9 +77,6 @@ function photonAdapter() {
 }
 
 const adapter = photonAdapter();
-
-// What b says when a turn turns into real work before it has said anything itself.
-const HEADS_UP = ["on it", "on it, one sec", "doing that now", "working on it", "one sec"];
 
 // Sends typing or a read receipt. Neither is worth retrying or failing a turn over.
 async function sendContent(spaceId: string, senderId: string, content: object, parentMessageId?: string) {
@@ -173,7 +171,7 @@ export const { bot, channel, send } = chatSdkChannel({
       channel.state.workCalls = Number(channel.state.workCalls ?? 0) + 1;
       if (channel.state.workCalls === 2 && !channel.state.saidSomething && session.auth.current?.attributes.via !== "events") {
         channel.state.saidSomething = true;
-        await thread.post(HEADS_UP[Math.floor(Math.random() * HEADS_UP.length)]!).catch(() => undefined);
+        await thread.post(headsUp()).catch(() => undefined);
       }
       await thread.startTyping().catch(() => undefined);
     },
