@@ -3,7 +3,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { allowlisted, maskHandle, mayMessage, outboundAllowlist } = await import("../agent/lib/outbound.ts");
+// The owner's handles, set before the module under test loads so a guest's reach at them is testable.
+process.env.B_OWNER_SLACK_ID ??= "U0OWNER";
+process.env.B_OWNER_WHATSAPP ??= "+12085550100";
+
+const { allowlisted, isOwnerHandle, maskHandle, mayMessage, outboundAllowlist } = await import("../agent/lib/outbound.ts");
 const { normalizeHandle } = await import("../agent/lib/handles.ts");
 
 type Auth = { authenticator: string; principalId: string; attributes: Record<string, unknown> };
@@ -180,4 +184,26 @@ test("masking changes no decision: allowlisted and self handles still pass", () 
   });
   assert.equal(mayMessage({ principalId: "U0GUEST" }, "whatsapp", "U0GUEST").ok, true);
   assert.equal(mayMessage({ principalId: "+12085550142" }, "whatsapp", "+12085550142").ok, true);
+});
+
+test("b can always reach the owner, even from a guest's turn", () => {
+  withAllowlist(undefined, () => {
+    // Every app, and the handle spelled however it was typed.
+    assert.equal(mayMessage(guest, "slack", "U0OWNER").ok, true);
+    assert.equal(mayMessage(guest, "whatsapp", "+12085550100").ok, true);
+    assert.equal(mayMessage(guest, "imessage", "+12085550100").ok, true);
+    assert.equal(mayMessage(guest, "whatsapp", "+1 (208) 555-0100").ok, true);
+    assert.equal(isOwnerHandle("slack", "U0OWNER"), true);
+    assert.equal(isOwnerHandle("slack", "U0GUEST"), false);
+    // And the door opens for nobody else: an unlisted stranger is still refused.
+    assert.equal(mayMessage(guest, "whatsapp", guestHandle).ok, false);
+  });
+});
+
+test("a refused guest is told b can still tell the owner", () => {
+  withAllowlist(undefined, () => {
+    const decision = mayMessage(guest, "whatsapp", "+12085550142");
+    assert.equal(decision.ok, false);
+    assert.match(decision.ok === false ? decision.error : "", /pass a message to its owner/);
+  });
 });
