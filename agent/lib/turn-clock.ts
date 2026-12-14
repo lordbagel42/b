@@ -20,15 +20,30 @@ const MAX_MARKS_PER_TURN = 6;
 
 type TurnClock = {
   startedAt: number;
+  workload?: string;
+  embedding?: { query: string; startedAt: number; promise: Promise<number[]>; phases: Record<string, number> };
   recallStart?: number;
   recallEnd?: number;
   marks?: Record<string, number>;
 };
 
-const turnClockByTurn: Map<string, TurnClock> =
-  (globalThis as { __b_turn_clock__?: Map<string, TurnClock> }).__b_turn_clock__ ??= new Map();
+const turnClockByTurn: Map<string, TurnClock> = ((globalThis as { __b_turn_clock__?: Map<string, TurnClock> }).__b_turn_clock__ ??=
+  new Map());
 
 const keyOf = (sessionId: string, turnId: string) => `${sessionId}:${turnId}`;
+
+export function activeClock(turn: string) {
+  return turnClockByTurn.get(turn);
+}
+
+export function setWorkload(sessionId: string, turnId: string, workload: string) {
+  const clock = turnClockByTurn.get(keyOf(sessionId, turnId));
+  if (clock) clock.workload = workload;
+}
+
+export function workloadOf(sessionId: string, turnId: string) {
+  return turnClockByTurn.get(keyOf(sessionId, turnId))?.workload;
+}
 
 export function beginTurn(sessionId: string, turnId: string): void {
   try {
@@ -98,10 +113,7 @@ export function turnMarks(sessionId: string, turnId: string | undefined): Record
   }
 }
 
-export function recallOffsets(
-  sessionId: string,
-  turnId: string | undefined,
-): { at: number; end: number } | undefined {
+export function recallOffsets(sessionId: string, turnId: string | undefined): { at: number; end: number } | undefined {
   try {
     if (!turnId) return undefined;
     const entry = turnClockByTurn.get(keyOf(sessionId, turnId));

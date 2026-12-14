@@ -27,21 +27,22 @@ test("settlement records outcomes once per flush without content, reasoning or h
       },
     },
   } as never;
-  const failed = { idempotencyKey: "key", outcome: "failed", output: "private" } as never;
+  const scope = { sessionId: "s", turnId: "t" };
+  const failed = { idempotencyKey: "key", outcome: "failed", output: "private", scope } as never;
   events["turn.started"]!({ parentLineage: {} } as never, ctx);
   events["turn.settled"]!(failed, ctx);
   events["model.call.started"]!({} as never, ctx);
   now += 500;
   events["model.call.settled"]!(failed, ctx);
-  events["call.requested"]!({ capability: { kind: "tool" } } as never, ctx);
+  events["call.requested"]!({ capability: { kind: "tool" }, toolName: "read", input: "private" } as never, ctx);
   now += 100;
   events["call.settled"]!(failed, ctx);
   assert.deepEqual(samples, []);
   await provider.flush!();
   await provider.flush!();
   assert.deepEqual(samples, [
-    { kind: "model", key: "key", outcome: "failed", ms: 500, at: 1500 },
-    { kind: "tool", key: "key", outcome: "failed", ms: 100, at: 1600 },
+    { kind: "model", key: "key", turnKey: '["s","t"]', outcome: "failed", ms: 500, at: 1500 },
+    { kind: "tool", key: "key", turnKey: '["s","t"]', label: "read", outcome: "failed", ms: 100, at: 1600 },
   ]);
 });
 

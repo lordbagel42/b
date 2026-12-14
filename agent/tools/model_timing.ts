@@ -5,7 +5,7 @@ import { isOwner } from "../lib/owner.js";
 
 const timing = defineTool({
   description:
-    "Owner only: omit generationIds for the last 24h of success latency (median and p95 in ms), failures and other outcomes. Slack is turn start to first useful reply including send; send is just that delivery step. " +
+    "Omit generationIds for 24h latency and failures. Owners see the dashboard; scheduled runs get aggregate phases by workload and the top interactive tools by cumulative time. Slack measures turn start to first useful reply including send. " +
     "Look up how fast your own model calls were, by AI Gateway generation ID (gen_…, the gen_ai.generation.id attribute " +
     "on a chat span in your Vercel traces). Returns time to first token, total generation time, token counts, cost, and " +
     "computed tokens per second. Records appear a few seconds after a call finishes.",
@@ -14,6 +14,10 @@ const timing = defineTool({
   }),
   async execute({ generationIds }, ctx) {
     if (!generationIds) {
+      if (isScheduleAuth(ctx.session.auth.current)) {
+        const { optimizerSummary } = await import("../lib/performance.js");
+        return optimizerSummary();
+      }
       if (!isOwner(ctx.session.auth.current)) return { error: "Owner only" };
       const { performanceSummary } = await import("../lib/performance.js");
       return performanceSummary();
@@ -52,7 +56,7 @@ const timing = defineTool({
   },
 });
 
-// The optimize schedule uses generation IDs, not the owner's dashboard.
+// Schedules get aggregate measurements, never the owner's inspector.
 export default defineDynamic((ctx) => {
   const caller = ctx.session.auth.current;
   return caller && (isOwner(caller) || isScheduleAuth(caller)) ? timing : null;
