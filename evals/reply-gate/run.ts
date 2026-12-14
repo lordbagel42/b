@@ -13,21 +13,29 @@ if (!process.env.HACKCLUB_AI_API_KEY) {
 }
 
 const dir = new URL(".", import.meta.url);
-const thread = readFileSync(new URL("thread.tsv", dir), "utf8")
-  .trim()
-  .split("\n")
-  .map((row) => {
-    const [ts, who, text] = row.split("\t");
-    return { ts, who, text };
-  });
-const cases = JSON.parse(readFileSync(new URL("cases.json", dir), "utf8")) as { ts: string; expect: "send" | "skip"; note: string }[];
+// Each case names the thread file it comes from (default thread.tsv).
+const readThread = (file: string) =>
+  readFileSync(new URL(file, dir), "utf8")
+    .trim()
+    .split("\n")
+    .map((row) => {
+      const [ts, who, text] = row.split("\t");
+      return { ts, who, text };
+    });
+const cases = JSON.parse(readFileSync(new URL("cases.json", dir), "utf8")) as {
+  thread?: string;
+  ts: string;
+  expect: "send" | "skip";
+  note: string;
+}[];
 
 let pass = 0;
 let failedOpen = 0;
 const misses: string[] = [];
 for (const c of cases) {
+  const thread = readThread(c.thread ?? "thread.tsv");
   const i = thread.findIndex((m) => m.ts === c.ts);
-  if (i < 0) throw new Error(`case ${c.ts} is not in thread.tsv`);
+  if (i < 0) throw new Error(`case ${c.ts} is not in ${c.thread ?? "thread.tsv"}`);
   const context: ThreadLine[] = thread.slice(Math.max(0, i - CONTEXT_LINES), i).map(({ who, text }) => ({ who, text }));
   const started = Date.now();
   const decision = await decideReply({ sender: thread[i].who, text: thread[i].text, context });

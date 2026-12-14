@@ -34,9 +34,9 @@ const ADDRESSEE = {
   instructions:
     "b is an AI assistant in a busy group Slack thread with several people. b should only speak when a message actually wants a response from b. Who is the new message meant for? Coming right after b spoke does not by itself make a message meant for b.",
   criteria: {
-    b: "b. The message says b's name to address it, asks b a question, gives b an instruction, or quotes b's words and asks b about them or disputes them. It expects b to answer or act.",
+    b: "b. The message says b's name to address it, asks b a question, gives b an instruction, or quotes b's words and asks b about them or disputes them. It expects b to answer or act. When the sender is in the middle of directing b's work, such as asking for something and reacting to what b just made, a next step like \"try another\", \"lets keep going\", or \"do X next\" is an instruction to b even without b's name.",
     someone_else: "Another person. It names, answers, or advises someone other than b, or continues a side conversation between people, even when the topic is b.",
-    nobody: "Nobody in particular. A reaction, laugh, emoji, short acknowledgement, joke, opinion, or remark to the room that expects no answer from b, including remarks about b in the third person and comments on what b said that ask b nothing.",
+    nobody: "Nobody in particular. A reaction, laugh, emoji, short acknowledgement, joke, opinion, or remark to the room that expects no answer from b, including remarks about b in the third person and comments on what b said that ask b nothing. Thanks or praise that close an exchange, such as \"thanks b, very cool\", need no reply even when they say b's name.",
   },
 } as const;
 

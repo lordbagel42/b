@@ -51,5 +51,17 @@
   { "ts": "1796947662.029209", "expect": "skip", "note": "about b in third person" },
   { "ts": "1796947733.670319", "expect": "skip", "note": "owner reaction" },
   { "ts": "1796947777.138749", "expect": "skip", "note": "owner asks mahad" },
-  { "ts": "1796947792.271119", "expect": "skip", "note": "mahad answering raygen" }
+  { "ts": "1796947792.271119", "expect": "skip", "note": "mahad answering raygen" },
+  { "thread": "cards.tsv", "ts": "1797142146.558079", "expect": "skip", "note": "outburst" },
+  { "thread": "cards.tsv", "ts": "1797142150.885319", "expect": "send", "note": "answers b's offer" },
+  { "thread": "cards.tsv", "ts": "1797142179.224279", "expect": "send", "note": "unnamed instruction to b" },
+  { "thread": "cards.tsv", "ts": "1797142200.042839", "expect": "send", "note": "unnamed instruction to b (missed live)" },
+  { "thread": "cards.tsv", "ts": "1797142227.795369", "expect": "send", "note": "clarifies to b" },
+  { "thread": "cards.tsv", "ts": "1797142249.251839", "expect": "send", "note": "reports b's test result" },
+  { "thread": "cards.tsv", "ts": "1797142350.816729", "expect": "skip", "note": "remark to the room" },
+  { "thread": "cards.tsv", "ts": "1797142434.468389", "expect": "skip", "note": "tells raygen" },
+  { "thread": "cards.tsv", "ts": "1797142463.649139", "expect": "skip", "note": "thanks" },
+  { "thread": "cards.tsv", "ts": "1797142480.057489", "expect": "skip", "note": "side conversation" },
+  { "thread": "cards.tsv", "ts": "1797142524.194899", "expect": "skip", "note": "owner to Amp" },
+  { "thread": "cards.tsv", "ts": "1797142528.587339", "expect": "skip", "note": "reaction" }
 ]
