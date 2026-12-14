@@ -191,7 +191,7 @@ export async function advance(job: Job, save: Save, h = services) {
       e.feedback = verdict.reason;
       return save("code", "Revising the patch once against the same acceptance test.");
     }
-    return save("verify", "Running the regression on both versions, typecheck and the full test suite.");
+    return save("verify", "Running the regression on both versions, typechecking, testing and building the patch.");
   }
   if (phase !== "verify") throw Error("unexpected phase");
   const automatic = await h.verify(await h.archive(base), edits, testPath, spec.test);

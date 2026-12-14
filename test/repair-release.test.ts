@@ -118,6 +118,22 @@ test("publish checks ancestry and current main before a non-force update and sur
   assert.deepEqual(calls.at(-1), { route: "PATCH git/refs/heads/main", body: { force: false, sha: candidate } });
 });
 
+test("the single Vercel status confirms only the revision running the production cron", async (t) => {
+  const env = process.env;
+  t.after(() => {
+    process.env = env;
+  });
+  process.env = { VERCEL_OIDC_TOKEN: env.VERCEL_OIDC_TOKEN, VERCEL_ENV: "production", VERCEL_GIT_COMMIT_SHA: candidate };
+  const success = { statuses: [{ context: "Vercel", state: "success" }] };
+  replies.push(success, { statuses: [] }, { statuses: [{ context: "Vercel", state: "failure" }] }, success, success);
+  assert.equal(await deployment(candidate), "live");
+  assert.equal(await deployment(candidate), "pending");
+  assert.equal(await deployment(candidate), "failed");
+  assert.equal(await deployment(base), "pending");
+  process.env.VERCEL_ENV = "preview";
+  assert.equal(await deployment(candidate), "pending");
+});
+
 test("only the exact SHA serving production is live; READY alone and unrelated failures are pending", async () => {
   const serving = {
     name: "b",

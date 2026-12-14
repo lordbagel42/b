@@ -11,7 +11,7 @@ pnpm install --frozen-lockfile
 pnpm verify
 ```
 
-`verify` runs `pnpm typecheck`, `pnpm test`, then `PHOTON_PROJECT_ID=ci-placeholder PHOTON_API_KEY=ci-placeholder POSTGRES_URL=postgres://ci:ci@127.0.0.1:5432/ci pnpm build`. Those placeholders are for [build-time module evaluation](.github/workflows/build.yml) only. To run a single test use `pnpm exec tsx --test test/model-fallback.test.ts`. Unlike unit tests, `pnpm dev` and evals can use configured services.
+`pnpm verify` runs typecheck, the full test suite and a local Eve build with Photon and Postgres placeholders, just like [CI](.github/workflows/check.yml). `pnpm test` starts with only `PATH` and those placeholders, even on Vercel. Set any other fixtures before importing the module under test. To run a single test in a clean shell use `pnpm exec tsx --test test/model-fallback.test.ts`. The hosted build still uses the project's deployment settings.
 
 ## Simulate a turn offline
 

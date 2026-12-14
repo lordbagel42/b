@@ -143,15 +143,10 @@ export async function deployment(sha: string): Promise<"live" | "failed" | "pend
     const response = await github(`${repo}/commits/${sha}/status`);
     if (!response.ok) throw Error("cannot read deployment checks");
     const { statuses } = await response.json();
-    const checks = ["Vercel", "Vercel - b: typecheck", "Vercel - b: test", "Vercel - b: build"].map(
-      (context) => statuses.find((s: { context: string }) => s.context === context)?.state,
-    );
-    if (checks.some((state) => state === "failure" || state === "error")) return "failed";
-    return checks.every((state) => state === "success") &&
-      process.env.VERCEL_ENV === "production" &&
-      process.env.VERCEL_GIT_COMMIT_SHA === sha
-      ? "live"
-      : "pending";
+    // Vercel reports one status for the entire buildCommand, including typecheck and tests.
+    const state = statuses.find((s: { context: string }) => s.context === "Vercel")?.state;
+    if (state === "failure" || state === "error") return "failed";
+    return state === "success" && process.env.VERCEL_ENV === "production" && process.env.VERCEL_GIT_COMMIT_SHA === sha ? "live" : "pending";
   }
   // Query the serving hostname itself: a READY build can be staged or superseded.
   const serving = await vercel(`/v13/deployments/${domain}`);

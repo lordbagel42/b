@@ -132,6 +132,8 @@ export async function verify(
       await check(`${pnpm} typecheck`);
       stage = "tests";
       await check(`${pnpm} test`);
+      stage = "build";
+      await check(`${pnpm} build`);
       stage = "cleanup";
       return automatic;
     } finally {

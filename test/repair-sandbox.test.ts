@@ -101,6 +101,7 @@ test("only trusted main is present during install; both runs use the frozen test
     path,
     `${pnpm} typecheck`,
     `${pnpm} test`,
+    `${pnpm} build`,
     "delete",
   ]);
 });
@@ -113,6 +114,7 @@ for (const [failure, stage] of Object.entries({
   candidate: "candidate regression",
   typecheck: "typecheck",
   test: "tests",
+  build: "build",
 })) {
   test(`rejects ${failure} with only a stage error and deletes the sandbox`, async () => {
     const { calls, client } = fixture(failure);

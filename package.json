@@ -20,7 +20,7 @@
     "format": "pnpm dlx prettier@3.10.2 --print-width 140 --write",
     "format:check": "pnpm dlx prettier@3.10.2 --print-width 140 --check",
     "typecheck": "tsc",
-    "test": "tsx --test test/*.test.ts",
+    "test": "env -i PATH=\"$PATH\" PHOTON_PROJECT_ID=ci-placeholder PHOTON_API_KEY=ci-placeholder POSTGRES_URL=postgres://ci:ci@127.0.0.1:5432/ci tsx --test test/*.test.ts",
     "eval:reply-gate": "tsx evals/reply-gate/run.ts"
   },
   "dependencies": {

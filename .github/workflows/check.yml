@@ -1,5 +1,4 @@
-# Fast feedback on PRs and main. Production is gated by the Vercel build itself, which runs
-# typecheck, test, and build from vercel.json, so this workflow does not build or report to Vercel.
+# Check the Eve bundle before merge. Vercel still gates production with its own hosted build.
 name: check
 
 on:
@@ -19,16 +18,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      # Placeholders only, so auth-shaped modules can be evaluated. Never replace them with real credentials.
-      PHOTON_PROJECT_ID: ci-placeholder
-      PHOTON_API_KEY: ci-placeholder
-      POSTGRES_URL: postgres://ci:ci@127.0.0.1:5432/ci
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      - name: typecheck
-        run: pnpm run typecheck
-      - name: test
-        if: ${{ !cancelled() }}
-        run: pnpm run test
+      - run: pnpm verify
