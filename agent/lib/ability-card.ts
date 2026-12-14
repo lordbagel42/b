@@ -1,4 +1,5 @@
 import { control, inspect, SLUG } from "./abilities.js";
+import { contextLine, escapeMrkdwn, markdownSection, noticeMessage } from "./notice-card.js";
 import { ownerSlackId } from "./owner.js";
 
 type Inspection = NonNullable<Awaited<ReturnType<typeof inspect>>>;
@@ -15,13 +16,15 @@ export function abilityCard(view: Inspection, notice: string, expanded = false) 
     action_id: `ability_${action}`,
     value: JSON.stringify({ slug, revision, token }),
   });
-  const summary = `${ability.name} · ${ability.retired ? "Disabled" : "Active"}`;
-  const blocks: unknown[] = [
-    { type: "header", text: plain(summary.slice(0, 145)) },
-    { type: "section", text: plain(`${notice}\n${ability.when}`) },
-  ];
+  const state = ability.retired ? "Disabled" : "Active";
+  const summary = `${ability.name} · ${state}`;
   const calls = ability.run.map((c) => `${c.server}__${c.tool}`).join(" → ");
-  if (calls) blocks.push({ type: "section", text: plain(`Saved steps: ${calls}`) });
+  const blocks: unknown[] = noticeMessage({
+    title: ability.name,
+    status: state,
+    body: escapeMrkdwn(`${notice}\n${ability.when}`),
+  }).blocks;
+  if (calls) blocks.push(markdownSection(escapeMrkdwn(`Saved steps: ${calls}`)));
   for (const p of shortcuts.slice(0, expanded ? 10 : 3)) {
     const correction = history.find((r) => r.kind === "correction" && r.detail.phrase === p.phrase);
     const undo = correction && !correction.undone_at && correction.detail.token === p.token && correction.detail.revision === revision;
@@ -32,8 +35,8 @@ export function abilityCard(view: Inspection, notice: string, expanded = false) 
         : undo
           ? button("Undo correction", "undo", p.token)
           : undefined;
-    const state = p.disabled_why ? `Off — ${p.disabled_why}` : `Instant · ${p.uses} ${p.uses === 1 ? "use" : "uses"}`;
-    blocks.push({ type: "section", text: plain(`“${p.phrase}” · ${state}`), accessory });
+    const use = p.disabled_why ? `Off — ${p.disabled_why}` : `Instant · ${p.uses} ${p.uses === 1 ? "use" : "uses"}`;
+    blocks.push(markdownSection(escapeMrkdwn(`“${p.phrase}” · ${use}`), accessory));
   }
   const recent = history.slice(0, expanded ? 10 : 3).map((r) => {
     const what = r.kind === "run" ? (r.ok ? "Ran successfully" : "Run failed") : r.kind;
@@ -49,9 +52,8 @@ export function abilityCard(view: Inspection, notice: string, expanded = false) 
       .join(" · ")
       .slice(0, 250);
   });
-  if (recent.length) blocks.push({ type: "section", text: plain(`Recent decisions\n${recent.join("\n")}`) });
-  if (expanded)
-    blocks.push({ type: "context", elements: [plain(`To change the words, DM me “rename the ${slug} shortcut from … to …”.`)] });
+  if (recent.length) blocks.push(markdownSection(`*Recent decisions*\n${escapeMrkdwn(recent.join("\n"))}`));
+  if (expanded) blocks.push(contextLine(`To change the words, DM me “rename the ${slug} shortcut from … to …”.`));
   blocks.push({
     type: "actions",
     elements: [button(expanded ? "Refresh" : "Inspect", "inspect"), ...(!ability.retired ? [button("Disable ability", "disable")] : [])],

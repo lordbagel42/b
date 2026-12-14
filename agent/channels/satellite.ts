@@ -1,4 +1,3 @@
-import { Actions, Button, Card, CardText, Field, Fields } from "chat";
 import { defineChannel, GET, POST } from "eve/channels";
 import { z } from "zod";
 import { checkSecret, getSatellite, requestPairing, setStatus, tunnelToken } from "../lib/satellites.js";
@@ -36,24 +35,23 @@ export default defineChannel({
       if (!sat) return Response.json({ error: "too many pairing requests; try again later" }, { status: 429 });
 
       const { slackBot } = await import("../lib/slack-bot.js");
+      const { noticeCard } = await import("../lib/notice-card.js");
       const bot = await slackBot();
       const dm = await bot.openDM(process.env.B_OWNER_SLACK_ID!);
       const sent = await dm.post(
-        Card({
+        noticeCard({
           title: `Pair Satellite ${sat.name}?`,
-          subtitle: "A machine wants to become one of mine. I'll get full control of it.",
-          children: [
-            Fields([
-              Field({ label: "Code", value: sat.code }),
-              Field({ label: "Host", value: `${info.hostname} (${info.arch})` }),
-              Field({ label: "Networks", value: info.subnets.join(", ") || "none" }),
-              Field({ label: "Labels", value: info.labels.join(", ") || "none" }),
-            ]),
-            CardText("Only pair it if the machine shows the same code.", { style: "muted" }),
-            Actions([
-              Button({ id: "sat_pair", label: "Pair", style: "primary", value: sat.id }),
-              Button({ id: "sat_decline", label: "Decline", style: "danger", value: sat.id }),
-            ]),
+          body: "A machine wants to become one of mine. I'll get full control of it.",
+          fields: [
+            { label: "Code", value: sat.code },
+            { label: "Host", value: `${info.hostname} (${info.arch})` },
+            { label: "Networks", value: info.subnets.join(", ") || "none" },
+            { label: "Labels", value: info.labels.join(", ") || "none" },
+          ],
+          details: ["Only pair it if the machine shows the same code."],
+          actions: [
+            { id: "sat_pair", label: "Pair", style: "primary", value: sat.id },
+            { id: "sat_decline", label: "Decline", style: "danger", value: sat.id },
           ],
         }),
       );
