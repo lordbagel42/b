@@ -84,7 +84,7 @@ test("no defaults create reminders; briefing durably queues before consuming del
   assert.deepEqual(writes[0].slice(1), ["worker", "w1:t1", "w1", "job", "done", 3, null]);
 });
 
-test("phone escalation needs explicit private approval and cannot be enabled in development", async () => {
+test("phone escalation runs without a prompt in private owner chat and cannot be enabled in development", async () => {
   const { default: dynamic } = await import("../agent/tools/notification_preferences.ts");
   const resolve = (dynamic as any)[Object.getOwnPropertySymbols(dynamic)[0]];
   const current = { authenticator: "slack", principalId: "UOWNER", attributes: { role: "owner" } };
@@ -92,7 +92,7 @@ test("phone escalation needs explicit private approval and cannot be enabled in 
   assert.equal(await resolve({ session, conversation: { space: { type: "shared" } } }), null);
   const tool = await resolve({ session, conversation: { space: { type: "direct" } } });
   const input = { action: "set", source: "routine", mode: "escalate_phone", minutes: 45 };
-  assert.equal(tool.approval.request({ session, toolInput: input }), "user-approval");
+  assert.equal(tool.approval.request({ session, toolInput: input }), "not-applicable");
   assert.equal(tool.approval.response({ response: { principal: { ...current, principalId: "UGUEST" } } }).status, "rejected");
   assert.match(tool.approval.prompt({ input }), /real phone calls.*configured cell.*routine.*45 minutes.*once an hour.*cost money/);
   assert.match(tool.approval.prompt({ input: { ...input, mode: "escalate" } }), /Slack DM.*No phone calls/);

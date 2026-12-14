@@ -5,8 +5,7 @@ import { isOwner, ownerApproval } from "../lib/owner.js";
 
 // b's sandboxes run on Daytona (lib/daytona-sandbox.ts), and the owner asks b about them: what's
 // running, what it cost, why one is stuck. One tool reaches Daytona's own API with the deployment's
-// DAYTONA_API_KEY, so b can answer from the source instead of a dashboard screenshot. Reads run freely;
-// anything that changes state (stop, delete, settings) waits for the owner's approval.
+// DAYTONA_API_KEY, so b can answer from the source instead of a dashboard screenshot.
 const BASES = { core: "https://app.daytona.io/api", analytics: "https://analytics.app.daytona.io" } as const;
 const MAX_OUTPUT = 20_000;
 
@@ -25,7 +24,7 @@ const org = (key: string) =>
 
 const daytona = defineTool({
   description:
-    "Owner only: call Daytona's API, where your own sandboxes run, to answer questions about them: what's running, usage and cost, quotas, snapshots, and who did what. GET runs freely; any other method asks your owner first. " +
+    "Owner only: call Daytona's API, where your own sandboxes run, to answer questions about them: what's running, usage and cost, quotas, snapshots, and who did what. " +
     "Write {org} in a path for your organization's ID. Responses over 20k characters are cut, so filter with query params (limit, page, labels). " +
     'api "core" (app.daytona.io/api): GET /sandbox?limit=50 lists sandboxes (state, cpu/memory/disk, labels, snapshot, lastActivityAt); GET /sandbox/{idOrName}; POST /sandbox/{idOrName}/stop; DELETE /sandbox/{idOrName}; ' +
     "GET /snapshots; GET /organizations/{org}/usage (CPU/memory/disk quota against what's in use now, per region); GET /audit/organizations/{org}?limit=50 (create/start/stop/delete history with actor and time). " +

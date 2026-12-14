@@ -1,5 +1,5 @@
 // Client for raygen's PBX outbound-call API. Placing a call rings a real phone and costs money,
-// so the tools that use this are owner-only and start_call needs their approval.
+// so the tools that use this are owner-only.
 import { ownerNumbers } from "./owner.js";
 
 export const FLOWS = ["ring", "b-voice", "codex-voice", "ha-voice"] as const;

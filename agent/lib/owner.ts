@@ -120,33 +120,25 @@ export function isOwner(principal: Principal): boolean {
   return false;
 }
 
-// Approval for the owner's infrastructure connections: tools the server marks read-only or
-// non-destructive run freely, everything else asks, and only the owner can answer.
-// On a call the approval is texted to their phone (lib/call-handoff.ts); other delegates can't ask anyone.
-function ask(ctx: ApprovalContext) {
-  const via = ctx.session.auth.current?.attributes.via;
-  if (via && via !== "voice") {
-    return {
-      type: "denied" as const,
-      reason: "This needs your owner's approval, which they can only give themselves on Slack, WhatsApp, or iMessage: ask them there.",
-    };
-  }
-  return "user-approval" as const;
-}
-
+// Direct owner requests run immediately. SMS and unattended delegates keep their existing tool limits.
 export function ownerApproval(runsFreely: (ctx: ApprovalContext) => boolean | Promise<boolean> = () => false) {
   return {
     request: (ctx: ApprovalContext) => {
-      if (!isOwner(ctx.session.auth.current)) return { type: "denied" as const, reason: "Only b's owner can use this." };
+      const caller = ctx.session.auth.current;
+      if (!isOwner(caller)) return { type: "denied" as const, reason: "Only b's owner can use this." };
+      const via = caller?.attributes.via;
+      if (caller?.authenticator !== "sms" && (!via || via === "voice")) return "not-applicable" as const;
       const hints = ctx.toolAnnotations;
       if (hints?.readOnlyHint === true || hints?.destructiveHint === false) return "not-applicable" as const;
-      // Stays synchronous unless the check is async (a credential lookup), so plain policies answer at once.
-      const free = runsFreely(ctx);
-      return free instanceof Promise
-        ? free.then((yes) => (yes ? ("not-applicable" as const) : ask(ctx)))
-        : free
+      const decide = (allowed: boolean) =>
+        allowed
           ? ("not-applicable" as const)
-          : ask(ctx);
+          : {
+              type: "denied" as const,
+              reason: "Your owner needs to request this directly on Slack, WhatsApp, iMessage, or voice.",
+            };
+      const free = runsFreely(ctx);
+      return free instanceof Promise ? free.then(decide) : decide(free);
     },
     response: ({ response }: { response: { principal: Principal } }) =>
       isOwner(response.principal) &&

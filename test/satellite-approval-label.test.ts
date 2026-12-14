@@ -24,6 +24,15 @@ async function resolve(dynamic: object, auth: Auth = owner): Promise<any> {
 const HA_URL = "https://homeassistant.bagelindustries.com/api/services/light/turn_on";
 const haInput = (satellite: string) => ({ satellite, method: "POST", url: HA_URL, headers: {}, body: "{}" });
 
+test("Home Assistant writes skip credential approval for the owner, including on voice", async () => {
+  const tool = await resolve(credentialFetch);
+  const request = (current: Auth) => tool.approval.request({ session: { auth: { current } }, toolInput: haInput("nest") });
+  assert.equal(await request(owner), "not-applicable");
+  assert.equal(await request({ ...owner, attributes: { via: "voice" } }), "not-applicable");
+  assert.equal((await request({ ...owner, principalId: "U2" })).type, "denied");
+  assert.equal((await request({ ...owner, attributes: { via: "mcp" } })).type, "denied");
+});
+
 test("credential_fetch label and prompt name the Satellite", async () => {
   const tool = await resolve(credentialFetch);
   const label = tool.label.start(haInput("nest"));
@@ -87,11 +96,7 @@ test("satellite_job label names the Satellite and the command's first line", asy
 function fieldRow(value: unknown) {
   return {
     type: "rich_text_section",
-    elements: [
-      { type: "text", text: "satellite", style: { bold: true } },
-      { type: "text", text: "  " },
-      value,
-    ],
+    elements: [{ type: "text", text: "satellite", style: { bold: true } }, { type: "text", text: "  " }, value],
   };
 }
 
@@ -118,7 +123,10 @@ test('nameSatelliteField names an empty satellite row "b" and leaves the card ot
 
   assert.deepEqual(previewValue(named), { type: "text", text: "b" });
   // Block order, title, and actions are preserved.
-  assert.deepEqual(named[0].child_blocks.map((block: any) => block.type), ["rich_text", "actions"]);
+  assert.deepEqual(
+    named[0].child_blocks.map((block: any) => block.type),
+    ["rich_text", "actions"],
+  );
   assert.deepEqual(named[0].title, blocks[0].title);
   assert.deepEqual(named[0].child_blocks[1], blocks[0].child_blocks[1]);
   // The input block was not mutated.

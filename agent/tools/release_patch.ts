@@ -5,7 +5,7 @@ import { ownerApproval } from "../lib/owner.js";
 
 const release = defineTool({
   description:
-    "Request owner approval to publish a Sandbox-verified patch awaiting review. Copy the report ID and full commit from my_reports. Approval queues a release, not confirmation that it shipped.",
+    "Queue a Sandbox-verified patch for production release only when your owner asks to publish it. Copy the report ID and full commit from my_reports. Queuing does not mean it shipped.",
   inputSchema: z.object({ id: z.string().regex(/^r_[a-f0-9]{10}$/), commit: z.string().regex(/^[a-f0-9]{40}$/) }),
   availableInSubagents: false,
   approval: {

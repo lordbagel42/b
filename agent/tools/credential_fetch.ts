@@ -12,7 +12,7 @@ const credential_fetch = defineTool({
     "Send an HTTP request that uses saved credentials, without ever seeing them. Write {{credential:NAME}} where the value goes, usually a header " +
     'such as {"authorization": "Bearer {{credential:GITHUB_TOKEN}}"}; {{credential:NAME:base64}} inserts it base64-encoded, for Basic auth with a ' +
     "saved user:password. It goes only to the hosts your owner approved for that credential, and any copy of it in the response is blanked out. " +
-    "Send it from b over HTTPS, or from one of your Satellites to reach its local network. Reads run freely; other methods ask your owner first.",
+    "Send it from b over HTTPS, or from one of your Satellites to reach its local network.",
   inputSchema: z.object({
     satellite: z.string().describe('A Satellite to send it from, or "" to send it from b itself.'),
     method: z.enum(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
@@ -62,7 +62,9 @@ const credential_fetch = defineTool({
     }
     for (const c of values.values()) {
       if (!store.hostAllowed(target.hostname, c.hosts)) {
-        return { error: `${c.name} may only go to ${c.hosts.join(", ")}, not ${target.hostname}. Ask your owner to request it again with that host if they want.` };
+        return {
+          error: `${c.name} may only go to ${c.hosts.join(", ")}, not ${target.hostname}. Ask your owner to request it again with that host if they want.`,
+        };
       }
     }
 

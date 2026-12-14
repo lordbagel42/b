@@ -14,8 +14,8 @@ const credentials = defineTool({
     "import stores a secret you already hold (one you generated or were given by an API) from a file in your sandbox, then deletes the file; " +
     "write the value to a file without printing it, and never put it in chat. import won't replace an existing credential: delete it first. " +
     "list shows names, hosts, and when each was last used; delete removes one. " +
-    "no_approval marks one so credential_fetch and satellite_exec stop asking your owner each time (it still only goes to its hosts); " +
-    "use it only when they asked for that credential to stop needing approvals. require_approval undoes it. Your owner taps once to confirm either.",
+    "no_approval lets delegates use this credential for credential_fetch writes and satellite_exec commands. " +
+    "Use it only when your owner explicitly requests delegated access. require_approval revokes that access. Neither changes direct owner requests.",
   inputSchema: z.object({
     action: z.enum(["list", "request", "import", "delete", "no_approval", "require_approval"]),
     name: z.string().describe('Upper-case name, also its environment variable name, such as "GITHUB_TOKEN". Pass "" when listing.'),
@@ -23,29 +23,37 @@ const credentials = defineTool({
     hosts: z
       .array(z.string())
       .max(10)
-      .describe('Hostnames it may be sent to, such as ["api.github.com"] or ["*.example.com"] or a LAN IP. Pass [] unless requesting or importing.'),
+      .describe(
+        'Hostnames it may be sent to, such as ["api.github.com"] or ["*.example.com"] or a LAN IP. Pass [] unless requesting or importing.',
+      ),
     path: z.string().describe('import only: the sandbox file holding the value, such as "/tmp/key.txt". Pass "" otherwise.'),
   }),
   availableInSubagents: false,
-  // Deleting and changing approvals ask the owner; request and list don't, since they still type the value themselves.
+  // Only the owner can delete credentials or change delegated access.
   approval: ownerApproval((ctx) => !["delete", "no_approval", "require_approval"].includes(String(ctx.toolInput?.action))),
   label: {
     start: ({ action, name }) =>
-      action === "list" ? "Checking credentials" : `${{ request: "Requesting", import: "Storing", delete: "Deleting", no_approval: "Freeing", require_approval: "Gating" }[action]} ${name}`,
+      action === "list"
+        ? "Checking credentials"
+        : `${{ request: "Requesting", import: "Storing", delete: "Deleting", no_approval: "Freeing", require_approval: "Gating" }[action]} ${name}`,
   },
   async execute({ action, name, description, hosts, path }, ctx) {
     const store = await import("../lib/credentials.js");
     if (action === "list") return { credentials: await store.listCredentials() };
     // An event or a coding agent could be steered into swapping a credential's hosts or value.
-    // A call works like any chat with them: pages and approvals go to their phone by text.
+    // On a call, credential pages go to their phone by text.
     const via = ctx.session.auth.current?.attributes.via;
     // A request for a new one is safe from anywhere: the owner reads the page, hosts included, and types
     // the value themselves. Replacing, importing, or deleting still needs them in the conversation.
     const newRequest = action === "request" && !(await store.listCredentials()).some((c) => c.name === name);
     if (via && via !== "voice" && !newRequest) {
-      return { error: "From an event or a coding agent you can only request a new credential; replacing, importing, or deleting one needs your owner on Slack or WhatsApp." };
+      return {
+        error:
+          "From an event or a coding agent you can only request a new credential; replacing, importing, or deleting one needs your owner on Slack or WhatsApp.",
+      };
     }
-    if (!store.validName(name)) return { error: "Use an upper-case name of letters, digits, and underscores, such as GITHUB_TOKEN, other than PATH, HOME, or USER." };
+    if (!store.validName(name))
+      return { error: "Use an upper-case name of letters, digits, and underscores, such as GITHUB_TOKEN, other than PATH, HOME, or USER." };
     if (action === "delete") return (await store.deleteCredential(name)) ? { deleted: name } : { error: `No credential named ${name}.` };
     if (action === "no_approval" || action === "require_approval") {
       const on = action === "no_approval";
@@ -60,8 +68,7 @@ const credentials = defineTool({
     const existing = (await store.listCredentials()).find((c) => c.name === name);
 
     if (action === "import") {
-      // Replacing one could swap a credential the owner saved for one b chose; deleting asks them first.
-      if (existing) return { error: `${name} already exists. Delete it first (your owner approves that), then import.` };
+      if (existing) return { error: `${name} already exists. Delete it first only if your owner asked to replace it, then import.` };
       if (!path.trim().startsWith("/")) return { error: "Pass the absolute sandbox path of the file holding the value." };
       const sandbox = await ctx.getSandbox();
       const value = (await sandbox.readTextFile({ path: path.trim(), signal: ctx.abortSignal }))?.trim();
@@ -84,7 +91,15 @@ const credentials = defineTool({
       elements: [
         { type: "text", text: description.trim() },
         { type: "field", label: "Sent only to", value: (normalized as string[]).join(", ") },
-        ...(existing ? [{ type: "text" as const, text: `This replaces the saved ${name}, which goes to ${existing.hosts.join(", ")}.`, style: "bold" as const }] : []),
+        ...(existing
+          ? [
+              {
+                type: "text" as const,
+                text: `This replaces the saved ${name}, which goes to ${existing.hosts.join(", ")}.`,
+                style: "bold" as const,
+              },
+            ]
+          : []),
         { type: "secret", id: "value", label: "Value", credential: name, description: description.trim(), hosts: normalized as string[] },
         { type: "text", text: "It's encrypted when saved. b can use it but never sees it.", style: "muted" },
         { type: "button", id: "save", label: "Save", style: "primary" },
@@ -101,9 +116,17 @@ const credentials = defineTool({
     const notice = here ? await postNotice(here.app, here.threadId, name, url).catch(() => null) : null;
     if (notice) {
       await setNotice(id, notice);
-      return { posted: true, expiresInHours: 24, note: "The link is already posted in this chat with a pending line that updates itself when they save. Don't post the link again; you get a turn when it's saved." };
+      return {
+        posted: true,
+        expiresInHours: 24,
+        note: "The link is already posted in this chat with a pending line that updates itself when they save. Don't post the link again; you get a turn when it's saved.",
+      };
     }
-    return { url, expiresInHours: 24, note: "Not posted anywhere yet: send this link to your owner (send_message). Its state won't update in that message." };
+    return {
+      url,
+      expiresInHours: 24,
+      note: "Not posted anywhere yet: send this link to your owner (send_message). Its state won't update in that message.",
+    };
   },
 });
 

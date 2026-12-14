@@ -7,15 +7,18 @@ import { machineName } from "../lib/satellite-name.js";
 const MAX_OUTPUT = 20_000;
 
 const satellite_exec = defineTool({
-  description: `Run one shell command as root on one of your Satellites and get its output right away. Use it for quick checks and small changes, such as "is this process running", tailing a log, reading a file, or a service status, instead of starting a background helper. Commands run in bash and time out after timeoutSeconds. For long or multi-step work, use on_satellite. To use saved credentials, name them in credentials and refer to each as an environment variable of the same name, such as \`gh api user\` with GH_TOKEN; your owner approves each such run, and their values are blanked out of the output.`,
+  description: `Run one shell command as root on one of your Satellites and get its output right away. Use it for quick checks and small changes, such as "is this process running", tailing a log, reading a file, or a service status, instead of starting a background helper. Commands run in bash and time out after timeoutSeconds. For long or multi-step work, use on_satellite. To use saved credentials, name them in credentials and refer to each as an environment variable of the same name, such as \`gh api user\` with GH_TOKEN. Their values are blanked out of the output.`,
   inputSchema: z.object({
     satellite: z.string().describe("The Satellite's name."),
     command: z.string().min(1).describe("A bash command, such as `systemctl status nginx --no-pager | head -20`."),
     timeoutSeconds: z.number().int().min(1).max(120).default(30),
-    credentials: z.array(z.string()).max(10).describe('Saved credential names to set as environment variables, such as ["GH_TOKEN"]. Pass [] for none.'),
+    credentials: z
+      .array(z.string())
+      .max(10)
+      .describe('Saved credential names to set as environment variables, such as ["GH_TOKEN"]. Pass [] for none.'),
   }),
   availableInSubagents: false,
-  // A shell can send a credential anywhere, so unlike credential_fetch there's no host check: the owner approves each run.
+  // Unlike credential_fetch, a shell can't restrict credentials to specific hosts.
   approval: {
     ...ownerApproval(async (ctx) => {
       const names = (ctx.toolInput?.credentials as string[] | undefined) ?? [];

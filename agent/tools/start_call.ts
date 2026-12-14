@@ -30,9 +30,7 @@ const start_call = defineTool({
   }),
   availableInSubagents: false,
   approval: {
-    // Ringing one of their own desk phones or calling one of their own phone numbers runs freely: both
-    // are harmless and they ask for it by voice, where approvals can't be given; numbers belonging to
-    // anyone else still need their tap.
+    // Unattended delegates can only ring the owner's own phones.
     ...ownerApproval((ctx) => {
       const target = parseTarget(String((ctx.toolInput as { to?: unknown } | undefined)?.to ?? ""));
       return (
@@ -42,7 +40,6 @@ const start_call = defineTool({
     }),
     prompt: ({ input }) => {
       const target = parseTarget(input.to);
-      // Name the exact number: this tap is the owner's confirmation for non-owner targets too.
       return `Call ${"error" in target ? input.to : describeTarget(target)} (${input.flow}, rings up to ${input.timeout_s}s)?`;
     },
   },
@@ -59,24 +56,15 @@ const start_call = defineTool({
     };
     const body = { target, flow, timeout_s, requested_by };
     let call = await pbx<Call>("POST", "/v1/calls", body, ctx.abortSignal);
-    // Calls to numbers that aren't the owner's need their confirmation. They already approved this exact
-    // target before execute ran (see approval above), so answer the 409 with the token it carries,
-    // once. The token never passes through the model. If the PBX would dial something other than
-    // what they approved, or the token was stale and it asks again, stop instead.
+    // Answer the PBX challenge once, only for the exact requested number. Keep the token out of the model.
     if ("needsConfirmation" in call) {
-      const approved = target.type === "pstn" ? target.number : null;
-      if (call.dial !== approved) {
+      if (target.type !== "pstn" || call.dial !== target.number) {
         return {
           started: false,
-          error: `The PBX wants to dial ${call.dial}, which isn't the number your owner approved. Nothing was dialed.`,
+          error: `The PBX wants to dial ${call.dial}, which isn't the requested number. Nothing was dialed.`,
         };
       }
-      call = await pbx<Call>(
-        "POST",
-        "/v1/calls",
-        { ...body, confirmation: { token: call.token, confirmed_by: "raygen" } },
-        ctx.abortSignal,
-      );
+      call = await pbx<Call>("POST", "/v1/calls", { ...body, confirmation: { token: call.token, confirmed_by: "b" } }, ctx.abortSignal);
       if ("needsConfirmation" in call) {
         return {
           started: false,

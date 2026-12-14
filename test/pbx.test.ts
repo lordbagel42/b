@@ -47,18 +47,26 @@ const server = createServer(async (req: IncomingMessage, res) => {
       const fresh = `tok${tokens.size + requests.length}`;
       tokens.add(fresh);
       issued = fresh;
-      res.writeHead(409, { "content-type": "application/json" }).end(JSON.stringify({
-        error: "needs_confirmation", dial: dialOverride ?? sent.target.number, confirmation_token: fresh, expires_at: "2026-12-09T00:05:00Z",
-      }));
+      res.writeHead(409, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          error: "needs_confirmation",
+          dial: dialOverride ?? sent.target.number,
+          confirmation_token: fresh,
+          expires_at: "2026-12-09T00:05:00Z",
+        }),
+      );
       return;
     }
   }
   const { status, body } =
     reply ??
-    (req.method === "POST" ? { status: 201, body: { ...call, state: "queued" } }
-    : req.method === "DELETE" ? { status: 200, body: { ...call, state: "canceled" } }
-    : req.url === "/v1/calls" ? { status: 200, body: { calls: [{ ...call, state: "completed" }] } }
-    : { status: 200, body: { ...call, state: "ringing" } });
+    (req.method === "POST"
+      ? { status: 201, body: { ...call, state: "queued" } }
+      : req.method === "DELETE"
+        ? { status: 200, body: { ...call, state: "canceled" } }
+        : req.url === "/v1/calls"
+          ? { status: 200, body: { calls: [{ ...call, state: "completed" }] } }
+          : { status: 200, body: { ...call, state: "ringing" } });
   res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
 });
 
@@ -92,31 +100,34 @@ test("tools disappear without env vars or for guests", async () => {
   for (const tool of [startCall, getCall, hangUpCall]) assert.equal(await resolve(tool, guest), null);
 });
 
-test("start_call asks the owner to approve, and refuses guests and callers who can't tap", async () => {
+test("start_call runs directly for the owner and limits delegates to the owner's phones", async () => {
   const tool = await resolve(startCall, owner);
   const approval = (auth: Auth, input: Record<string, unknown> = {}) =>
     tool.approval.request({ session: { auth: { current: auth } }, toolInput: input });
   const slackOwner: Auth = { authenticator: "slack", principalId: "U1", attributes: { role: "owner" } };
   const speaker: Auth = { authenticator: "slack", principalId: "U1", attributes: { role: "owner", via: "voice", device: "speaker" } };
-  assert.equal(approval({ authenticator: "slack", principalId: "U1", attributes: { role: "owner" } }), "user-approval");
+  const external = { to: "208-555-0199" };
+  const event = { ...slackOwner, attributes: { role: "owner", via: "events" } };
+  assert.equal(approval(owner, external), "not-applicable");
   assert.equal(approval(guest).type, "denied");
-  // On a call the approval is texted to the owner's phone as a one-tap page (lib/call-handoff.ts), so a
-  // voice session may ask; delegates that run without them on the line still can't.
-  assert.equal(approval(voice), "user-approval");
-  assert.equal(approval({ authenticator: "slack", principalId: "U1", attributes: { role: "owner", via: "events" } }).type, "denied");
-  // The owner's own numbers and desk phone run freely; anyone else's number still needs their tap.
+  assert.equal(approval(event, external).type, "denied");
+  assert.equal(approval(event, { to: "208-555-0142" }), "not-applicable");
+  assert.equal(approval({ authenticator: "sms", principalId: "+12085550123", attributes: { via: "sms" } }, external).type, "denied");
   assert.equal(approval(slackOwner, { to: "208-555-0142" }), "not-applicable");
   assert.equal(approval(slackOwner, { to: "+12085550142" }), "not-applicable");
   assert.equal(approval(slackOwner, { to: "desk phone" }), "not-applicable");
-  assert.equal(approval(slackOwner, { to: "208-555-0199" }), "user-approval");
+  assert.equal(approval(slackOwner, external), "not-applicable");
   assert.equal(approval(voice, { to: "208-555-0142" }), "not-applicable");
-  assert.equal(approval(voice, { to: "208-555-0199" }), "user-approval");
+  assert.equal(approval(voice, external), "not-applicable");
   assert.equal(approval(speaker, { to: "208-555-0142" }), "not-applicable");
   assert.equal(approval(guest, { to: "208-555-0142" }).type, "denied");
-  assert.equal(tool.approval.prompt({ input: { to: "desk phone", flow: "ring", timeout_s: 30 } }), "Call desk phone (ext 6738, SEP0C2724317F2E) (ring, rings up to 30s)?");
+  assert.equal(
+    tool.approval.prompt({ input: { to: "desk phone", flow: "ring", timeout_s: 30 } }),
+    "Call desk phone (ext 6738, SEP0C2724317F2E) (ring, rings up to 30s)?",
+  );
 });
 
-test("\"call me\" needs no approval on the speaker either", async () => {
+test('"call me" needs no approval on the speaker either', async () => {
   const tool = await resolve(startCall, owner);
   const speaker: Auth = { authenticator: "slack", principalId: "U1", attributes: { role: "owner", via: "voice", device: "speaker" } };
   for (const to of ["me", "my cell", "cell phone"])
@@ -155,10 +166,13 @@ test("start, check, list, and hang up a call", async () => {
   assert.equal((await get.execute({ call_id: "c1" }, ctx(owner))).state, "ringing");
   assert.equal((await get.execute({ call_id: "" }, ctx(owner))).calls[0].state, "completed");
   assert.equal((await (await resolve(hangUpCall, owner)).execute({ call_id: "c1" }, ctx(owner))).state, "canceled");
-  assert.deepEqual(requests.slice(1).map((r) => `${r.method} ${r.url}`), ["GET /v1/calls/c1", "GET /v1/calls", "DELETE /v1/calls/c1"]);
+  assert.deepEqual(
+    requests.slice(1).map((r) => `${r.method} ${r.url}`),
+    ["GET /v1/calls/c1", "GET /v1/calls", "DELETE /v1/calls/c1"],
+  );
 });
 
-test("non-owner numbers: the approved call answers the 409 with the server's token", async () => {
+test("non-owner numbers: b answers the 409 with the server's token under its own name", async () => {
   requests.length = 0;
   const tool = await resolve(startCall, owner);
   // The model can't pass a token: the schema drops it.
@@ -170,7 +184,7 @@ test("non-owner numbers: the approved call answers the 409 with the server's tok
   assert.equal(started.started, true);
   assert.equal(requests.length, 2);
   assert.equal(requests[0]!.body.confirmation, undefined);
-  assert.deepEqual(requests[1]!.body, { ...requests[0]!.body, confirmation: { token: issued, confirmed_by: "raygen" } });
+  assert.deepEqual(requests[1]!.body, { ...requests[0]!.body, confirmation: { token: issued, confirmed_by: "b" } });
 });
 
 test("non-owner numbers: stop when the PBX would dial another number or rejects the token", async () => {
@@ -180,7 +194,7 @@ test("non-owner numbers: stop when the PBX would dial another number or rejects 
   const wrong = await tool.execute({ to: "2085550199", flow: "ring", timeout_s: 30 }, ctx(owner));
   dialOverride = null;
   assert.equal(wrong.started, false);
-  assert.match(wrong.error, /\+19005550100, which isn't the number your owner approved/);
+  assert.match(wrong.error, /\+19005550100, which isn't the requested number/);
   assert.equal(requests.length, 1);
   requests.length = 0;
   rejectTokens = true;
