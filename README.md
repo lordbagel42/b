@@ -40,6 +40,20 @@ See the [developer guide](docs/development.md) for formatting, linting, Python c
 - **Home Assistant:** home commands get fast the same way as everything else: the model does one once, learning turns it into an ability, and its phrase then replays with no model call. The [home_assistant tool](agent/tools/home_assistant.ts) covers services, history, the [event index](agent/lib/home-events.ts), automations and traces. The [home schedule](agent/schedules/home.ts) checks the setup daily.
 - **Devices:** [Satellite jobs](agent/lib/satellite-job.ts) run on the [daemon](satellite/satellite.ts). The [phone bridge](phone/bridge.py) and [speaker](speaker/b_speaker.py) talk to [voice streaming](agent/channels/voice-stream.ts). [Mission Control](missioncontrol/mc.py) runs separately. Building the Eve app does not update these clients.
 
+## Live voice and playback
+
+Deploy the server before updating the speaker: the new client sends speech after local wake detection, then `end` to commit or `discard` to drop it. Older clients still send whole utterances. The speaker uses local Vosk endpointing and “Hey B” to interrupt.
+
+Transcription and speech use Fish Audio through AI Gateway (`transcribe-2-pro` and `s3-pro`). Both currently list zero usage cost. Fish processes whole clips, so b starts transcription during a pause and discards the result if speech resumes. The speaker still waits for Vosk's `end` before acting. A timely transcript adjusts the phone and huddle silence window (460–1100 ms). Fish can synthesize two consecutive clauses at once. The server trims excess trailing silence, sends clips in order and cancels both on interruption. `voice_first_audio` measures from the endpoint to the first answer bytes sent, excluding silence detection, filler and device buffering.
+
+Fish has no streaming transcription, so phone and speaker calls also upload the growing utterance during speech: first at 1.5 s, then every 800 ms up to 4 s. Each preview cancels the one before it. Previews never become the transcript for a turn.
+
+When a preview or pause draft ends in a question, b sends it with the last two exchanges of the call to a separate DeepSeek Flash request and starts Fish on the predicted first sentence. This costs extra tokens even if the caller continues. The prediction has no tools or memory access. Only the normal agent turn can authorize playback: the final transcript must equal the predicted question, and b's first sentence must have the same words, ignoring case and punctuation. A prepared clip still in flight races a fresh Fish request, so it can only save time. A tool request, different wording or resumed speech discards the prediction. Huddles skip previews and prediction.
+
+Use the phone and speaker bridges only for personal conversations. They automatically save active utterances and outgoing audio without a spoken notice. They cannot distinguish bystanders. Mixed huddle audio is excluded unless an authenticated bridge confirms all participants consented with `x-b-recording-consent: all` (the current bridge doesn't). These are clips, not a continuous recording: interrupted, discarded or untranscribed audio can be missing, and the bridge can clear speech after the server sends it. Storage failures don't block calls.
+
+With the owner inspector cookie, `GET /eve/v1/inspect/voice` lists the newest 100 clips with transcripts and private WAV `audioUrl` paths. Filter with `?recording=<uuid>` and page with `before=<nextBefore>`. `DELETE /eve/v1/inspect/voice/<uuid>` removes saved clips, not the normal conversation history or future clips. Postgres clips expire from reads after 30 days; archive activity sweeps expired rows. The dream reader still studies conversation text, not raw recordings.
+
 ## Framework changes
 
 Start with `node_modules/eve/docs/README.md` for the installed APIs. This repository [patches Eve](patches/eve.patch), including Slack and sign-in handling. When upgrading Eve, check the patch against the new version and verify a frozen install. The lockfile also references the patch through Board and Connect.

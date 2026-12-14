@@ -3,18 +3,17 @@
 
 Vosk listens for the wake phrase offline. On a wake it chimes and opens b's voice socket
 (/eve/v1/voice/stream), where b transcribes, runs the turn with its memory and tools, and speaks
-the answer. Vosk also finds where each thing you say ends, and only those utterances are sent. The
+the answer. Vosk gates streaming locally and decides when to commit each utterance. The
 conversation ends after a quiet spell and the speaker goes back to listening.
 
 The mic is muted while b talks, so b never hears itself through the speakers. Only the wake
-phrase gets through: "Hey B" while b is talking cuts it off and starts a new request. Audio from just before the wake was confirmed is sent with the first utterance,
-so "Hey B, what time is it" works in one breath.
+phrase gets through: "Hey B" while b is talking cuts it off and starts a new request. Audio
+before wake confirmation stays local, even on a cut-off.
 
 It serves what it's doing on STATUS_PORT for the mission-control TUI: waiting (for "Hey B"),
 connecting, listening (with when it gives up), thinking, or speaking, plus the recent transcript.
 """
 
-import contextlib
 import json
 import logging
 import math
@@ -30,7 +29,7 @@ from typing import TypedDict
 import pyaudio
 from vosk import KaldiRecognizer, Model, SetLogLevel
 from websockets.exceptions import ConnectionClosed
-from websockets.sync.client import ClientConnection, connect
+from websockets.sync.client import connect
 
 RATE = 16000
 CHUNK = 1600  # 100 ms
@@ -136,8 +135,11 @@ class Speaker:
     def cut(self):
         """Stops b mid-sentence and drops what it already sent."""
         self.discarding = True
-        while not self.queue.empty():
-            self.queue.get_nowait()
+        while True:
+            try:
+                self.queue.get_nowait()
+            except queue.Empty:
+                break
         self.agent_busy = False
 
     def _play(self):
@@ -211,16 +213,17 @@ def feed_wake(recognizer, audio):
 class ConversationState(TypedDict):
     last: float
     open: int
-    ws: ClientConnection | None
+    connected: bool
 
 
-def converse(model, speaker, status, recent):
+def converse(model, speaker, status):
     speaker.chime(WAKE_CHIME)
     status.set("connecting")
     # `open` counts utterances sent that b hasn't finished answering; the socket sends one "turn end" each.
-    state: ConversationState = {"last": time.monotonic(), "open": 0, "ws": None}
+    state: ConversationState = {"last": time.monotonic(), "open": 0, "connected": False}
     lock = threading.Lock()
-    outbox: queue.Queue[list[bytes] | None] = queue.Queue()  # utterances to send, in order
+    # One writer orders control messages with PCM, including while the socket connects.
+    outbox: queue.Queue[bytes | str | None] = queue.Queue()
     ended = threading.Event()
 
     # Connects while the mic keeps listening: the request usually follows "Hey B" without a pause,
@@ -228,16 +231,17 @@ def converse(model, speaker, status, recent):
     def run_socket():
         try:
             with connect(SOCKET, additional_headers={"authorization": f"Bearer {TOKEN}"}, max_size=None) as ws:
-                state["ws"] = ws
+                with lock:
+                    state["connected"] = True
 
                 def send():
                     try:
-                        while (utterance := outbox.get()) is not None:
-                            for chunk in utterance:
-                                ws.send(chunk)
-                            ws.send(json.dumps({"type": "end"}))
+                        while (frame := outbox.get()) is not None:
+                            ws.send(frame)
                     except ConnectionClosed:
                         pass
+                    finally:
+                        ws.close()
 
                 threading.Thread(target=send, daemon=True).start()
                 for message in ws:
@@ -250,11 +254,11 @@ def converse(model, speaker, status, recent):
                         log.info("%s: %s", who, event["text"])
                         status.line(who, event["text"])
                     elif event.get("type") == "turn":
-                        state["last"] = time.monotonic()
-                        if event["state"] == "start":
-                            speaker.discarding = False
-                        else:
-                            with lock:
+                        with lock:
+                            state["last"] = time.monotonic()
+                            if event["state"] == "start":
+                                speaker.discarding = False
+                            else:
                                 state["open"] = max(0, state["open"] - 1)
         except (OSError, ConnectionClosed) as error:
             log.warning("socket closed: %s", error)
@@ -262,69 +266,73 @@ def converse(model, speaker, status, recent):
             outbox.put(None)
             ended.set()
 
-    threading.Thread(target=run_socket, daemon=True).start()
     speech = KaldiRecognizer(model, RATE)
-    # The audio from before the wake was confirmed often holds the request itself.
-    utterance = list(recent)
-    for chunk in utterance:
-        speech.AcceptWaveform(chunk)
-    # The mic as heard, even while muted. Kept short: it's mostly b's own voice up to the cut-off.
-    preroll_raw = deque(maxlen=PREROLL // 2)
-    preroll = deque(maxlen=PREROLL)
-    # Listens for "Hey B" on the unmuted mic while b talks, so it can be cut off.
+    preroll: deque[bytes] = deque(maxlen=PREROLL)
     barge = None
-    while not ended.is_set():
-        audio = speaker.read()
-        preroll_raw.append(audio)
-        if not speaker.muted():
-            barge = None
-        else:
-            # A fresh recognizer each time b starts talking, so a "hey" from one answer and a "bee" from
-            # the next can't add up to a cut-off.
-            barge = barge or KaldiRecognizer(model, RATE, json.dumps(GRAMMAR))
-            if feed_wake(barge, audio) and state["ws"] is not None:
-                log.info("cut off")
-                speaker.cut()
-                with contextlib.suppress(ConnectionClosed):
-                    state["ws"].send(json.dumps({"type": "stop"}))
-                speaker.chime(WAKE_CHIME)
-                # Start over with what was just said, so "Hey B, actually..." carries on in one breath.
-                speech = KaldiRecognizer(model, RATE)
-                utterance = list(preroll_raw)
-                for chunk in utterance:
-                    speech.AcceptWaveform(chunk)
+    streaming = False
+    threading.Thread(target=run_socket, daemon=True).start()
+    try:
+        while not ended.is_set():
+            audio = speaker.read()
+            if speaker.muted():
+                # Only the local wake detector hears playback. Never replay it as preroll.
+                if barge is None:
+                    if streaming:
+                        outbox.put(json.dumps({"type": "discard"}))
+                        streaming = False
+                    preroll.clear()
+                    speech = KaldiRecognizer(model, RATE)
+                    barge = KaldiRecognizer(model, RATE, json.dumps(GRAMMAR))
+                if feed_wake(barge, audio):
+                    log.info("cut off")
+                    speaker.cut()
+                    outbox.put(json.dumps({"type": "stop"}))
+                    speaker.chime(WAKE_CHIME)
+                    with lock:
+                        state["last"] = time.monotonic()
+                    barge = None
+            else:
                 barge = None
-                continue
-            audio = bytes(len(audio))
-        done = speech.AcceptWaveform(audio)
-        words = json.loads(speech.Result())["text"] if done else json.loads(speech.PartialResult())["partial"]
-        if words and not utterance:
-            utterance = list(preroll)  # speech just started
-        if utterance:
-            utterance.append(audio)
-            state["last"] = time.monotonic()
-        else:
-            preroll.append(audio)
-        if done:
-            if words:
-                with lock:
-                    state["open"] += 1
-                outbox.put(utterance)  # Vosk heard the end of something said; b answers it
-                state["last"] = time.monotonic()
-            utterance = []
-        quiet = time.monotonic() - max(state["last"], speaker.last_output)
-        if state["ws"] is None:
-            status.set("connecting")
-        elif speaker.agent_busy:
-            status.set("speaking")
-        elif state["open"]:
-            status.set("thinking")
-        else:
-            status.set("listening", closes_in=IDLE_SECONDS - quiet)
-        if not speaker.agent_busy and not utterance and quiet > (ANSWER_SECONDS if state["open"] else IDLE_SECONDS):
-            break
-    if state["ws"] is not None:
-        state["ws"].close()
+                done = speech.AcceptWaveform(audio)
+                words = json.loads(speech.Result())["text"] if done else json.loads(speech.PartialResult())["partial"]
+                has_words = bool(words.strip())
+                if has_words and not streaming:
+                    streaming = True
+                    for chunk in preroll:
+                        outbox.put(chunk)
+                    preroll.clear()
+                if streaming:
+                    outbox.put(audio)
+                    with lock:
+                        state["last"] = time.monotonic()
+                        if done and has_words:
+                            state["open"] += 1
+                    if done:
+                        outbox.put(json.dumps({"type": "end" if has_words else "discard"}))
+                        streaming = False
+                elif done:
+                    preroll.clear()
+                else:
+                    preroll.append(audio)
+
+            with lock:
+                quiet = time.monotonic() - max(state["last"], speaker.last_output)
+                connected, pending = state["connected"], state["open"]
+            if not connected:
+                status.set("connecting")
+            elif speaker.agent_busy:
+                status.set("speaking")
+            elif pending:
+                status.set("thinking")
+            else:
+                status.set("listening", closes_in=IDLE_SECONDS - quiet)
+            if not speaker.agent_busy and not streaming and quiet > (ANSWER_SECONDS if pending else IDLE_SECONDS):
+                break
+    finally:
+        if streaming:
+            outbox.put(json.dumps({"type": "discard"}))
+        outbox.put(None)
+        ended.wait()
     speaker.chime(DONE_CHIME)
 
 
@@ -338,15 +346,11 @@ def main():
     while True:
         status.set("waiting")
         wake = KaldiRecognizer(model, RATE, json.dumps(GRAMMAR))
-        recent = deque(maxlen=10)
-        while True:
-            audio = speaker.read()
-            recent.append(audio)
-            if feed_wake(wake, audio):
-                break
+        while not feed_wake(wake, speaker.read()):
+            pass
         log.info("wake")
         try:
-            converse(model, speaker, status, recent)
+            converse(model, speaker, status)
         except Exception:
             log.exception("conversation failed")
             time.sleep(2)

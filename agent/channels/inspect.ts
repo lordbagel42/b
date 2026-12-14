@@ -30,6 +30,50 @@ const cookie = (request: Request) =>
 
 let inspect: ((request: Request) => Promise<Response>) | null = null;
 
+const VOICE = `${BASE}/voice`;
+const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+
+async function voice(request: Request, url: URL) {
+  const headers = {
+    "cache-control": "private, no-store",
+    "cross-origin-resource-policy": "same-origin",
+    "x-content-type-options": "nosniff",
+  };
+  const missing = () => new Response(null, { status: 404, headers });
+  const denied = (allow: string) => new Response(null, { status: 405, headers: { ...headers, allow } });
+  try {
+    const archive = await import("../lib/voice-archive.js");
+    if (url.pathname === VOICE) {
+      if (request.method !== "GET") return denied("GET");
+      const recording = url.searchParams.get("recording");
+      const before = url.searchParams.get("before");
+      if (recording !== null && !uuid.test(recording)) return missing();
+      if (before !== null && (!/^[1-9]\d{0,18}$/.test(before) || BigInt(before) > 9223372036854775807n)) return missing();
+      const { clips, nextBefore } = await archive.listVoiceClips(recording, before);
+      return Response.json(
+        { clips: clips.map((clip) => ({ ...clip, audioUrl: `${VOICE}/${clip.recording}/${clip.position}.wav` })), nextBefore },
+        { headers },
+      );
+    }
+    const parts = url.pathname.slice(VOICE.length + 1).split("/");
+    const [recording, file] = parts;
+    if (!uuid.test(recording)) return missing();
+    if (parts.length === 1) {
+      if (request.method !== "DELETE") return denied("DELETE");
+      if (request.headers.has("origin") && request.headers.get("origin") !== url.origin) return missing();
+      await archive.deleteVoiceRecording(recording);
+      return new Response(null, { status: 204, headers });
+    }
+    if (parts.length !== 2 || !/^[1-9]\d{0,8}\.wav$/.test(file)) return missing();
+    if (request.method !== "GET") return denied("GET");
+    const wav = await archive.voiceWav(recording, Number.parseInt(file, 10));
+    if (!wav) return missing();
+    return new Response(Buffer.from(wav), { headers: { ...headers, "content-type": "audio/wav", "content-length": String(wav.length) } });
+  } catch {
+    return new Response(null, { status: 503, headers });
+  }
+}
+
 async function handle(request: Request) {
   const url = new URL(request.url);
   const given = url.searchParams.get("key");
@@ -52,6 +96,7 @@ async function handle(request: Request) {
     return new Response("not found", { status: 404 });
   }
   if (!same(credential)) return new Response("not found", { status: 404 });
+  if (url.pathname === VOICE || url.pathname.startsWith(`${VOICE}/`)) return voice(request, url);
   if (url.pathname === `${BASE}/performance`) {
     if (request.method !== "GET") return new Response(null, { status: 405, headers: { allow: "GET" } });
     const { performanceSummary } = await import("../lib/performance.js");

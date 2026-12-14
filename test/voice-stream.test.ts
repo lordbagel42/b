@@ -24,19 +24,64 @@ const database = `
 const audio = `
   export const SAMPLE_RATE = 8000;
   export const level = frame => frame[0];
-  export const speak = async text => Buffer.from(text);
-  export const transcribePcm = async pcm => 'test utterance ' + pcm.length;
+  const fixture = globalThis.voiceFixture;
+  export async function speak(text,rate,signal) {
+    fixture.spoken.push([text,rate]);
+    fixture.speakSignals.push(signal);
+    if (fixture.hold) await fixture.hold(text.trim(),signal);
+    if (fixture.more && text.trim()==='so hurry.') await fixture.more;
+    return Buffer.from(text);
+  }
+  export const transcribePcm = async (pcm,rate,signal) => {
+    fixture.inputs.push({bytes:pcm.length,signal});
+    if (signal && fixture.failEarly) throw Error('offline');
+    if (signal && fixture.partial) return fixture.partial;
+    return 'test utterance ' + pcm.length;
+  };
 `;
+const fixture = {
+  inputs: [] as { bytes: number; signal?: AbortSignal }[],
+  spoken: [] as [string, number][],
+  speakSignals: [] as (AbortSignal | undefined)[],
+  failEarly: false,
+  predictions: 0,
+  guess: undefined as string | undefined,
+  recent: [] as { role: string; content: string }[],
+  partial: "",
+  hold: undefined as ((text: string, signal: AbortSignal) => Promise<void>) | undefined,
+  more: undefined as Promise<void> | undefined,
+  clips: [] as string[],
+};
+Object.assign(globalThis, { voiceFixture: fixture });
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier === "./db.js") return { url: "data:text/javascript," + encodeURIComponent(database), shortCircuit: true };
+    if (specifier.endsWith("/voice-prediction.js"))
+      return {
+        url:
+          "data:text/javascript," +
+          encodeURIComponent(
+            "export async function predictSentence(q,recent){const f=globalThis.voiceFixture;f.predictions++;f.recent=recent.slice();return f.guess??'Paris.'}" +
+              "export const soundsSame=(a,b)=>a.toLowerCase().replace(/[^a-z0-9 ]/g,'').trim()===b.toLowerCase().replace(/[^a-z0-9 ]/g,'').trim()",
+          ),
+        shortCircuit: true,
+      };
     if (specifier.endsWith("/voice-audio.js")) return { url: "data:text/javascript," + encodeURIComponent(audio), shortCircuit: true };
+    if (specifier.endsWith("/voice-archive.js"))
+      return {
+        url:
+          "data:text/javascript," +
+          encodeURIComponent(
+            `export const createVoiceArchive = device => ({write(side){globalThis.voiceFixture.clips.push(device+':'+side)},close(){}})`,
+          ),
+        shortCircuit: true,
+      };
     return next(specifier, context);
   },
 });
 const { default: voice } = await import("../agent/channels/voice-stream.ts");
 
-function connect(query: string, id?: string, stream: (turn: number) => unknown[] = () => []) {
+function connect(query: string, id?: string, stream: (turn: number) => unknown[] | AsyncIterable<unknown> = () => []) {
   const firstTurn = Promise.withResolvers<void>();
   const turns: { text: string; options: any }[] = [];
   const sent: (string | Buffer)[] = [];
@@ -58,8 +103,413 @@ function connect(query: string, id?: string, stream: (turn: number) => unknown[]
     close: () => socket.close(),
     pcm: (length: number, value = 1) => socket.message(peer, { uint8Array: () => new Uint8Array(length).fill(value) }),
     end: () => socket.message(peer, { rawData: '{"type":"end"}' }),
+    discard: () => socket.message(peer, { rawData: '{"type":"discard"}' }),
+    stop: () => socket.message(peer, { rawData: '{"type":"stop"}' }),
   };
 }
+
+test("phone overlaps Fish transcription with silence but cannot act before the endpoint", async () => {
+  fixture.inputs.length = 0;
+  const line = connect("");
+  line.pcm(6400);
+  assert.equal(fixture.inputs.length, 0);
+  for (let i = 0; i < 34; i++) line.pcm(320, 0);
+  await setImmediate();
+  assert.equal(fixture.inputs[0].bytes, 6400 + 3 * 320);
+  assert.equal(line.turns.length, 0);
+  line.pcm(320, 0);
+  await line.firstTurn;
+  assert.equal(fixture.inputs.length, 1);
+  assert.equal(line.turns[0].options.answerText, "test utterance 7360");
+  assert.deepEqual(fixture.clips, ["phone:assistant", "phone:user"]);
+  line.close();
+});
+
+test("speaker overlaps transcription with local silence, but waits for end and drops stale drafts", async () => {
+  const speaker = connect("&device=speaker&rate=16000");
+  const start = fixture.inputs.length;
+  speaker.pcm(16000);
+  speaker.pcm(3200, 0);
+  assert.equal(fixture.inputs[start].bytes, 19200);
+  speaker.pcm(3200);
+  assert.ok(fixture.inputs[start].signal?.aborted);
+  speaker.pcm(3200, 0);
+  speaker.pcm(32000, 0);
+  await setImmediate();
+  assert.equal(speaker.turns.length, 0);
+  speaker.end();
+  await speaker.firstTurn;
+  assert.equal(speaker.turns[0].options.answerText, "test utterance 25600");
+  assert.equal(fixture.inputs.length, start + 2);
+  speaker.close();
+});
+
+test("Fish transcribes a follow-up while the previous answer is pending, without reordering turns", async () => {
+  const release = Promise.withResolvers<void>();
+  const speaker = connect("&device=speaker&rate=16000", undefined, async function* () {
+    await release.promise;
+    yield { type: "turn.settled", data: { outcome: "completed" } };
+  });
+  const before = fixture.inputs.length;
+  speaker.pcm(16000);
+  speaker.end();
+  await speaker.firstTurn;
+  speaker.pcm(24000);
+  speaker.end();
+  await setImmediate();
+  assert.equal(speaker.turns.length, 1);
+  assert.equal(fixture.inputs.length, before + 2);
+  release.resolve();
+  await setImmediate();
+  assert.deepEqual(
+    speaker.turns.map((t) => t.options.answerText),
+    ["test utterance 16000", "test utterance 24000"],
+  );
+  assert.equal(fixture.inputs.length, before + 2);
+  speaker.close();
+});
+
+test("an unfinished thought extends the pause and resumed speech invalidates the early transcript", async () => {
+  const line = connect("");
+  const before = fixture.inputs.length;
+  line.pcm(6400);
+  fixture.partial = "turn on the";
+  line.pcm(3840, 0);
+  await setImmediate();
+  line.pcm(12160, 0);
+  await setImmediate();
+  assert.equal(line.turns.length, 0);
+  line.pcm(6400);
+  assert.ok(fixture.inputs[before].signal?.aborted);
+  fixture.partial = "";
+  line.pcm(11200, 0);
+  await line.firstTurn;
+  // The draft, one rolling preview once speech passes 1.5 s, then the full utterance.
+  assert.deepEqual(
+    fixture.inputs.slice(before).map((r) => r.bytes),
+    [10240, 28800, 40000],
+  );
+  assert.equal(line.turns[0].options.answerText, "test utterance 40000");
+  line.close();
+});
+
+test("a completed question shortens the wait to 460 ms", async () => {
+  const line = connect("");
+  const before = fixture.inputs.length;
+  line.pcm(6400);
+  fixture.partial = "turn on the lights?";
+  line.pcm(960, 0);
+  line.pcm(3200);
+  assert.ok(fixture.inputs[before].signal?.aborted);
+  line.pcm(2560, 0); // Don't spend the second attempt on another short pause.
+  assert.equal(fixture.inputs.length, before + 1);
+  line.pcm(320, 0);
+  assert.equal(fixture.inputs.length, before + 2);
+  await setImmediate();
+  line.pcm(4480, 0);
+  fixture.partial = "";
+  await line.firstTurn;
+  assert.equal(line.turns[0].options.answerText, "turn on the lights?");
+  line.close();
+});
+
+test("rolling Fish prefixes can prepare speech but only the full question and confirmed answer can reuse it", async () => {
+  for (const correction of [false, true]) {
+    const speaker = connect("&device=speaker&rate=16000", undefined, () => [
+      { type: "content.delta", data: { kind: "text", partId: "a", delta: "Paris." } },
+    ]);
+    const start = fixture.spoken.length;
+    const before = fixture.inputs.length;
+    try {
+      fixture.partial = "What is the capital of France?";
+      speaker.pcm(48000);
+      await setImmediate();
+      assert.equal(fixture.spoken.length, start + 1);
+      assert.deepEqual(speaker.sent, []);
+      assert.equal(speaker.turns.length, 0);
+      speaker.pcm(6400);
+      if (correction) fixture.partial = "What is the capital of France, not Spain?";
+      speaker.pcm(3200, 0);
+      speaker.end();
+      await setImmediate();
+      assert.deepEqual(
+        fixture.inputs.slice(before).map((r) => r.bytes),
+        [48000, 57600],
+      );
+      assert.equal(speaker.turns.length, 1);
+      assert.equal(speaker.turns[0].options.answerText, fixture.partial);
+      // A matching prediction races one backup request, which is cancelled once a clip is ready.
+      assert.equal(fixture.spoken.length - start, 2);
+      assert.ok(fixture.speakSignals.at(-1)?.aborted);
+      assert.deepEqual(speaker.sent.filter(Buffer.isBuffer).map(String), ["Paris."]);
+    } finally {
+      fixture.partial = "";
+      speaker.close();
+    }
+  }
+});
+
+test("long speech bounds rolling uploads, supersedes stale prefixes and discards without a turn", async () => {
+  const speaker = connect("&device=speaker&rate=16000");
+  const before = fixture.inputs.length;
+  for (let i = 0; i < 100; i++) speaker.pcm(3200);
+  speaker.discard();
+  await setImmediate();
+  const uploads = fixture.inputs.slice(before);
+  assert.deepEqual(
+    uploads.map((r) => r.bytes),
+    [48000, 73600, 99200, 124800],
+  );
+  assert.ok(uploads.every((r) => r.signal?.aborted));
+  assert.equal(speaker.turns.length, 0);
+  speaker.close();
+});
+
+test("the predictor sees the previous exchange and reuses audio when only punctuation differs", async () => {
+  let turn = 0;
+  const speaker = connect("&device=speaker&rate=16000", undefined, () => [
+    { type: "content.delta", data: { kind: "text", partId: "a", delta: ++turn === 1 ? "Paris." : "the Seine" } },
+  ]);
+  try {
+    speaker.pcm(16000);
+    speaker.end();
+    await speaker.firstTurn;
+    await setImmediate();
+    const start = fixture.spoken.length;
+    fixture.partial = "Which river runs through that city?";
+    fixture.guess = "The Seine.";
+    // The backup request stalls until it is cancelled, so only the prepared clip can play.
+    fixture.hold = async (text, signal) => {
+      if (text === "the Seine") await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+    };
+    speaker.pcm(16000);
+    speaker.pcm(3200, 0);
+    await setImmediate();
+    speaker.end();
+    for (let i = 0; i < 5; i++) await setImmediate();
+    assert.deepEqual(fixture.recent, [
+      { role: "user", content: "test utterance 16000" },
+      { role: "assistant", content: "Paris." },
+    ]);
+    // b says "the Seine" but plays the prepared "The Seine." clip; the backup request is cancelled.
+    assert.deepEqual(fixture.spoken.slice(start), [
+      ["The Seine.", 16000],
+      ["the Seine", 16000],
+    ]);
+    assert.ok(fixture.speakSignals.at(-1)?.aborted);
+    assert.deepEqual(speaker.sent.filter(Buffer.isBuffer).map(String), ["Paris.", "The Seine."]);
+  } finally {
+    fixture.partial = "";
+    fixture.guess = undefined;
+    fixture.hold = undefined;
+    speaker.close();
+  }
+});
+
+test("a question transcribed after the endpoint only runs the normal turn", async () => {
+  const speaker = connect("&device=speaker&rate=16000");
+  const before = fixture.predictions;
+  fixture.partial = "Which city?";
+  try {
+    speaker.pcm(16000);
+    speaker.pcm(3200, 0);
+    speaker.end();
+    await speaker.firstTurn;
+    assert.equal(speaker.turns[0].options.answerText, "Which city?");
+    assert.equal(fixture.predictions, before);
+  } finally {
+    fixture.partial = "";
+    speaker.close();
+  }
+});
+
+test("speculative speech stays private until the confirmed turn matches and is discarded on resumed speech or a tool", async () => {
+  for (const scenario of ["match", "different", "resume", "tool", "failure", "stalled"]) {
+    const answer = scenario === "different" ? "Lyon." : "Paris.";
+    const speaker = connect("&device=speaker&rate=16000", undefined, () => [
+      ...(scenario === "tool" ? [{ type: "call.requested", data: { capability: { name: "lookup" } } }] : []),
+      { type: "content.delta", data: { kind: "text", partId: "a", delta: answer } },
+    ]);
+    const start = fixture.spoken.length;
+    const clips = fixture.clips.length;
+    fixture.partial = "Which city?";
+    fixture.hold = async (_, signal) => {
+      if (scenario === "failure" && fixture.spoken.length === start + 1) throw Error("prediction failed");
+      if (scenario === "stalled" && fixture.spoken.length === start + 1) {
+        await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+      }
+    };
+    try {
+      speaker.pcm(16000);
+      speaker.pcm(3200, 0);
+      await setImmediate();
+      assert.deepEqual(fixture.spoken.slice(start), [["Paris.", 16000]]);
+      assert.equal(speaker.turns.length, 0);
+      assert.equal(fixture.clips.length, clips);
+      assert.deepEqual(speaker.sent, []);
+      if (scenario === "resume") speaker.pcm(6400);
+      speaker.end();
+      await setImmediate();
+      assert.equal(speaker.turns.length, 1);
+      assert.equal(fixture.spoken.length - start, 2);
+      assert.deepEqual(speaker.sent.filter(Buffer.isBuffer).map(String), [answer]);
+    } finally {
+      fixture.hold = undefined;
+      fixture.partial = "";
+      speaker.close();
+    }
+  }
+});
+
+test("a failed early transcription falls back and the fixed phone greeting reuses its audio", async () => {
+  fixture.failEarly = true;
+  const lines = [connect(""), connect("")];
+  try {
+    for (const line of lines) {
+      line.pcm(6400);
+      line.pcm(4800, 0);
+      line.pcm(6400, 0);
+      await line.firstTurn;
+      assert.equal(line.turns[0].options.answerText, "test utterance 17600");
+      assert.equal(String(line.sent[0]), "Hey.");
+    }
+    assert.equal(fixture.spoken.filter(([text]) => text === "Hey.").length, 1);
+    assert.deepEqual(
+      fixture.inputs.slice(-4).map((input) => input.bytes),
+      [11200, 17600, 11200, 17600],
+    );
+  } finally {
+    fixture.failEarly = false;
+    lines.forEach((line) => line.close());
+  }
+});
+
+test("discard drops a live speaker fragment without opening a turn; huddles have no archive by default", async () => {
+  const before = fixture.clips.length;
+  const speaker = connect("&device=speaker&rate=16000");
+  const inputs = fixture.inputs.length;
+  speaker.pcm(16000);
+  speaker.discard();
+  assert.equal(fixture.inputs.length, inputs);
+  const huddle = connect("&device=huddle&channel=C123&rate=16000");
+  huddle.pcm(16000);
+  huddle.pcm(22400, 0);
+  await setImmediate();
+  assert.deepEqual(speaker.sent, []);
+  assert.equal(fixture.clips.length, before);
+  speaker.close();
+  huddle.close();
+});
+
+test("Fish prepares one clip ahead, plays in order and cancels both on interruption", async () => {
+  for (const stop of [false, true]) {
+    const first = Promise.withResolvers<void>();
+    const requests = new Map<string, AbortSignal>();
+    fixture.hold = async (text, signal) => {
+      requests.set(text, signal);
+      if (text === "First.") await first.promise;
+    };
+    const speaker = connect("&device=speaker&rate=16000", undefined, () => [
+      { type: "content.delta", data: { kind: "text", partId: "a", delta: "First. " } },
+      { type: "content.delta", data: { partId: "a", delta: "Second. Third." } },
+    ]);
+    try {
+      speaker.pcm(16000);
+      speaker.end();
+      await setImmediate();
+      assert.deepEqual([...requests.keys()], ["First.", "Second."]);
+      assert.equal(speaker.sent.filter(Buffer.isBuffer).length, 0);
+      if (stop) {
+        speaker.stop();
+        for (const signal of requests.values()) assert.ok(signal.aborted);
+      }
+      first.resolve();
+      await setImmediate();
+      assert.deepEqual(
+        speaker.sent.filter(Buffer.isBuffer).map((frame) => String(frame).trim()),
+        stop ? [] : ["First.", "Second.", "Third."],
+      );
+      assert.equal(requests.size, stop ? 2 : 3);
+      assert.equal(JSON.parse(String(speaker.sent.at(-1))).state, "end");
+    } finally {
+      first.resolve();
+      fixture.hold = undefined;
+      speaker.close();
+    }
+  }
+});
+
+test("phone sends the first clause immediately and only sustained interruption clears pending speech", async () => {
+  const more = Promise.withResolvers<void>();
+  const clause = "The next train leaves the station at noon,";
+  const line = connect("", undefined, () => [{ type: "content.delta", data: { kind: "text", partId: "a", delta: clause + " so hurry." } }]);
+  await setImmediate();
+  fixture.more = more.promise;
+  line.pcm(6400);
+  line.pcm(11200, 0);
+  await line.firstTurn;
+  await setImmediate();
+  assert.equal(String(line.sent.at(-1)), clause);
+  line.pcm(320);
+  line.pcm(320, 0);
+  for (let i = 0; i < 11; i++) line.pcm(320);
+  await setImmediate();
+  assert.equal(String(line.sent.at(-1)), clause);
+  fixture.partial = "stop";
+  line.pcm(320);
+  await setImmediate();
+  fixture.partial = "";
+  more.resolve();
+  fixture.more = undefined;
+  await setImmediate();
+  assert.equal(String(line.sent.at(-1)), '{"type":"clear"}');
+  line.close();
+});
+
+test("only a slow visible tool gets a filler", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const ms of [849, 850]) {
+    const reply = Promise.withResolvers<void>();
+    const speaker = connect("&device=speaker&rate=16000", undefined, async function* () {
+      yield { type: "call.requested", data: { capability: { name: "search" } } };
+      await reply.promise;
+      yield { type: "content.delta", data: { kind: "text", partId: "a", delta: "Found it." } };
+    });
+    speaker.pcm(16000);
+    speaker.end();
+    await setImmediate();
+    t.mock.timers.tick(ms);
+    await setImmediate();
+    reply.resolve();
+    await setImmediate();
+    t.mock.timers.tick(1000);
+    await setImmediate();
+    assert.deepEqual(speaker.sent.filter(Buffer.isBuffer).map(String), ms === 849 ? ["Found it."] : ["One sec.", "Found it."]);
+    speaker.close();
+  }
+});
+
+test("the speaker gets a finished sentence before the turn settles, exactly once", async () => {
+  const settle = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  const speaker = connect("&device=speaker&rate=16000", undefined, async function* () {
+    const data = { kind: "text", partId: "reply" };
+    yield { type: "content.delta", data: { ...data, delta: "Ready." } };
+    yield { type: "content.completed", data: { ...data, value: "Ready." } };
+    waiting.resolve();
+    await settle.promise;
+    yield { type: "turn.settled", data: { outcome: "completed" } };
+  });
+  speaker.pcm(16000);
+  speaker.end();
+  await waiting.promise;
+  const clips = () => speaker.sent.filter(Buffer.isBuffer).map(String);
+  assert.deepEqual(clips(), ["Ready."]);
+  settle.resolve();
+  await setImmediate();
+  assert.deepEqual(clips(), ["Ready."]);
+  speaker.close();
+});
 
 test("a live page selection speaks on the phone without another utterance or answering an approval", async () => {
   const reply = Promise.withResolvers<void>();

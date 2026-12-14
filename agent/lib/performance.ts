@@ -2,7 +2,7 @@
 // delivery: its outbound rows are generated text, not channel acknowledgements.
 type Kind = "turn" | "model" | "tool" | "slack" | "send";
 export type Sample = {
-  kind: Kind | "pre_model" | "recall";
+  kind: Kind | "pre_model" | "recall" | "voice_queue" | "voice_stt_wait" | "voice_to_speech" | "voice_tts" | "voice_first_audio";
   key: string;
   outcome: string;
   ms: number | null;
@@ -85,7 +85,7 @@ export async function optimizerSummary() {
   const { rows } = await db.query(`with recent as (
     select *, coalesce(turn_key, key) as turn_ref from b_performance where at >= now() - interval '24 hours'
   ), measured as (
-    select coalesce(p.label, 'unclassified') as workload, e.*,
+    select case when starts_with(e.kind, 'voice_') then 'voice:' || e.label else coalesce(p.label, 'unclassified') end as workload, e.*,
       lag(e.at) over w as previous_end, lag(e.kind) over w as previous_kind
     from recent e left join recent p on p.kind = 'pre_model' and p.key = e.turn_ref
     window w as (partition by e.turn_ref, (e.kind in ('model','tool')) order by e.at, e.kind)

@@ -10,10 +10,9 @@
 
 import { experimental_generateSpeech as generateSpeech, experimental_resampleAudio as resampleAudio, transcribe } from "ai";
 
-/** $0 on the AI Gateway. Batch, not streaming, which is why a turn waits for end of speech. */
+/** Fish accepts whole WAV files on the AI Gateway. */
 export const STT_MODEL = "fish-audio/transcribe-2-pro";
 
-/** Paid Fish S3 Pro on the AI Gateway. */
 export const TTS_MODEL = "fish-audio/s3-pro";
 
 /** Fish Audio's official "Sarah" voice. Without one, Fish picks a new voice every call. */
@@ -86,7 +85,7 @@ function pcmFromWav(wav: Uint8Array): { pcm: Uint8Array; rate: number } {
   const tag = (offset: number) => String.fromCharCode(...wav.subarray(offset, offset + 4));
   if (tag(0) !== "RIFF" || tag(8) !== "WAVE") throw new Error("speech isn't a WAV file");
   let rate = 0;
-  for (let offset = 12; offset + 8 <= wav.length; ) {
+  for (let offset = 12; offset + 8 <= wav.length;) {
     const size = view.getUint32(offset + 4, true);
     if (tag(offset) === "fmt ") {
       if (view.getUint16(offset + 8, true) !== 1 || view.getUint16(offset + 10, true) !== 1 || view.getUint16(offset + 22, true) !== 16) {
@@ -123,5 +122,10 @@ export async function speak(text: string, sampleRate = SAMPLE_RATE, signal?: Abo
   for (let i = 0; i < resampled.length; i += 1) {
     outView.setInt16(i * 2, Math.round(Math.max(-1, Math.min(1, resampled[i])) * 32767), true);
   }
-  return out;
+  // Fish pads each WAV independently. Keep 120 ms after the last non-silent
+  // frame for consonants and a natural break, never shorten an internal pause.
+  const frame = sampleRate * 0.01 * 2;
+  let end = out.length;
+  while (end >= frame && level(out.subarray(end - frame, end)) < 0.002) end -= frame;
+  return end < frame ? out : out.subarray(0, end + 12 * frame);
 }
