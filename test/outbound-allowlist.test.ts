@@ -3,9 +3,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-// The owner's handles, set before the module under test loads so a guest's reach at them is testable.
-process.env.B_OWNER_SLACK_ID ??= "U0OWNER";
-process.env.B_OWNER_WHATSAPP ??= "+12085550100";
+// The owner's handles, forced before the module under test loads so a guest's reach at them is
+// testable anywhere, including a build machine where the real handles are already set.
+process.env.B_OWNER_SLACK_ID = "U0OWNER";
+process.env.B_OWNER_WHATSAPP = "+12085550100";
+delete process.env.B_OWNER_SMS;
+delete process.env.B_OWNER_IMESSAGE;
 
 const { allowlisted, isOwnerHandle, maskHandle, mayMessage, outboundAllowlist } = await import("../agent/lib/outbound.ts");
 const { normalizeHandle } = await import("../agent/lib/handles.ts");
