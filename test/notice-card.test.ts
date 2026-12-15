@@ -36,6 +36,11 @@ const job = (fields: Record<string, unknown> = {}) =>
     ...fields,
   }) as unknown as Parameters<typeof progress>[0];
 
+test("the factory card labels legacy plan jobs as restarting with fx", () => {
+  assert.equal(progress(job({ phase: "plan" })).text, "Restarting with fx · bug · r_381bbec722");
+  assert.equal(progress(job({ phase: "queued" })).text, "Starting workspace · bug · r_381bbec722");
+});
+
 test("the factory card shows a title over 200 characters in full, bold, with no header block", () => {
   assert.ok(LONG_TITLE.length > 200);
   const card = progress(job());

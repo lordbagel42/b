@@ -7,6 +7,7 @@ import { advance, type Job } from "./factory.js";
 type Row = Job & { note: string | null; card: { channel: string; ts: string } | null; notified: boolean; interrupted: boolean };
 const labels: Record<string, string> = {
   queued: "Starting workspace",
+  plan: "Restarting with fx",
   code: "fx is working",
   reply: "Continuing with your reply",
   review: "Independent review",
