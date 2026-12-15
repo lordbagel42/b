@@ -176,8 +176,13 @@ export async function advance(job: Job, save: Save, h = services): Promise<Step>
     const reply = e.reply!;
     e.reply = undefined;
     e.runs = 0;
+    // The change is diffed against base, so a reply after main moved rebases first; otherwise review sees main's commits.
+    const head = await h.head();
+    const rebase =
+      head === e.base ? "" : `main moved to ${head}. Rebase factory/${id} onto it first (git fetch origin main && git rebase ${head}). `;
+    e.base = head;
     return delegate(
-      `The owner replied:\n\n${reply}\n\nContinue the job, then write the result again.`,
+      `The owner replied:\n\n${reply}\n\n${rebase}Continue the job, then write the result again.`,
       "fx is continuing with your reply.",
     );
   }

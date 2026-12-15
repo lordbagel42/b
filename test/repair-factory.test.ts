@@ -217,6 +217,17 @@ test("an interrupted fx run resumes, and moved main sends fx to rebase before ve
   assert.equal(f.job.phase, "code");
   assert.equal(f.job.evidence.base, moved);
   assert.match(f.prompts.at(-1)!.prompt, /Rebase factory\/r_1234567890/);
+  // A reply after main moves again also rebases, so review diffs against the new main.
+  const again = "c".repeat(40);
+  f.h.head = async () => again;
+  f.job.phase = "reply";
+  f.job.evidence.reply = "keep going";
+  await f.step();
+  assert.equal(f.job.evidence.base, again);
+  assert.match(
+    f.prompts.at(-1)!.prompt,
+    new RegExp(`Rebase factory/r_1234567890 onto it first \\(git fetch origin main && git rebase ${again}\\)`),
+  );
 });
 
 test("the reviewer reads a diff built from main and the exact shipped contents", async () => {
