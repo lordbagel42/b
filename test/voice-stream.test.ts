@@ -640,6 +640,67 @@ test("phone sends the first clause immediately and only sustained interruption c
   line.close();
 });
 
+test("a short follow-up can cut off speech even when it started before synthesis", async () => {
+  for (const words of ["Can you send a bug report?", "Hmm."]) {
+    const start = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const line = connect("", undefined, async function* (turn) {
+      if (turn !== 1) return;
+      await start.promise;
+      yield { type: "content.delta", data: { kind: "text", partId: "a", delta: "Old reply." } };
+    });
+    try {
+      line.pcm(6400);
+      line.pcm(11200, 0);
+      await line.firstTurn;
+      line.pcm(3200);
+      fixture.hold = async () => release.promise;
+      start.resolve();
+      await setImmediate();
+      fixture.final = words;
+      line.pcm(11200, 0);
+      await setImmediate();
+      const listening = words === "Hmm.";
+      assert.equal(line.sent.includes('{"type":"clear"}'), !listening);
+      release.resolve();
+      await setImmediate();
+      assert.equal(line.sent.map(String).includes("Old reply."), listening);
+      assert.deepEqual(
+        line.turns.slice(1).map((t) => t.options.answerText),
+        listening ? [] : [words],
+      );
+    } finally {
+      release.resolve();
+      fixture.hold = undefined;
+      fixture.final = "";
+      line.close();
+    }
+  }
+});
+
+test("the model cannot disconnect a caller who is still talking", async () => {
+  const line = connect("", undefined, () => [
+    { type: "call.requested", data: { capability: { name: "hang_up_call" }, input: { call_id: "current" } } },
+  ]);
+  try {
+    fixture.final = "You should be able to send photos.";
+    line.pcm(6400);
+    line.pcm(11200, 0);
+    await line.firstTurn;
+    await setImmediate();
+    assert.deepEqual(line.closes, []);
+    fixture.final = "Okay. Hang up the call then.";
+    line.pcm(6400);
+    line.pcm(11200, 0);
+    await setImmediate();
+    assert.deepEqual(line.closes, [1000]);
+    assert.equal(line.turns.length, 1);
+  } finally {
+    fixture.final = "";
+    line.close();
+  }
+});
+
 test("a soft correction after a pause cancels the command, while steady line noise doesn't start a turn", async () => {
   const line = connect("");
   try {

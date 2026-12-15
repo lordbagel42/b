@@ -100,6 +100,13 @@ test("tools disappear without env vars or for guests", async () => {
   for (const tool of [startCall, getCall, hangUpCall]) assert.equal(await resolve(tool, guest), null);
 });
 
+test("a phone turn cannot cancel its own line by PBX ID even when it can look up calls", async () => {
+  const phone = { ...voice, attributes: { ...voice.attributes, device: "phone" } };
+  assert.ok(await resolve(getCall, phone));
+  assert.equal(await resolve(hangUpCall, phone), null);
+  assert.ok(await resolve(hangUpCall, { ...voice, attributes: { ...voice.attributes, device: "speaker" } }));
+});
+
 test("start_call runs directly for the owner and limits delegates to the owner's phones", async () => {
   const tool = await resolve(startCall, owner);
   const approval = (auth: Auth, input: Record<string, unknown> = {}) =>

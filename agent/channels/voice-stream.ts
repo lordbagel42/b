@@ -32,7 +32,7 @@ const SPEECH_LEVEL = 0.012;
 
 // Only an explicit request to disconnect this line. Never match a fragment of a longer task.
 const HANG_UP =
-  /^(?:(?:okay|ok|alright|all right|please|hey b)[, ]+)*(?:(?:can|could|would) you )?(?:hang up|end (?:the|this) call)(?:,? (?:now|please|thanks))?[.!?]*$/i;
+  /^(?:(?:okay|ok|alright|all right|please|hey b)[,.! ]+)*(?:(?:can|could|would) you )?(?:hang up(?: (?:the|this) call)?|end (?:the|this) call)(?:,? (?:now|please|thanks|then))?[.!?]*$/i;
 
 // Fish can reverse a short command when the leading silence changes. Check both versions
 // during the same pause. A contradiction is different from a failed upload: ask again.
@@ -159,7 +159,7 @@ type Call = {
   bargeMs: number;
   /** Utterances are answered in order, one at a time. */
   queue: Promise<void>;
-  /** Numbers utterances as they're queued; those up to `hushed` were cut off with "Hey B". */
+  /** Numbers utterances as they're queued; those up to `hushed` were interrupted. */
   turns: number;
   hushed: number;
   /** The last sentence b spoke, so a "yeah" can tell an answer to its question from someone just listening. */
@@ -172,8 +172,6 @@ type Call = {
   /** An outbound call b placed: what it said on pickup, and the conversation that placed it. */
   opening?: string;
   openedFrom?: string;
-  /** b asked to hang up (hang_up_call "current"): close the line once its words are spoken. */
-  hangUp?: boolean;
 };
 
 // What b knows about the call it's on, read before what was said on each turn.
@@ -184,7 +182,7 @@ function callHeader(call: Call, speaker?: string) {
     const who = speaker ? `<@${speaker}>` : "someone the bridge couldn't identify";
     return `[Slack huddle in <#${call.channel}>: you joined at ${since} UTC, ${minutes} min ago, and hear everyone in it. Your reply is spoken aloud there. ${who} just said:]`;
   }
-  const what = call.device === "speaker" ? "speaker in their room" : `phone call (end it with hang_up_call "current")`;
+  const what = call.device === "speaker" ? "speaker in their room" : "phone call";
   const why = call.opening && call.turns <= 1 ? ` You called them to say: "${call.opening}", and said it when they picked up.` : "";
   return `[${what}: connected at ${since} UTC, ${minutes} min ago;${why} they're on the line and just said:]`;
 }
@@ -348,6 +346,7 @@ export default defineChannel({
         }
       };
 
+      let answering = 0;
       const answer = async (
         peer: WebSocketPeer,
         utterance: Uint8Array | string,
@@ -385,6 +384,7 @@ export default defineChannel({
           tell(peer, { type: "turn", state: "end" });
           return;
         }
+        answering = turn;
         tell(peer, { type: "heard", text: transcript });
         tell(peer, { type: "turn", state: "start" });
         if (!tap) remember("user", transcript);
@@ -529,15 +529,6 @@ export default defineChannel({
                 predictions.delete(confirmation.cancel);
                 confirmation = undefined;
               }
-              const input = event.data.input as { call_id?: unknown } | undefined;
-              if (
-                event.data.capability.name === "hang_up_call" &&
-                String(input?.call_id ?? "")
-                  .trim()
-                  .toLowerCase() === "current"
-              ) {
-                call.hangUp = call.device === "phone";
-              }
               // Words written before a tool call are said now; a tool call before any words gets the
               // filler so the line isn't silent.
               if (
@@ -589,10 +580,6 @@ export default defineChannel({
         await tail;
         if (!tap) remember("assistant", said);
         tell(peer, { type: "turn", state: "end" });
-        if (call.hangUp && !call.closed) {
-          // The PBX bridge drains any goodbye already sent before it hangs up.
-          peer.close(1000, "b hung up");
-        }
       };
 
       // Reserve an extra attempt for longer phone remarks with two pauses. Never use a
@@ -625,11 +612,20 @@ export default defineChannel({
         call.bytes = call.silenceMs = call.bargeMs = voicedMs = 0;
         call.speaking = false;
       };
-      const interrupt = () => {
-        for (const controller of predictions) controller.abort();
-        call.hushed = call.turns;
+      const interrupt = (through = call.turns) => {
+        if (through === call.turns) {
+          for (const controller of predictions) controller.abort();
+        }
+        call.hushed = Math.max(call.hushed, through);
         call.playingUntil = call.bargeMs = 0;
         cancelPlayback();
+      };
+      const playing = () => Date.now() < Math.floor(call.playingUntil) || playback.size > 0;
+      const cutOff = (peer: WebSocketPeer, words: string) => {
+        if (call.closed || !playing() || !isSpeech(words) || isJustListening(words, call.lastSaid)) return;
+        // A later utterance can already be queued. Silence only the answer on the line.
+        interrupt(device === "phone" ? answering : call.turns);
+        peer.send(JSON.stringify({ type: "clear" }));
       };
       const close = () => {
         call.closed = true;
@@ -688,6 +684,8 @@ export default defineChannel({
             peer.close(1000, "caller hung up");
             return;
           }
+          // The caller may have finished speaking before the first audio arrived.
+          if (device === "phone" && text) cutOff(peer, text);
           return text;
         });
         transcription = transcript;
@@ -770,7 +768,7 @@ export default defineChannel({
 
           // Talking over b cuts it off, like on a real call: stop this answer and drop what the bridge
           // still has queued to play. What the caller says carries on as the next utterance.
-          if (!speaker && (Date.now() < call.playingUntil || playback.size)) {
+          if (!speaker && playing()) {
             if (loudness >= BARGE_LEVEL) call.bargeMs += Math.min(100, frame.length / bytesPerMs);
             else if (call.bargeMs < BARGE_MS && call.silenceMs >= 100) call.bargeMs = 0;
             // A short sample can stop playback, never start an agent turn.
@@ -778,9 +776,7 @@ export default defineChannel({
               const cancel = (probe = new AbortController());
               void transcribePcm(Buffer.concat(call.buffer), rate, cancel.signal)
                 .then((words) => {
-                  if (cancel.signal.aborted || !isSpeech(words) || isJustListening(words, call.lastSaid)) return;
-                  interrupt();
-                  peer.send(JSON.stringify({ type: "clear" }));
+                  if (!cancel.signal.aborted) cutOff(peer, words);
                 })
                 .catch(() => undefined);
             }
@@ -812,7 +808,9 @@ export default defineChannel({
               preview = candidate;
               void transcribePcm(Buffer.concat(call.buffer), rate, candidate.cancel.signal)
                 .then((words) => {
-                  if (preview === candidate) return prepare(candidate, words);
+                  if (preview !== candidate) return;
+                  if (device === "phone") cutOff(peer, words);
+                  return prepare(candidate, words);
                 })
                 .catch(() => undefined);
             }
@@ -844,6 +842,7 @@ export default defineChannel({
                 if (chatOnly && words && !canChat(words)) return undefined;
                 // After flush the real turn can start immediately. Don't pay for a second model race.
                 if (draft?.cancel !== cancel || !words) return words;
+                if (device === "phone") cutOff(peer, words);
                 partial = words;
                 if (preview?.question === words || (!speaker && call.silenceMs >= pauseMs(words))) return words;
                 preview?.cancel.abort();
