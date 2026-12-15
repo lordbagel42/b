@@ -22,6 +22,14 @@ uvx ty@0.0.16 check --ignore unresolved-import phone speaker missioncontrol
 
 These checks don't start a client or import hardware drivers. Missing imports are ignored because CI does not install the audio and GUI stacks; check their compatibility on the target machine.
 
+## Run b locally
+
+`pnpm dev:local` runs b with real models (through AI Gateway, using a development token minted from `VERCEL_TOKEN`) and a throwaway Postgres with pgvector kept in `.eve/pglite`. Add `--no-ui` for just the server on port 2000, then talk to it with `node_modules/.bin/eve remote connect -u http://127.0.0.1:2000`, read its traces with `node_modules/.bin/eve traces show`, run `pnpm eval --url http://127.0.0.1:2000`, or phone it with `B_VOICE_TOKEN=local node scripts/fake-call.mjs --url ws://127.0.0.1:2000 <audio>`. Memory, Slack and Photon delivery and owner connections stay off locally.
+
+## Debug production
+
+`node scripts/prod.mjs` reads production without changing it. `sessions` lists recent conversations on every channel, `session <wrun_…>` prints one as a timeline from eve's session events, transcripts, timings and logs, `call latest --audio /tmp/call` adds a call's clips and a stereo recording, `errors` groups the last hour's warnings and errors, `deploys` shows what is live, and `sql "…"` runs a read-only query. It needs `VERCEL_TOKEN` and `B_EVAL_TOKEN`. Logs and spans from 2026-12-15 on are also in Axiom (`b-logs`, `b-traces`). Agents get the full workflow from the skills in [.agents/skills](../.agents/skills): `reading-production`, `diagnosing-channels`, `diagnosing-calls` and `developing-on-eve`.
+
 ## Runtime configuration
 
 Keep real values out of tests, fixture traces and version control. Use separate development accounts and databases. A preview is not an isolation boundary for every table. Configure only the services you intend to run:
