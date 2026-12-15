@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { WS, defineChannel, type WebSocketMessage, type WebSocketPeer } from "eve/channels";
+import type { Session } from "eve/sessions";
 
 import { SAMPLE_RATE, level, speak, transcribePcm } from "../lib/voice-audio.js";
 import { createVoiceArchive } from "../lib/voice-archive.js";
@@ -189,7 +190,7 @@ function callHeader(call: Call, speaker?: string) {
 
 export default defineChannel({
   routes: [
-    WS("/eve/v1/voice/stream", (request, { from }) => {
+    WS("/eve/v1/voice/stream", (request, { from, waitUntil }) => {
       // The bridge already holds this token. A browser can't set headers on an upgrade, so a query
       // parameter is accepted too.
       const token = process.env.B_VOICE_TOKEN;
@@ -229,6 +230,7 @@ export default defineChannel({
         startedAt: Date.now(),
       };
 
+      let warmup: Promise<Session | undefined> | undefined;
       let watchingPage = false;
       const watchPage = (peer: WebSocketPeer, sessionId: string) => {
         if (watchingPage || call.device !== "phone" || call.closed) return;
@@ -608,6 +610,15 @@ export default defineChannel({
         interrupt();
         reset();
         archive?.close();
+        if (warmup && !call.sessionId) {
+          // An in-flight first send may still claim this session after the socket closes.
+          waitUntil(
+            Promise.all([warmup, call.queue]).then(([session]) => {
+              if (session && !call.sessionId) return session.end({ reason: "Call closed before first message" });
+            }),
+          );
+          warmup = undefined;
+        }
       };
       const flush = (peer: WebSocketPeer) => {
         const queuedAt = Date.now();
@@ -676,6 +687,13 @@ export default defineChannel({
                 const opening = await takeOpening(request.headers.get("x-b-call-id")).catch(() => null);
                 call.opening = opening?.text;
                 call.openedFrom = opening?.session_id ?? undefined;
+                // Start Eve during the greeting. Outbound calls need history on their first send.
+                if (!call.closed && !call.openedFrom) {
+                  warmup = from(call.key)
+                    .create({ auth: delegateAuth("voice", "phone") })
+                    .then(({ created, session }) => (created ? session : undefined))
+                    .catch(() => undefined);
+                }
                 await say(peer, call.opening ?? "Hey.");
               })
               .catch(() => undefined);

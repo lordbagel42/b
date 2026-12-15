@@ -90,11 +90,24 @@ const { default: voice } = await import("../agent/channels/voice-stream.ts");
 const { onlyText, turnText } = await import("../agent/lib/said.ts");
 const { phraseOf } = await import("../agent/lib/abilities.ts");
 
-function connect(query: string, id?: string, stream: (turn: number) => unknown[] | AsyncIterable<unknown> = () => []) {
+function connect(
+  query: string,
+  id?: string,
+  stream: (turn: number) => unknown[] | AsyncIterable<unknown> = () => [],
+  warmup?: Promise<void>,
+) {
   const firstTurn = Promise.withResolvers<void>();
   const turns: { text: string; options: any }[] = [];
   const sent: (string | Buffer)[] = [];
-  const from = () => ({
+  const created: { key: string; options: any }[] = [];
+  const retired: string[] = [];
+  const pending: Promise<unknown>[] = [];
+  const from = (key: string) => ({
+    create: async (options: any) => {
+      created.push({ key, options });
+      await warmup;
+      return { created: true, session: { end: () => retired.push(key) } };
+    },
     send: async (text: string, options: any) => {
       turns.push({ text, options });
       firstTurn.resolve();
@@ -104,9 +117,15 @@ function connect(query: string, id?: string, stream: (turn: number) => unknown[]
   const closes: number[] = [];
   const peer = { send: (frame: string | Buffer) => sent.push(frame), close: (code: number) => closes.push(code) };
   const headers = id ? { "x-b-call-id": id } : {};
-  const socket = (voice.routes[0] as any).handler(new Request(`https://example.org/?token=offline${query}`, { headers }), { from });
+  const socket = (voice.routes[0] as any).handler(new Request(`https://example.org/?token=offline${query}`, { headers }), {
+    from,
+    waitUntil: (work: Promise<unknown>) => pending.push(work),
+  });
   socket.open(peer);
   return {
+    created,
+    retired,
+    pending,
     firstTurn: firstTurn.promise,
     turns,
     sent,
@@ -140,6 +159,40 @@ test("phone overlaps Fish transcription with silence but cannot act before the e
   assert.equal(turnText([{ kind: "text", text: line.turns[0].text }]), "test utterance 25600");
   assert.deepEqual(fixture.clips, ["phone:assistant", "phone:user"]);
   line.close();
+});
+
+test("a silent phone call greets immediately and retires even a late session without sending a turn", async () => {
+  const warmup = Promise.withResolvers<void>();
+  const line = connect("", undefined, undefined, warmup.promise);
+  await setImmediate();
+  assert.deepEqual(line.sent.map(String), ["Hey."]);
+  assert.equal(line.created.length, 1);
+  const { key, options } = line.created[0];
+  assert.equal(options.auth.attributes.device, "phone");
+  assert.equal(options.auth.attributes.directCommand, undefined);
+  line.close();
+  warmup.resolve();
+  await Promise.all(line.pending);
+  assert.deepEqual(line.retired, [key]);
+  assert.deepEqual(line.turns, []);
+});
+
+test("first speech doesn't wait for a pending warmup or depend on a successful one", async () => {
+  for (const fail of [false, true]) {
+    const warmup = Promise.withResolvers<void>();
+    const line = connect("", undefined, undefined, warmup.promise);
+    await setImmediate();
+    if (fail) warmup.reject(new Error("offline"));
+    line.pcm(6400);
+    line.pcm(11200, 0);
+    await line.firstTurn;
+    assert.equal(line.turns.length, 1);
+    assert.equal(line.turns[0].options.auth.attributes.directCommand, "yes");
+    line.close();
+    warmup.resolve();
+    await Promise.all(line.pending);
+    assert.deepEqual(line.retired, []);
+  }
 });
 
 test("speaker overlaps transcription with local silence, but waits for end and drops stale drafts", async () => {
@@ -802,6 +855,7 @@ test("phone greetings and history belong only to one verified, live outbound leg
     line.pcm(6400);
     line.pcm(11200, 0);
     await line.firstTurn;
+    if (line.turns[0].options.history) assert.deepEqual(line.created, []);
     return [String(line.sent[0]), line.turns[0].options.history?.[0].text];
   }
   const generic = ["Hey.", undefined];
