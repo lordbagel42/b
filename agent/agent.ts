@@ -237,6 +237,9 @@ export default defineAgent({
         if (reason === "error" || noteTtftTrip(rootId, now)) demoteSession(rootId, now);
         console.log(`model_fallback ${JSON.stringify({ reason, stage, primary, fallback, session: rootId, budgetMs, elapsedMs })}`);
       },
+      // Time to first token per streamed call, for the latency dashboards in Axiom.
+      onFirstOutput: ({ model, ms, fellBack }) =>
+        console.log(`model_ttft ${JSON.stringify({ model, ms, fellBack, session: sessionId, turn: turnId })}`),
     });
     mark("wrap");
     logSelect("fireworks");

@@ -57,6 +57,11 @@ export interface WithModelFallbackOptions {
   ttftBudgetMs?: number | null;
   /** Called exactly once per call that actually falls back, before the fallback attempt. */
   onFallback?: (info: FallbackInfo) => void;
+  /**
+   * Called once per streamed call when its first output arrives: the model that produced it
+   * and the ms since the call started (the user-felt time to first token, fallback included).
+   */
+  onFirstOutput?: (info: { model: string; ms: number; fellBack: boolean }) => void;
   /** Clock, injectable for tests. Defaults to Date.now(). */
   now?: () => number;
 }
@@ -187,7 +192,8 @@ async function readPrefix(reader: ReadableStreamDefaultReader<any>) {
       throw new Error("Model finished before producing output");
     }
     parts.push(value);
-    if (["stream-start", "response-metadata", "text-start", "text-end", "reasoning-start", "reasoning-end", "raw"].includes(value.type)) continue;
+    if (["stream-start", "response-metadata", "text-start", "text-end", "reasoning-start", "reasoning-end", "raw"].includes(value.type))
+      continue;
     if ((value.type === "text-delta" || value.type === "reasoning-delta") && value.delta === "") continue;
     return parts;
   }
@@ -283,7 +289,9 @@ export function withModelFallback(
         const result =
           budgetMs === null
             ? await withCallerAbort(attempt, callerSignal)
-            : await withBudget(attempt, budgetMs - (now() - startedAt), budgetMs, primary.modelId, callerSignal, () => primaryController.abort());
+            : await withBudget(attempt, budgetMs - (now() - startedAt), budgetMs, primary.modelId, callerSignal, () =>
+                primaryController.abort(),
+              );
         unlink();
         return result;
       } catch (error) {
@@ -317,6 +325,13 @@ export function withModelFallback(
           error,
         });
       const remaining = () => (budgetMs === null ? Number.POSITIVE_INFINITY : budgetMs - (now() - startedAt));
+      const firstOutput = (model: string, fellBack: boolean) => {
+        try {
+          options.onFirstOutput?.({ model, ms: now() - startedAt, fellBack });
+        } catch {
+          // Best-effort notification only.
+        }
+      };
 
       let primaryReader: ReadableStreamDefaultReader<any> | undefined;
       try {
@@ -341,6 +356,7 @@ export function withModelFallback(
               });
         // Output arrived within budget: the primary owns this call now, including
         // any error it raises later. unlink runs when its stream ends (see streamFromReader).
+        firstOutput(primary.modelId, false);
         return { ...primaryResult, stream: streamFromReader(reader, first, unlink) };
       } catch (error) {
         const primaryError = error;
@@ -382,6 +398,7 @@ export function withModelFallback(
           if (isCallerAborted(callerSignal)) throw fallbackError;
           throw bothFailedError(primary, primaryError, fallback, fallbackError);
         }
+        firstOutput(fallback.modelId, true);
         return { ...fallbackResult, stream: streamFromReader(fallbackReader, first, () => {}) };
       }
     },
@@ -406,5 +423,9 @@ export interface CreateUltrafastFallbackModelOptions extends WithModelFallbackOp
 
 export function createUltrafastFallbackModel(options: CreateUltrafastFallbackModelOptions = {}): LanguageModelLike {
   const createModel = options.createModel ?? defaultLanguageModel;
-  return withModelFallback(createModel(options.primaryId ?? PRIMARY_MODEL_ID), createModel(options.fallbackId ?? FALLBACK_MODEL_ID), options);
+  return withModelFallback(
+    createModel(options.primaryId ?? PRIMARY_MODEL_ID),
+    createModel(options.fallbackId ?? FALLBACK_MODEL_ID),
+    options,
+  );
 }

@@ -184,6 +184,29 @@ test("primary rejects before any part: fallback is used and onFallback fires onc
   assert.equal(typeof infos[0]!.elapsedMs, "number");
 });
 
+test("onFirstOutput reports the model that produced the first real output and the time from call start", async () => {
+  let clock = 1000;
+  const firsts: { model: string; ms: number; fellBack: boolean }[] = [];
+  const primary = fakeModel(PRIMARY_MODEL_ID, { streamParts: [{ type: "response-metadata" }, part("hi")] });
+  const fallback = fakeModel(FALLBACK_MODEL_ID, { streamParts: [part("rescued")] });
+  const onFirstOutput = (info: (typeof firsts)[number]) => firsts.push(info);
+  const model = withModelFallback(primary, fallback, { now: () => (clock += 250), onFirstOutput });
+  await collect((await model.doStream({ prompt: [] })).stream);
+  const broken = withModelFallback(fakeModel(PRIMARY_MODEL_ID, { streamRejects: new Error("boom") }), fallback, {
+    now: () => (clock += 250),
+    onFirstOutput,
+  });
+  await collect((await broken.doStream({ prompt: [] })).stream);
+  assert.deepEqual(
+    firsts.map(({ model, fellBack }) => ({ model, fellBack })),
+    [
+      { model: PRIMARY_MODEL_ID, fellBack: false },
+      { model: FALLBACK_MODEL_ID, fellBack: true },
+    ],
+  );
+  assert.ok(firsts.every(({ ms }) => ms > 0));
+});
+
 test("primary yields nothing within a tiny budget: falls back with reason ttft", async () => {
   const infos: FallbackInfo[] = [];
   const primary = fakeModel(PRIMARY_MODEL_ID, { streamHang: true });
