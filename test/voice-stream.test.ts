@@ -80,6 +80,8 @@ registerHooks({
   },
 });
 const { default: voice } = await import("../agent/channels/voice-stream.ts");
+const { onlyText } = await import("../agent/lib/said.ts");
+const { phraseOf } = await import("../agent/lib/abilities.ts");
 
 function connect(query: string, id?: string, stream: (turn: number) => unknown[] | AsyncIterable<unknown> = () => []) {
   const firstTurn = Promise.withResolvers<void>();
@@ -121,6 +123,8 @@ test("phone overlaps Fish transcription with silence but cannot act before the e
   await line.firstTurn;
   assert.equal(fixture.inputs.length, 1);
   assert.equal(line.turns[0].options.answerText, "test utterance 7360");
+  // Instant dispatch and phrase learning read the words, not the call header around them.
+  assert.equal(onlyText([{ role: "user", content: line.turns[0].text }]), "test utterance 7360");
   assert.deepEqual(fixture.clips, ["phone:assistant", "phone:user"]);
   line.close();
 });
@@ -525,6 +529,8 @@ test("a live page selection speaks on the phone without another utterance or ans
   assert.equal(line.turns.length, 2);
   assert.equal(line.turns[0].options.auth.attributes.device, "phone");
   assert.match(line.turns[1].text, /Harbor Inn/);
+  // A tapped page is data: it never reads as a command someone said.
+  assert.equal(phraseOf(onlyText([{ role: "user", content: line.turns[1].text }])!), null);
   assert.equal(line.turns[1].options.answerText, undefined);
   assert.equal(String(line.sent.at(-1)), "Two rooms available.");
   line.close();
