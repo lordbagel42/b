@@ -111,8 +111,10 @@ const setup = (id: string, base: string, REPO: string) =>
 // Stops everything from the previous run: its session, which holds fx, timeout and the shell, and any
 // process fx started (it marks every command with AI_AGENT=fx), including daemons that left the session.
 // The boot id check keeps a pid from before a restart from matching an unrelated process.
+// /proc files report a size of 0, so compare their text: `cmp -s` would always call them different.
+const sameBoot = (STATE: string) => `[ "$(cat ${STATE}/boot 2>/dev/null)" = "$(cat /proc/sys/kernel/random/boot_id)" ]`;
 const stopRun = (STATE: string) =>
-  `if cmp -s ${STATE}/boot /proc/sys/kernel/random/boot_id && pid=$(cat ${STATE}/pid 2>/dev/null) && [ -n "$pid" ]; then pkill -KILL -s "$pid"; fi; ` +
+  `if ${sameBoot(STATE)} && pid=$(cat ${STATE}/pid 2>/dev/null) && [ -n "$pid" ]; then pkill -KILL -s "$pid"; fi; ` +
   `for p in $(grep -lz '^AI_AGENT=fx$' /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3); do kill -KILL "$p" 2>/dev/null; done`;
 
 // Each fx run is capped so a hung one can't hold the job or burn tokens indefinitely.
@@ -187,7 +189,7 @@ export async function poll(id: string, client = daytona): Promise<Run> {
   const STATE = state(await homeOf(ws));
   const { output } = await sh(
     ws,
-    `cat ${STATE}/exit 2>/dev/null || { cmp -s ${STATE}/boot /proc/sys/kernel/random/boot_id && kill -0 "$(cat ${STATE}/pid 2>/dev/null)" 2>/dev/null && echo running || echo gone; }`,
+    `cat ${STATE}/exit 2>/dev/null || { ${sameBoot(STATE)} && kill -0 "$(cat ${STATE}/pid 2>/dev/null)" 2>/dev/null && echo running || echo gone; }`,
   );
   const exit = output.trim();
   if (exit === "running") return { state: "running" };
