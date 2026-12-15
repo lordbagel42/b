@@ -22,6 +22,16 @@ export async function dispatchModel(ctx: DynamicModelContext) {
   const direct = caller.authenticator === "slack" && (!via || via === "voice") && directCommand === "yes";
   if (via !== "eval" && via !== "routine" && !direct) return null;
   const input = ctx.turn.input;
+  // The phone already answered this exact utterance. Keep the exchange in Eve's
+  // history without generating a second answer or running a tool.
+  const { phoneReply, phoneInput, device } = caller.attributes;
+  if (via === "voice" && device === "phone" && typeof phoneReply === "string" && typeof phoneInput === "string") {
+    const { turnText } = await import("./said.js");
+    if (turnText(input) === phoneInput) {
+      const { mockModel } = await import("eve/evals");
+      return mockModel({ modelId: "phone-chat", provider: "b", respond: () => phoneReply });
+    }
+  }
   const hit = await ctx
     .memo(["dispatch", ctx.turn.id], async () => {
       const { turnText } = await import("./said.js");

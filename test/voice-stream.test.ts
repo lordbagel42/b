@@ -57,6 +57,7 @@ const fixture = {
   speakSignals: [] as (AbortSignal | undefined)[],
   failEarly: false,
   predictions: 0,
+  chat: async (_prompt: string) => "Thanks!",
   guess: undefined as string | undefined,
   recent: [] as { role: string; content: string }[],
   partial: "",
@@ -70,6 +71,15 @@ Object.assign(globalThis, { voiceFixture: fixture });
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier === "./db.js") return { url: "data:text/javascript," + encodeURIComponent(database), shortCircuit: true };
+    if (specifier === "ai" && context.parentURL?.endsWith("/phone-chat.ts"))
+      return {
+        url:
+          "data:text/javascript," +
+          encodeURIComponent(
+            `export const generateText = async ({prompt}) => ({text: await globalThis.voiceFixture.chat(prompt), finishReason: 'stop'})`,
+          ),
+        shortCircuit: true,
+      };
     if (specifier.endsWith("/voice-prediction.js"))
       return {
         url:
@@ -166,6 +176,93 @@ test("phone overlaps Fish transcription with silence but cannot act before the e
   assert.equal(turnText([{ kind: "text", text: line.turns[0].text }]), "test utterance 25600");
   assert.deepEqual(fixture.clips, ["phone:assistant", "phone:user"]);
   line.close();
+});
+
+test("only standalone social and general knowledge turns can take the short phone path", async () => {
+  const { phoneChat } = await import("../agent/lib/phone-chat.ts");
+  for (const text of ["How are you?", "What's a transistor?", "How does an elevator work?", "What's 42 times 3?", "You're really quick!"]) {
+    assert.ok(phoneChat(text), text);
+  }
+  for (const text of [
+    "How are you doing on that?",
+    "That's nice, send it.",
+    "What is my address?",
+    "What is the time now?",
+    "What's a good idea for my project?",
+    "Turn on the lights.",
+    "Yes.",
+    "Hang up.",
+  ]) {
+    assert.equal(phoneChat(text), false, text);
+  }
+});
+
+test("phone small talk speaks once at the endpoint and records that exact reply in Eve", async () => {
+  const { dispatchModel } = await import("../agent/lib/dispatch.ts");
+  const line = connect("", undefined, () => {
+    throw Error("phone chat should not stream a second answer");
+  });
+  try {
+    await setImmediate();
+    fixture.partial = "Okay, okay, that's pretty quick.";
+    line.pcm(6400);
+    line.pcm(3840, 0);
+    await setImmediate();
+    assert.deepEqual(line.sent.map(String), ["Hey."]);
+    assert.equal(line.turns.length, 0);
+    line.pcm(7360, 0);
+    await line.firstTurn;
+    await setImmediate();
+    assert.deepEqual(line.sent.map(String), ["Hey.", "Thanks!"]);
+    const [{ text, options }] = line.turns;
+    assert.equal(options.auth.attributes.phoneReply, "Thanks!");
+    assert.equal(options.turnPolicy, "queue");
+    const model = (input: string) =>
+      dispatchModel({
+        session: { auth: { current: options.auth } },
+        turn: { id: "turn_0", input: [{ kind: "text", text: input }] },
+        memo: async (_key: unknown, fn: () => unknown) => fn(),
+        messages: async () => [],
+      } as never);
+    assert.equal((await model(text))?.modelId, "phone-chat");
+    assert.equal(await model("Different words."), null);
+  } finally {
+    fixture.partial = "";
+    line.close();
+  }
+});
+
+test("phone chat drops revised speech and falls back on SKIP or a model failure", async () => {
+  const original = fixture.chat;
+  for (const mode of ["revision", "skip", "error"]) {
+    const line = connect("", undefined, () => [{ type: "content.delta", data: { kind: "text", partId: "result", delta: "Full reply." } }]);
+    try {
+      await setImmediate();
+      fixture.chat = async () => {
+        if (mode === "error") throw Error("offline");
+        return mode === "skip" ? "SKIP" : "Thanks!";
+      };
+      fixture.partial = "That's cool.";
+      line.pcm(6400);
+      line.pcm(3840, 0);
+      await setImmediate();
+      if (mode === "revision") {
+        fixture.partial = "That's cool, turn off the light.";
+        line.pcm(6400);
+        line.pcm(3840, 0);
+      }
+      line.pcm(11200, 0);
+      await line.firstTurn;
+      await setImmediate();
+      assert.equal(line.turns[0].options.answerText, fixture.partial);
+      assert.equal(line.turns[0].options.auth.attributes.phoneReply, undefined);
+      assert.deepEqual(line.sent.map(String), ["Hey.", "Full reply."]);
+    } finally {
+      fixture.partial = "";
+      fixture.chat = original;
+      line.close();
+    }
+  }
 });
 
 test("a silent phone call greets immediately and retires even a late session without sending a turn", async () => {
