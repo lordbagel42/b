@@ -61,7 +61,12 @@ export async function uploadAttachment(bytes: Uint8Array, filename: string, type
 }
 
 /** Sends one message carrying uploaded files: the file itself, or a group when there are several. */
-export async function sendAttachments(spaceId: string, senderId: string, attachmentIds: string[], options?: PhotonOptions): Promise<string> {
+export async function sendAttachments(
+  spaceId: string,
+  senderId: string,
+  attachmentIds: string[],
+  options?: PhotonOptions,
+): Promise<string> {
   const content =
     attachmentIds.length === 1
       ? { type: "attachment", attachmentId: attachmentIds[0] }
