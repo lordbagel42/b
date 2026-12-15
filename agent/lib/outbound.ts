@@ -234,26 +234,39 @@ export async function post(app: App, threadId: string, markdown: string, files: 
   const { bot } = await import("../channels/whatsapp.js");
   await bot.initialize();
   const thread = bot.thread(threadId);
-  let linked = false;
-  let messageId: string | undefined;
-  for (const file of files) {
-    try {
-      // Each file first, so a refusal doesn't leave the text posted on its own.
-      const sent = await thread.post({ markdown: "", files: [file] });
-      messageId ??= sent.id;
-    } catch (error) {
-      const { isNotImplemented } = await import("eve/channels/chat-sdk");
-      if (!isNotImplemented(error)) throw error;
-      const { hostFile } = await import("./hosted-files.js");
-      markdown = `${markdown ? `${markdown}\n` : ""}${file.filename}: ${await hostFile(file.data, file.filename)}`;
-      linked = true;
-    }
-  }
-  if (markdown) {
-    const quote = replyTo.trim();
+  return postPhoton(threadId, markdown, files, replyTo, async (text, quote) => {
     // thread.reply() quotes; thread.post() sends a loose message, which is what a plain send is.
-    const sent = quote ? await thread.reply(quote, { markdown }) : await thread.post({ markdown });
-    messageId ??= sent.id;
+    const sent = quote ? await thread.reply(quote, { markdown: text }) : await thread.post({ markdown: text });
+    return { id: sent.id };
+  });
+}
+
+/**
+ * Files, then text, on a Photon chat. Files go first as a real attachment message, so a photo
+ * arrives as a photo; a file the platform won't take goes on as a hosted link instead, and the text
+ * still sends either way. `sendText` is the chat's own text send, so quoting stays its business.
+ */
+export async function postPhoton(
+  threadId: string,
+  markdown: string,
+  files: File[],
+  replyTo: string,
+  sendText: (markdown: string, replyTo: string) => Promise<{ id: string }>,
+): Promise<{ messageId?: string; linked: boolean }> {
+  // photon:<spaceId>:<agentUserId>:<spaceKind>, the adapter's own thread id.
+  const [, spaceId = "", senderId = ""] = threadId.split(":");
+  if (!files.length) return { messageId: markdown ? (await sendText(markdown, replyTo.trim())).id : undefined, linked: false };
+  const { deliverFiles } = await import("./photon-files.js");
+  const { platformOfAgent, stopTyping } = await import("./photon.js");
+  const platform = await platformOfAgent(senderId).catch(() => undefined);
+  const delivery = await deliverFiles(spaceId, senderId, files, { platform });
+  if (delivery.markdown) markdown = `${markdown ? `${markdown}\n` : ""}${delivery.markdown}`;
+  let messageId: string | undefined;
+  if (markdown) {
+    messageId = (await sendText(markdown, replyTo.trim())).id;
+  } else {
+    // Nothing to follow the files, so stop the typing bubble they were sent under.
+    await stopTyping(spaceId, senderId);
   }
-  return { messageId, linked };
+  return { messageId, linked: delivery.linked };
 }
