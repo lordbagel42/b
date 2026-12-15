@@ -28,6 +28,32 @@ import { saveSamples, type Sample } from "../lib/performance.js";
 /** Louder than this counts as speech. 8 kHz phone audio sits well above it. */
 const SPEECH_LEVEL = 0.012;
 
+// Only an explicit request to disconnect this line. Never match a fragment of a longer task.
+const HANG_UP =
+  /^(?:(?:okay|ok|alright|all right|please|hey b)[, ]+)*(?:(?:can|could|would) you )?(?:hang up|end (?:the|this) call)(?:,? (?:now|please|thanks))?[.!?]*$/i;
+
+// Fish can reverse a short command when the leading silence changes. Check both versions
+// during the same pause. A contradiction is different from a failed upload: ask again.
+async function phoneDraft(clip: Buffer, rate: number, signal: AbortSignal) {
+  const [words, check] = await Promise.all([
+    transcribePcm(Buffer.concat([Buffer.alloc(rate), clip]), rate, signal),
+    transcribePcm(clip, rate, signal).catch(() => undefined),
+  ]);
+  if (!check || !words) return words;
+  const negated = /\b(?:no|not|never|don['’]?t|cancel)\b/i;
+  const direction = (s: string) =>
+    s
+      .toLowerCase()
+      .match(/\b(on|off)\b/g)
+      ?.join(" ");
+  const a = direction(words);
+  const b = direction(check);
+  if ((a && b && a !== b) || negated.test(words) !== negated.test(check) || HANG_UP.test(words) !== HANG_UP.test(check)) return null;
+  // Don't split a hesitant "turn ... the lights on" if either reading is unfinished.
+  if (pauseMs(check) === 1100) return check;
+  return words;
+}
+
 // Drafts may lag the audio. Only a final transcript can trigger a turn.
 function pauseMs(partial: string) {
   const words = partial.trim();
@@ -61,7 +87,7 @@ const SENTENCE = /^[\s\S]*?(?:[.!?]|[,;:](?<=[\s\S]{37}))(?=\s)/;
 /** In a huddle, b answers only what's said to it. Speech-to-text writes the letter as "b", "bee", or "be". */
 const ADDRESSED = /\b(b|bee|hey be)\b/i;
 
-const NOTHING_HEARD = new Set(["", "silence", "music", "no speech", "you", "thank you"]);
+const NOTHING_HEARD = new Set(["", "silence", "music", "no speech", "you", "thank you", "uh", "um"]);
 
 /** A caller saying these is just listening. Given a turn, b restates its last answer, so it says one thing four ways. */
 const ACKNOWLEDGED = new Set([
@@ -536,15 +562,14 @@ export default defineChannel({
         if (!tap) remember("assistant", said);
         tell(peer, { type: "turn", state: "end" });
         if (call.hangUp && !call.closed) {
-          // Let the goodbye finish playing, then close; the bridge hangs up the call.
-          await new Promise((resolve) => setTimeout(resolve, Math.max(0, call.playingUntil - Date.now()) + 300));
+          // The PBX bridge drains any goodbye already sent before it hangs up.
           peer.close(1000, "b hung up");
         }
       };
 
       // Allow one more early attempt after a mid-sentence pause. Never use a
       // transcript for a command if the caller adds more words.
-      let draft: (Prediction & { result: Promise<string | undefined> }) | undefined;
+      let draft: (Prediction & { result: Promise<string | null | undefined>; pending: boolean }) | undefined;
       // A growing prefix can prepare speech, never supply the transcript for a turn.
       let preview: Prediction | undefined;
       let nextPreviewMs = 1500;
@@ -607,7 +632,7 @@ export default defineChannel({
         const speaker = call.speaker;
         const finalText = transcription.then(async () => {
           const words = await early?.result;
-          if (call.closed || turn <= call.hushed) return;
+          if (call.closed || turn <= call.hushed || words === null) return;
           // A number can be an answer. Recheck an isolated number against the entire utterance
           // before trusting it: a short draft of a spoken command can sound like a percentage.
           if (words && (!/^\W*\d+[\d.,% ]*$/.test(words) || call.lastSaid.trim().endsWith("?"))) return words;
@@ -616,9 +641,21 @@ export default defineChannel({
             return undefined;
           });
         });
-        transcription = finalText;
+        // A caller can disconnect even while the previous Eve turn is still running. Wait for
+        // the endpoint (never a rolling transcript), but not for the answer queue or synthesis.
+        const transcript = finalText.then((text) => {
+          if (device === "phone" && !call.closed && text && HANG_UP.test(text.trim())) {
+            archive?.write("user", utterance, text, call.sessionId);
+            close();
+            peer.send(JSON.stringify({ type: "clear" }));
+            peer.close(1000, "caller hung up");
+            return;
+          }
+          return text;
+        });
+        transcription = transcript;
         call.queue = call.queue
-          .then(() => answer(peer, utterance, turn, speaker, finalText, queuedAt, prediction))
+          .then(() => answer(peer, utterance, turn, speaker, transcript, queuedAt, prediction))
           .finally(() => {
             if (prediction) {
               prediction.cancel.abort();
@@ -736,24 +773,30 @@ export default defineChannel({
             }
             nextPreviewMs = call.bytes / bytesPerMs + 800;
           }
-          if (!speaker && (tooLong || call.silenceMs >= pauseMs(partial))) {
+          // While Fish is still deciding whether this is an unfinished phrase, keep listening.
+          // We would have to wait for that same request after flushing anyway.
+          const awaitingWords = device === "phone" && draft?.pending;
+          if (!speaker && (tooLong || (!awaitingWords && call.silenceMs >= pauseMs(partial)))) {
             flush(peer);
           } else if (
             !draft &&
             attempts < 2 &&
             voicedMs >= 80 &&
-            call.silenceMs >= (device === "phone" ? 120 : speaker ? 100 : 180) &&
+            call.silenceMs >= (device === "phone" ? 240 : speaker ? 100 : 180) &&
             call.bytes >= MIN_UTTERANCE_MS * bytesPerMs
           ) {
             attempts++;
             const cancel = new AbortController();
-            // Give Fish a trailing pause without waiting for it on the line. Only real frames
-            // determine the endpoint, and any continuation invalidates this entire request.
-            const clip = Buffer.concat(call.buffer, call.bytes + (device === "phone" ? 400 * bytesPerMs : 0));
-            const result = transcribePcm(clip, rate, AbortSignal.any([cancel.signal, AbortSignal.timeout(1000)]))
+            // Give Fish room around short phone commands. Keep the real final consonants,
+            // then pad the remaining pause without waiting for it on the line.
+            const shortPhone = device === "phone" && call.bytes <= 2500 * bytesPerMs;
+            const pad = shortPhone ? Math.max(0, 700 - call.silenceMs) : device === "phone" ? 400 : 0;
+            const clip = Buffer.concat(call.buffer, call.bytes + pad * bytesPerMs);
+            const transcribe = shortPhone ? phoneDraft : transcribePcm;
+            const result = transcribe(clip, rate, AbortSignal.any([cancel.signal, AbortSignal.timeout(1000)]))
               .then((words) => {
                 // After flush the real turn can start immediately. Don't pay for a second model race.
-                if (draft?.cancel !== cancel) return words;
+                if (draft?.cancel !== cancel || !words) return words;
                 partial = words;
                 if (preview?.question === words || (!speaker && call.silenceMs >= pauseMs(words))) return words;
                 preview?.cancel.abort();
@@ -762,7 +805,14 @@ export default defineChannel({
                 return words;
               })
               .catch(() => undefined);
-            draft = { cancel, result };
+            draft = { cancel, result, pending: true };
+            if (device === "phone") {
+              void result.then((words) => {
+                if (draft?.cancel !== cancel) return;
+                draft.pending = false;
+                if (call.silenceMs >= pauseMs(words ?? "")) flush(peer);
+              });
+            }
           }
         },
 

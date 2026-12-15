@@ -12,7 +12,7 @@ const database = `
   import { DatabaseSync } from 'node:sqlite';
   const sql = new DatabaseSync(':memory:');
   export async function db(name, schema) {
-    if (name === 'ability-phrases') return {query: async (_, args) => ({rows: args?.[0] === 'turn on lights' ? [{phrase:args[0], slug:'lights', args:{power:'on'}, reply:'Lights on.'}] : []})};
+    if (name === 'ability-phrases') return {query: async (_, args) => ({rows: ['turn on lights', 'yes'].includes(args?.[0]) ? [{phrase:args[0], slug:'lights', args:{power:'on'}, reply:'Lights on.'}] : []})};
     if (name === 'abilities') return {query: async () => ({rows:[]})};
     if (name === 'call-ends') sql.exec(schema.replace('now()', 'CURRENT_TIMESTAMP'));
     if (name === 'pages') return {query: async (_, [session]) => ({rows: [{call_tap: session === 'test' ? 'Harbor Inn' : null}]})};
@@ -38,6 +38,7 @@ const audio = `
   export const transcribePcm = async (pcm,rate,signal) => {
     fixture.inputs.push({bytes:pcm.length,signal});
     if (signal && fixture.failEarly) throw Error('offline');
+    if (signal && fixture.check && pcm.length === 17600) return fixture.check;
     if (signal && fixture.partial) return fixture.partial;
     if (!signal && fixture.final) return fixture.final;
     return 'test utterance ' + pcm.length;
@@ -52,6 +53,7 @@ const fixture = {
   guess: undefined as string | undefined,
   recent: [] as { role: string; content: string }[],
   partial: "",
+  check: "",
   final: "",
   hold: undefined as ((text: string, signal: AbortSignal) => Promise<void>) | undefined,
   more: undefined as Promise<void> | undefined,
@@ -99,7 +101,8 @@ function connect(query: string, id?: string, stream: (turn: number) => unknown[]
       return { sessionId: "test", stream: () => stream(turns.length) };
     },
   });
-  const peer = { send: (frame: string | Buffer) => sent.push(frame) };
+  const closes: number[] = [];
+  const peer = { send: (frame: string | Buffer) => sent.push(frame), close: (code: number) => closes.push(code) };
   const headers = id ? { "x-b-call-id": id } : {};
   const socket = (voice.routes[0] as any).handler(new Request(`https://example.org/?token=offline${query}`, { headers }), { from });
   socket.open(peer);
@@ -107,6 +110,7 @@ function connect(query: string, id?: string, stream: (turn: number) => unknown[]
     firstTurn: firstTurn.promise,
     turns,
     sent,
+    closes,
     close: () => socket.close(),
     pcm: (length: number, value = 1) => socket.message(peer, { uint8Array: () => new Uint8Array(length).fill(value) }),
     end: () => socket.message(peer, { rawData: '{"type":"end"}' }),
@@ -122,15 +126,18 @@ test("phone overlaps Fish transcription with silence but cannot act before the e
   assert.equal(fixture.inputs.length, 0);
   for (let i = 0; i < 34; i++) line.pcm(320, 0);
   await setImmediate();
-  assert.equal(fixture.inputs[0].bytes, 6400 + (6 + 20) * 320);
+  assert.equal(fixture.inputs[0].bytes, 6400 + (25 + 35) * 320);
   assert.equal(line.turns.length, 0);
   line.pcm(320, 0);
   await line.firstTurn;
-  assert.equal(fixture.inputs.length, 1);
-  assert.equal(line.turns[0].options.answerText, "test utterance 14720");
+  assert.deepEqual(
+    fixture.inputs.map((i) => i.bytes),
+    [25600, 17600],
+  );
+  assert.equal(line.turns[0].options.answerText, "test utterance 25600");
   // Instant dispatch and phrase learning read the words, not the call header around them.
-  assert.equal(onlyText([{ role: "user", content: line.turns[0].text }]), "test utterance 14720");
-  assert.equal(turnText([{ kind: "text", text: line.turns[0].text }]), "test utterance 14720");
+  assert.equal(onlyText([{ role: "user", content: line.turns[0].text }]), "test utterance 25600");
+  assert.equal(turnText([{ kind: "text", text: line.turns[0].text }]), "test utterance 25600");
   assert.deepEqual(fixture.clips, ["phone:assistant", "phone:user"]);
   line.close();
 });
@@ -183,9 +190,9 @@ test("an unfinished thought extends the pause and resumed speech invalidates the
   const line = connect("");
   const before = fixture.inputs.length;
   line.pcm(6400);
-  fixture.partial = "turn on the";
+  fixture.partial = "Turn.";
   line.pcm(3840, 0);
-  await setImmediate();
+  // Fish is still in flight when the default endpoint passes.
   line.pcm(12160, 0);
   await setImmediate();
   assert.equal(line.turns.length, 0);
@@ -194,10 +201,10 @@ test("an unfinished thought extends the pause and resumed speech invalidates the
   fixture.partial = "";
   line.pcm(11200, 0);
   await line.firstTurn;
-  // The draft, one rolling preview once speech passes 1.5 s, then the full utterance.
+  // Both drafts, one rolling preview once speech passes 1.5 s, then the full utterance.
   assert.deepEqual(
     fixture.inputs.slice(before).map((r) => r.bytes),
-    [16640, 28800, 40000],
+    [25600, 17600, 28800, 40000],
   );
   assert.equal(line.turns[0].options.answerText, "test utterance 40000");
   line.close();
@@ -208,15 +215,15 @@ test("a completed question shortens the wait to 460 ms", async () => {
   const before = fixture.inputs.length;
   line.pcm(6400);
   fixture.partial = "turn on the lights?";
-  line.pcm(1920, 0);
+  line.pcm(3840, 0);
   line.pcm(3200);
   assert.ok(fixture.inputs[before].signal?.aborted);
-  line.pcm(1600, 0);
-  assert.equal(fixture.inputs.length, before + 1);
-  line.pcm(320, 0);
+  line.pcm(3520, 0);
   assert.equal(fixture.inputs.length, before + 2);
+  line.pcm(320, 0);
+  assert.equal(fixture.inputs.length, before + 4);
   await setImmediate();
-  line.pcm(5440, 0);
+  line.pcm(3520, 0);
   fixture.partial = "";
   await line.firstTurn;
   assert.equal(line.turns[0].options.answerText, "turn on the lights?");
@@ -385,8 +392,8 @@ test("a failed early transcription falls back and the fixed phone greeting reuse
     }
     assert.equal(fixture.spoken.filter(([text]) => text === "Hey.").length, 1);
     assert.deepEqual(
-      fixture.inputs.slice(-4).map((input) => input.bytes),
-      [17600, 17600, 17600, 17600],
+      fixture.inputs.slice(-6).map((input) => input.bytes),
+      [25600, 17600, 17600, 25600, 17600, 17600],
     );
   } finally {
     fixture.failEarly = false;
@@ -490,7 +497,7 @@ test("a soft correction after a pause cancels the command, while steady line noi
     const draft = fixture.inputs.at(-1)!;
     line.pcm(320, 2);
     assert.ok(draft.signal?.aborted);
-    line.pcm(3200, 0);
+    line.pcm(3840, 0);
     await setImmediate();
     assert.equal(line.turns.length, 0);
     fixture.final = "Turn on the lights. Actually, leave them off.";
@@ -507,6 +514,82 @@ test("a soft correction after a pause cancels the command, while steady line noi
   }
 });
 
+test("contradictory phone transcripts ask for a repeat instead of acting", async () => {
+  for (const [partial, check] of [
+    ["Turn off the lights.", "Turn on the lights."],
+    ["Hang up.", "Don't hang up."],
+    ["Turn on the lights.", "Do not turn on the lights."],
+  ]) {
+    const line = connect("");
+    try {
+      fixture.partial = partial;
+      fixture.check = check;
+      line.pcm(6400);
+      line.pcm(3840, 0);
+      line.pcm(7360, 0);
+      await setImmediate();
+      assert.deepEqual(line.closes, []);
+      assert.deepEqual(line.turns, []);
+      assert.deepEqual(line.sent.map(String), ["Hey.", "Could you repeat that?"]);
+    } finally {
+      fixture.check = fixture.partial = "";
+      line.close();
+    }
+  }
+});
+
+test("a phone hang-up clears queued audio and closes without waiting for a previous answer", async () => {
+  const release = Promise.withResolvers<void>();
+  const line = connect("", undefined, async function* () {
+    await release.promise;
+    yield { type: "content.delta", data: { kind: "text", partId: "a", delta: "Too late." } };
+  });
+  try {
+    line.pcm(6400);
+    line.pcm(11200, 0);
+    await line.firstTurn;
+    fixture.partial = "Okay, hang up.";
+    line.pcm(6400);
+    line.pcm(10880, 0);
+    await setImmediate();
+    assert.deepEqual(line.closes, []);
+    line.pcm(320, 0);
+    await setImmediate();
+    assert.deepEqual(line.closes, [1000]);
+    release.resolve();
+    await setImmediate();
+    assert.deepEqual(line.sent.map(String), ["Hey.", '{"type":"clear"}']);
+    assert.equal(line.turns.length, 1);
+  } finally {
+    release.resolve();
+    fixture.partial = "";
+    line.close();
+  }
+});
+
+test("hang-up is phone-only and never fires on a prefix, negation, or request about another call", async () => {
+  for (const text of ["Don't hang up.", "Hang up the other call.", "Hang up after you send it.", "Hang up."]) {
+    const speaker = text === "Hang up.";
+    const line = connect(speaker ? "&device=speaker" : "");
+    try {
+      fixture.partial = "Hang up.";
+      line.pcm(6400);
+      line.pcm(3840, 0);
+      await setImmediate();
+      fixture.final = text;
+      line.pcm(3200);
+      if (speaker) line.end();
+      else line.pcm(11200, 0);
+      await setImmediate();
+      assert.deepEqual(line.closes, []);
+      assert.equal(line.turns[0].options.answerText, text);
+    } finally {
+      fixture.partial = fixture.final = "";
+      line.close();
+    }
+  }
+});
+
 test("numeric drafts get a full listen, including real numeric replies", async () => {
   for (const final of ["Turn the lights on.", "100%."]) {
     const line = connect("");
@@ -514,8 +597,8 @@ test("numeric drafts get a full listen, including real numeric replies", async (
       fixture.partial = "100%.";
       fixture.final = final;
       line.pcm(6400);
-      line.pcm(1920, 0);
-      line.pcm(9280, 0);
+      line.pcm(3840, 0);
+      line.pcm(7360, 0);
       await setImmediate();
       assert.deepEqual(
         line.turns.map((t) => t.options.answerText),
@@ -545,8 +628,8 @@ test("voice dispatch uses Eve delivery parts and prepares only the confirmed rep
       fixture.partial = "Turn the lights on.";
       const start = fixture.spoken.length;
       line.pcm(6400);
-      line.pcm(1920, 0);
-      line.pcm(9280, 0);
+      line.pcm(3840, 0);
+      line.pcm(7360, 0);
       await line.firstTurn;
       const { text, options } = line.turns[0];
       const input = [{ kind: "text" as const, text }];
@@ -593,6 +676,7 @@ test("only direct owner commands can trigger a shortcut", async () => {
   const direct = { directCommand: "yes" };
   const command = "Turn on the lights.";
   assert.equal((await select(command, direct))?.modelId, "dispatch");
+  assert.equal(await select("Yes.", direct), null, "ignore an existing shortcut learned from a confirmation");
   assert.equal(await select(command, direct, "guest"), null);
   for (const via of [undefined, "voice", "mcp", "sms", "events", "worker"]) {
     assert.equal(await select(command, { via }), null);
