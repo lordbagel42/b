@@ -19,6 +19,9 @@ const DIMENSIONS = 1536;
 const VECTOR_TIMEOUT_MS = 2_500;
 export const recallBudget = (app?: string) => (app === "voice" ? 850 : 5_000);
 
+// Running out of the recall budget is expected (voice gets 850 ms) and falls back to keywords, so it's a warning, not an error.
+const timedOut = (error: unknown) => error instanceof DOMException && error.name === "TimeoutError";
+
 // A signal alone can't interrupt a pool wait or a client that ignores cancellation.
 export async function bounded<T>(task: Promise<T>, signal: AbortSignal): Promise<T> {
   let stop!: () => void;
@@ -509,7 +512,7 @@ export async function matchNotes(
         signal,
       ).catch(
         (error) => (
-          console.error(
+          (timedOut(error) ? console.warn : console.error)(
             `note embeddings failed missing=${fill.missing} embedded=${fill.embedded} inserted=${fill.inserted} chars=${fill.chars}`,
             error,
             { missing: fill.missing, embedded: fill.embedded, inserted: fill.inserted, chars: fill.chars },
@@ -573,7 +576,7 @@ export async function relevantFor(
       // question about "porch lights last time" can find the original request.
       return await bounded(related({ text: cleaned, excludeSession: opts.sessionId, limit }, opts.signal), opts.signal);
     } catch (error) {
-      console.error("past-conversation recall failed", error);
+      (timedOut(error) ? console.warn : console.error)("past-conversation recall failed", error);
       return [];
     } finally {
       if (opts.phases) opts.phases.past = Date.now() - pastStartedAt;
