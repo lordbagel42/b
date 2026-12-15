@@ -3,9 +3,9 @@ import { test } from "node:test";
 import { verify, type RepairDaytona } from "../repair/sandbox.js";
 
 const archive = Buffer.from("main");
-const edits = { "agent/lib/example.ts": "new source", "agent/helper.ts": "helper" };
-const path = "test/repair-example.test.ts";
-const content = "frozen regression";
+const path = "test/example.test.ts";
+const content = "regression";
+const edits = { "agent/lib/example.ts": "new source", "agent/helper.ts": "helper", [path]: content };
 
 function fixture(failure = "") {
   const calls: unknown[] = [];
@@ -43,7 +43,7 @@ function fixture(failure = "") {
           return { exitCode: failed ? 1 : 0, result: output };
         }
         calls.push(cmd);
-        if (failure === "install" && cmd.includes("--frozen-lockfile")) throw Error("private sdk output");
+        if (failure === "install" && cmd.includes("--frozen-lockfile")) return { exitCode: 1, result: "install log" };
         const word = cmd.split(" ").at(-1);
         return { exitCode: word === failure || cmd.endsWith(` ${failure}`) ? 1 : 0, result: "" };
       },
@@ -70,9 +70,9 @@ function fixture(failure = "") {
   return { calls, created, client: async () => client };
 }
 
-test("only trusted main is present during install; both runs use the frozen test offline", async () => {
+test("only trusted main is present during install; the regression runs offline on both versions", async () => {
   const { calls, created, client } = fixture();
-  await verify(archive, edits, path, content, client);
+  await verify(archive, edits, [path], client);
   const [options] = created;
   assert.equal(options.ephemeral, true);
   // npm's registry is the only host install can reach, and nothing is reachable once edits arrive.
@@ -90,9 +90,8 @@ test("only trusted main is present during install; both runs use the frozen test
     `${pnpm} install --frozen-lockfile`,
     { networkBlockAll: true },
     "probe",
-    ["upload", "/tmp/factory-edits.json", JSON.stringify(edits)],
+    ["upload", "/tmp/factory-edits.json", JSON.stringify({ "agent/lib/example.ts": "new source", "agent/helper.ts": "helper" })],
     "repair/policy.mjs",
-    `test ! -e '${path}'`,
     ["upload", `/work/${path}`, content],
     path,
     ["upload", "/work/agent/lib/example.ts", "new source"],
@@ -104,6 +103,28 @@ test("only trusted main is present during install; both runs use the frozen test
     `${pnpm} build`,
     "delete",
   ]);
+});
+
+test("dependency changes install before isolation, and deletions apply offline with the candidate", async () => {
+  const { calls, client } = fixture();
+  const lock = "lockfile: changed";
+  await verify(archive, { "pnpm-lock.yaml": lock, "repair/factory.ts": "x", "agent/old.ts": null }, [], client);
+  const install = calls.indexOf("/tmp/tools/node_modules/.bin/pnpm install --frozen-lockfile");
+  assert.deepEqual(calls[install - 1], ["upload", "/work/pnpm-lock.yaml", lock]);
+  const isolated = calls.findIndex((c) => JSON.stringify(c) === JSON.stringify({ networkBlockAll: true }));
+  assert.ok(calls.indexOf("rm -f -- 'agent/old.ts'") > isolated);
+});
+
+test("a test-only change is never automatic", async () => {
+  const { client } = fixture();
+  assert.equal(await verify(archive, { [path]: content }, [path], client), false);
+});
+
+test("policy sees only the application change, not the regression tests that prove it", async () => {
+  const { calls, client } = fixture();
+  await verify(archive, edits, [path], client);
+  const policy = calls.find((c) => Array.isArray(c) && c[1] === "/tmp/factory-edits.json") as string[];
+  assert.deepEqual(Object.keys(JSON.parse(policy[2])), ["agent/lib/example.ts", "agent/helper.ts"]);
 });
 
 for (const [failure, stage] of Object.entries({
@@ -118,16 +139,17 @@ for (const [failure, stage] of Object.entries({
 })) {
   test(`rejects ${failure} with only a stage error and deletes the sandbox`, async () => {
     const { calls, client } = fixture(failure);
-    await assert.rejects(verify(archive, edits, path, content, client), { message: `repair sandbox failed: ${stage}` });
+    await assert.rejects(verify(archive, edits, [path], client), { message: `repair sandbox failed: ${stage}` });
     assert.equal(calls.at(-1), "delete");
-    if (["install", "isolation"].includes(stage)) assert.ok(!JSON.stringify(calls).includes(content));
+    if (["install", "isolation"].includes(stage)) assert.ok(!JSON.stringify(calls).includes("new source"));
     if (stage === "base regression") assert.ok(!calls.includes("/tmp/tools/node_modules/.bin/pnpm typecheck"));
   });
 }
 
-test("rejects replacing the regression test even via traversal", async () => {
+test("rejects traversal and regression tests the change doesn't include", async () => {
   const { created, client } = fixture();
-  for (const file of [path, `agent/../${path}`])
-    await assert.rejects(verify(archive, { [file]: "changed" }, path, content, client), /invalid repair paths/);
+  for (const bad of ["agent/../x.ts", ".git/config", "node_modules/x/index.js"])
+    await assert.rejects(verify(archive, { [bad]: "changed" }, [], client), /invalid repair paths/);
+  await assert.rejects(verify(archive, { "agent/x.ts": "changed" }, ["test/other.test.ts"], client), /invalid repair paths/);
   assert.equal(created.length, 0);
 });

@@ -14,6 +14,16 @@ const reporter = `export default async function* (events) {
 
 const ROOT = "/work";
 
+// Only failed checks are actionable by the coder. Keep diagnostics out of public status messages.
+export class CheckFailure extends Error {
+  constructor(
+    readonly stage: string,
+    readonly diagnostics = "",
+  ) {
+    super(`repair sandbox failed: ${stage}`);
+  }
+}
+
 /** The slice of a Daytona sandbox the verifier uses, so a test can hand it a fake. */
 export interface RepairSandbox {
   readonly process: {
@@ -39,22 +49,24 @@ async function daytona(): Promise<RepairDaytona> {
 
 const q = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
+const manifests = new Set(["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]);
+
 export async function verify(
   archive: Buffer,
-  edits: Record<string, string>,
-  testPath: string,
-  test: string,
+  changes: Record<string, string | null>,
+  tests: string[],
   client: () => Promise<RepairDaytona> = daytona,
 ): Promise<boolean> {
-  const files = Object.entries(edits).map(([path, content]) => ({ path, content }));
+  const paths = Object.keys(changes);
   if (
-    !/^test\/[\w.-]+\.test\.ts$/.test(testPath) ||
-    !files.length ||
-    files.some(
-      ({ path }) => path.startsWith("test/") || path.split("/").some((part) => !/^[\w-][\w.-]*$/.test(part) || part === "node_modules"),
-    )
+    !paths.length ||
+    paths.some((path) => path.split("/").some((part) => !/^[\w.-]+$/.test(part) || /^\.\.?$|^\.git$|^node_modules$/.test(part))) ||
+    tests.some((path) => !/^test\/[\w./-]+\.test\.ts$/.test(path) || typeof changes[path] !== "string")
   )
     throw Error("invalid repair paths");
+  const upload = (only: (path: string) => boolean) =>
+    paths.filter(only).flatMap((path) => (changes[path] === null ? [] : [{ path, content: changes[path]! }]));
+  const removed = paths.filter((path) => changes[path] === null);
 
   let stage = "setup";
   try {
@@ -63,7 +75,7 @@ export async function verify(
     ).create(
       {
         image: "node:26-bookworm",
-        resources: { cpu: 2, memory: 4, disk: 10 },
+        resources: { cpu: 4, memory: 8, disk: 10 },
         ephemeral: true,
         autoStopInterval: 15,
         domainAllowList: "registry.npmjs.org",
@@ -84,9 +96,10 @@ export async function verify(
       };
       // uploadFile doesn't create directories, so every parent goes in first.
       const write = async (batch: { path: string; content: string | Buffer }[]) => {
-        const paths = batch.map((file) => (file.path.startsWith("/") ? file.path : `${ROOT}/${file.path}`));
-        await check(`mkdir -p ${[...new Set(paths.map((path) => path.slice(0, path.lastIndexOf("/"))))].map(q).join(" ")}`);
-        await Promise.all(batch.map((file, i) => sandbox.fs.uploadFile(Buffer.from(file.content), paths[i]!)));
+        if (!batch.length) return;
+        const targets = batch.map((file) => (file.path.startsWith("/") ? file.path : `${ROOT}/${file.path}`));
+        await check(`mkdir -p ${[...new Set(targets.map((path) => path.slice(0, path.lastIndexOf("/"))))].map(q).join(" ")}`);
+        await Promise.all(batch.map((file, i) => sandbox.fs.uploadFile(Buffer.from(file.content), targets[i]!)));
       };
       // Commands run in ROOT, and Daytona can't start one in a directory that doesn't exist yet.
       if ((await sandbox.process.executeCommand(`mkdir -p ${ROOT}`)).exitCode !== 0) throw Error();
@@ -95,7 +108,10 @@ export async function verify(
       stage = "install";
       const pnpm = "/tmp/tools/node_modules/.bin/pnpm";
       await check("npm install --prefix /tmp/tools --no-audit --no-fund pnpm@12.0.0");
-      await check(`${pnpm} install --frozen-lockfile`);
+      // Dependency changes install while the registry is reachable; the rest of the change arrives offline.
+      await write(upload((path) => manifests.has(path)));
+      const install = await sandbox.process.executeCommand(`${pnpm} install --frozen-lockfile`, ROOT, undefined, 600);
+      if (install.exitCode !== 0) throw new CheckFailure(stage, install.result?.slice(-4000));
       stage = "isolation";
       await sandbox.updateNetworkSettings({ networkBlockAll: true });
       // Proof, not trust: the registry install just reached must now be unreachable.
@@ -103,43 +119,56 @@ export async function verify(
         `timeout 20 node -e "fetch('https://registry.npmjs.org/').then(() => process.exit(0), () => process.exit(1))"`,
         60,
       );
-      if (probe.exitCode === 0) throw Error();
+      if (probe.exitCode !== 1) throw Error();
 
       stage = "policy";
+      // Policy classifies the application change; the regression tests that prove it don't count against it.
+      const edits = Object.fromEntries(upload((path) => !path.startsWith("test/")).map((file) => [file.path, file.content]));
       await write([{ path: "/tmp/factory-edits.json", content: JSON.stringify(edits) }]);
       const policy = await run("node repair/policy.mjs");
       if (policy.exitCode !== 0) throw Error();
-      const automatic = (policy.result ?? "").trim() === "automatic";
+      const automatic = !removed.length && Object.keys(edits).length > 0 && (policy.result ?? "").trim() === "automatic";
 
-      stage = "base regression";
-      await check(`test ! -e ${q(testPath)}`);
-      const frozen = { path: testPath, content: test };
+      // The regression tests must fail by assertion on main and fully pass on the candidate.
       const regression = () =>
         run(
-          `node --import tsx --test ${q(`--test-reporter=data:text/javascript,${encodeURIComponent(reporter).replaceAll("'", "%27")}`)} ${q(testPath)}`,
-          60,
+          `node --import tsx --test ${q(`--test-reporter=data:text/javascript,${encodeURIComponent(reporter).replaceAll("'", "%27")}`)} ${tests.map(q).join(" ")}`,
+          300,
         );
-      await write([frozen]);
-      const base = await regression();
-      const results = base.result ?? "";
-      if (base.exitCode !== 1 || results !== "ap") throw Error();
-
+      if (tests.length) {
+        stage = "base regression";
+        // Main plus fx's new test files, including fixtures and helpers under test/, so a failure here is the bug, not a missing import.
+        await write(upload((path) => path.startsWith("test/")));
+        const base = await regression();
+        const results = base.result ?? "";
+        if (base.exitCode !== 1 || !results.includes("a") || /[^ap]/.test(results))
+          throw new CheckFailure(
+            stage,
+            results && !/[^p]/.test(results)
+              ? "The regression tests already pass on main, so they don't show the change."
+              : "The regression tests must fail by assertion on main, without loader errors or skips.",
+          );
+      }
       stage = "candidate regression";
-      await write([...files, frozen]);
-      const candidate = await regression();
-      if (candidate.exitCode !== 0 || candidate.result !== "p".repeat(results.length)) throw Error();
-      stage = "typecheck";
-      await check(`${pnpm} typecheck`);
-      stage = "tests";
-      await check(`${pnpm} test`);
-      stage = "build";
-      await check(`${pnpm} build`);
+      await write(upload(() => true));
+      if (removed.length) await check(`rm -f -- ${removed.map(q).join(" ")}`);
+      if (tests.length) {
+        const candidate = await regression();
+        if (candidate.exitCode !== 0 || !candidate.result || /[^p]/.test(candidate.result))
+          throw new CheckFailure(stage, "The regression tests don't all pass with the change.");
+      }
+      for (const script of ["typecheck", "test", "build"]) {
+        stage = script === "test" ? "tests" : script;
+        const result = await sandbox.process.executeCommand(`${pnpm} ${script}`, ROOT, undefined, 600);
+        if (result.exitCode !== 0) throw new CheckFailure(stage, result.result?.slice(-4000));
+      }
       stage = "cleanup";
       return automatic;
     } finally {
       await sandbox.delete(120, false).catch(() => undefined);
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof CheckFailure) throw error;
     throw Error(`repair sandbox failed: ${stage}`);
   }
 }

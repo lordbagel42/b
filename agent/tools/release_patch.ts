@@ -22,7 +22,6 @@ const release = defineTool({
       `with approved as (
         update b_repair set phase='approved',notified=false,updated_at=now(),lease_until=null
         where report_id=$1 and phase='awaiting-approval' and evidence->>'candidate'=$2 and lease is null
-          and (evidence->>'started')::bigint > extract(epoch from now() - interval '45 minutes') * 1000
         returning report_id
       ) update b_report set status='open',note='Approved. Waiting for production checks.',updated_at=now()
         where id in (select report_id from approved)`,

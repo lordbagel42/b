@@ -59,13 +59,13 @@ export async function archive(sha: string): Promise<Buffer> {
   return bytes;
 }
 
-export async function prepare(base: string, files: Record<string, string>, id: string, kind = "bug"): Promise<string> {
+export async function prepare(base: string, files: Record<string, string | null>, id: string, kind = "bug"): Promise<string> {
   const source = await treeAt(base);
   const entries = new Map(source.tree.map((entry) => [entry.path, entry]));
   const tree = Object.entries(files).map(([path, content]) => {
     const parts = path.split("/");
     if (
-      typeof content !== "string" ||
+      (typeof content !== "string" && content !== null) ||
       /[\\\0]/.test(path) ||
       parts.some((part) => !part || part === "." || part === ".." || /^\.git$/i.test(part))
     )
@@ -76,6 +76,11 @@ export async function prepare(base: string, files: Record<string, string>, id: s
     }
     const entry = entries.get(path);
     if (entry && !regular(entry)) throw Error("not a regular file");
+    // A null sha deletes the file from the base tree.
+    if (content === null) {
+      if (!entry) throw Error("not a regular file");
+      return { path, type: "blob", mode: entry.mode, sha: null };
+    }
     return { path, type: "blob", mode: entry?.mode ?? "100644", content };
   });
   if (!tree.length) throw Error("empty repair");
