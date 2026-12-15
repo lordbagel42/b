@@ -252,7 +252,7 @@ test("start creates one sandbox per session and hands back the same one again", 
   assert.equal(fake.created[0].autoDeleteInterval, -1);
   // ...but its disk must not outlive the session by a week: archived frees the disk, keeps the files.
   assert.equal(fake.created[0].autoStopInterval, 60);
-  assert.equal(fake.created[0].autoArchiveInterval, 24 * 60);
+  assert.equal(fake.created[0].autoArchiveInterval, 12 * 60);
 
   const again = await env.start(sessionContext, undefined, { snapshotId: "eve-tpl-deadbeef" });
   assert.deepEqual(again.state, first.state);
