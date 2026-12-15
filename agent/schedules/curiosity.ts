@@ -1,7 +1,8 @@
 import { defineSchedule } from "eve/schedules";
 
 // b's curiosity: a few times a day it picks one thing in the atlas it doesn't know how to use yet,
-// learns it, writes down how, and tells its owner when it can do something new.
+// learns it, writes down how, and tells its owner when it can do something new. Its reply posts with
+// no "Curiosity" header, so it reads as b talking.
 const task = `You're curious about everything your owner has. This run, pick one thing you can't use yet, learn to use it, and write down how, so the next time they ask you already know.
 
 First call \`ultrafast\` with \`on: false\`: nobody is waiting on this run.
@@ -39,6 +40,6 @@ export default defineSchedule({
   cron: "17 9-21/3 * * *",
   timezone: "America/Boise",
   run({ to, waitUntil }) {
-    waitUntil(import("../lib/owner-run.js").then(({ startOwnerRun }) => startOwnerRun(to, "b:curiosity", "Curiosity", task)));
+    waitUntil(import("../lib/owner-run.js").then(({ startOwnerRun }) => startOwnerRun(to, "b:curiosity", "Curiosity", task, false)));
   },
 });
