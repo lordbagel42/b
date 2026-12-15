@@ -469,12 +469,20 @@ export async function recordSibling(p: Phrase, from: string) {
 
 /** Whether a phrase means the same thing whenever it's said, so it can be dispatched. */
 export function selfContained(phrase: string) {
-  return !CONTEXTUAL.test(phrase);
+  // A confirmation answers the preceding question, even if an ability ran successfully.
+  return (
+    !CONTEXTUAL.test(phrase) &&
+    !/^(?:yes|yeah|yep|yup|no|nope|ok|okay|sure|right|alright|all right|correct|please|go ahead|sounds good|affirmative|mm hmm|mhm|uh huh|\d+%?)$/.test(
+      phrase,
+    )
+  );
 }
 
 export type Phrase = { phrase: string; slug: string; args: Record<string, unknown>; reply: string };
 
 export async function findPhrase(phrase: string): Promise<Phrase | null> {
+  // Older calls may already have taught a confirmation as a standalone command.
+  if (!selfContained(phrase)) return null;
   const { rows } = await (
     await phrasesDb()
   ).query(`select phrase, slug, args, reply from ability_phrase where phrase = $1 and disabled_at is null`, [phrase]);

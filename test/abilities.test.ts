@@ -105,6 +105,14 @@ function turn(...names: string[]) {
 const compound = turn("home__lights", "home__blinds");
 const previous = { ...turn("do_lights"), said: "turn on lights" };
 
+test("confirmations neither teach shortcuts nor replay old ones", async () => {
+  const { findPhrase, phraseOf } = await import("../agent/lib/abilities.js");
+  for (const said of ["Yes.", "Yes, please.", "Okay", "No", "Go ahead", "100%", "Turn it back off."]) {
+    assert.equal(await rememberPhrase({ ...previous, said }), null, said);
+    assert.equal(await findPhrase(phraseOf(said)!), null, said);
+  }
+});
+
 test("an ability plus another action never teaches a partial phrase", async () => {
   const mixed = turn("do_lights", "close_blinds");
   assert.equal(await rememberPhrase(mixed), null);
