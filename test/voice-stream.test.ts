@@ -132,7 +132,14 @@ function connect(
     },
   });
   const closes: number[] = [];
-  const peer = { send: (frame: string | Buffer) => sent.push(frame), close: (code: number) => closes.push(code) };
+  const heard = Promise.withResolvers<void>();
+  const peer = {
+    send: (frame: string | Buffer) => {
+      sent.push(frame);
+      if (Buffer.isBuffer(frame)) heard.resolve();
+    },
+    close: (code: number) => closes.push(code),
+  };
   const headers = id ? { "x-b-call-id": id } : {};
   const socket = (voice.routes[0] as any).handler(new Request(`https://example.org/?token=offline${query}`, { headers }), {
     from,
@@ -147,6 +154,8 @@ function connect(
     turns,
     sent,
     closes,
+    // Resolves on the first frame b actually plays, the way a caller would hear it.
+    heard: heard.promise,
     close: () => socket.close(),
     pcm: (length: number, value = 1) => socket.message(peer, { uint8Array: () => new Uint8Array(length).fill(value) }),
     end: () => socket.message(peer, { rawData: '{"type":"end"}' }),
@@ -843,6 +852,9 @@ test("voice dispatch uses Eve delivery parts and prepares only the confirmed rep
       yield { type: "content.delta", data: { kind: "text", partId: "reply", delta: answer } };
     });
     try {
+      // Real audio takes a second to arrive, a test feeds a whole utterance in one tick, and b drops
+      // speech the caller cannot have heard yet. Let the greeting out before this caller talks.
+      await line.heard;
       fixture.partial = "Turn the lights on.";
       const start = fixture.spoken.length;
       line.pcm(6400);
