@@ -8,7 +8,15 @@ import type { Destination } from "../lib/routines";
 // b's final reply is posted to the chat the routine was made in, or the owner's Slack DM when it
 // has none. A quiet routine ends with "nothing open", which is dropped; a failed run always speaks up.
 
-type Target = { routine: string; display: string; executionId: string; destination: Destination; quietAbility: string };
+// `header: false` posts the reply with no bold title above it, for runs that read as b talking.
+type Target = {
+  routine: string;
+  display: string;
+  executionId: string;
+  destination: Destination;
+  quietAbility: string;
+  header?: boolean;
+};
 
 async function notify(state: Target, failed: boolean) {
   const { shouldNotify } = await import("../lib/notifications.js");
@@ -30,6 +38,7 @@ export default defineChannel({
     executionId: "",
     destination: null as Destination,
     quietAbility: "",
+    header: true,
     replayed: false,
     sent: false,
     deliveryError: "",
@@ -70,7 +79,7 @@ export default defineChannel({
       if (state.replayed) return;
       try {
         if (!(await notify(state, false))) return;
-        await post(state.destination, `*${state.display}*\n${text}`);
+        await post(state.destination, state.header === false ? text : `*${state.display}*\n${text}`);
         state.sent = true;
       } catch (error) {
         state.deliveryError = `Delivery failed: ${error instanceof Error ? error.message : String(error)}`;
