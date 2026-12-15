@@ -483,10 +483,32 @@ export type Phrase = { phrase: string; slug: string; args: Record<string, unknow
 export async function findPhrase(phrase: string): Promise<Phrase | null> {
   // Older calls may already have taught a confirmation as a standalone command.
   if (!selfContained(phrase)) return null;
+  const state = /^turn (on|off) light$/.exec(phrase)?.[1];
+  const opposite = state === "on" ? "off" : "on";
+  const inverse = `turn ${opposite} light`;
+  const keys = state ? [phrase, `${phrase}s`, inverse, `${inverse}s`] : [phrase];
   const { rows } = await (
     await phrasesDb()
-  ).query(`select phrase, slug, args, reply from ability_phrase where phrase = $1 and disabled_at is null`, [phrase]);
-  return (rows[0] as Phrase | undefined) ?? null;
+  ).query<Phrase & { disabled_at: Date | null }>(
+    `select phrase, slug, args, reply, disabled_at from ability_phrase where phrase in (${keys.map((_, i) => `$${i + 1}`).join(", ")})`,
+    keys,
+  );
+  const saved = new Map(rows.map(({ disabled_at, ...row }) => [row.phrase, disabled_at ? null : row]));
+  const exact = saved.get(phrase);
+  if (exact !== undefined || !state) return exact ?? null;
+
+  // "Light" needn't mean "lights". Only borrow a verified plural action when both
+  // spellings of the reverse command already use that same single switch.
+  const action = saved.get(`${phrase}s`);
+  const single = saved.get(inverse);
+  const plural = saved.get(`${inverse}s`);
+  if (!action || !single || !plural || action.slug !== single.slug || action.slug !== plural.slug) return null;
+  if ([action, single, plural].some((row) => Object.keys(row.args).length !== 1)) return null;
+  const [param, value] = Object.entries(action.args)[0]!;
+  const reverse = single.args[param];
+  if (typeof value !== "string" || value.toLowerCase() !== state) return null;
+  if (typeof reverse !== "string" || reverse.toLowerCase() !== opposite || reverse !== plural.args[param]) return null;
+  return { ...action, phrase };
 }
 
 /**

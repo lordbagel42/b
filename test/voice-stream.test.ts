@@ -12,7 +12,7 @@ const database = `
   import { DatabaseSync } from 'node:sqlite';
   const sql = new DatabaseSync(':memory:');
   export async function db(name, schema) {
-    if (name === 'ability-phrases') return {query: async (_, args) => ({rows: ['turn on lights', 'yes'].includes(args?.[0]) ? [{phrase:args[0], slug:'lights', args:{power:'on'}, reply:'Lights on.'}] : []})};
+    if (name === 'ability-phrases') return {query: async (_, args) => ({rows: globalThis.voiceFixture.phrases.filter(row => args?.includes(row.phrase))})};
     if (name === 'abilities') return {query: async () => ({rows:[]})};
     if (name === 'call-ends') sql.exec(schema.replace('now()', 'CURRENT_TIMESTAMP'));
     if (name === 'pages') return {query: async (_, [session]) => ({rows: [{call_tap: session === 'test' ? 'Harbor Inn' : null}]})};
@@ -45,6 +45,13 @@ const audio = `
   };
 `;
 const fixture = {
+  phrases: ["turn on lights", "yes"].map((phrase) => ({
+    phrase,
+    slug: "lights",
+    args: { power: "on" },
+    reply: "Lights on.",
+    disabled_at: null as Date | null,
+  })),
   inputs: [] as { bytes: number; signal?: AbortSignal }[],
   spoken: [] as [string, number][],
   speakSignals: [] as (AbortSignal | undefined)[],
@@ -743,6 +750,35 @@ test("only direct owner commands can trigger a shortcut", async () => {
     "Turn on the light.",
   ]) {
     assert.equal(await select(text, direct), null);
+  }
+});
+
+test("singular light commands need matching saved targets in both directions and respect corrections", async () => {
+  const { findPhrase } = await import("../agent/lib/abilities.ts");
+  const original = fixture.phrases;
+  const on = original[0]!;
+  const off = { ...on, phrase: "turn off lights", args: { power: "off" }, reply: "Lights off." };
+  const singular = { ...off, phrase: "turn off light" };
+  const phrase = phraseOf("Turn on the light.")!;
+  try {
+    fixture.phrases = [off, on, singular];
+    assert.deepEqual(await findPhrase(phrase), { phrase, slug: "lights", args: { power: "on" }, reply: "Lights on." });
+    for (const changed of [
+      { slug: "desk" },
+      { args: { power: "on" } },
+      { args: { power: "off", room: "desk" } },
+      { disabled_at: new Date() },
+    ]) {
+      fixture.phrases = [off, on, { ...singular, ...changed }];
+      assert.equal(await findPhrase(phrase), null);
+    }
+    const exact = { ...on, phrase, slug: "desk" };
+    fixture.phrases = [off, on, singular, exact];
+    assert.equal((await findPhrase(phrase))?.slug, "desk");
+    exact.disabled_at = new Date();
+    assert.equal(await findPhrase(phrase), null);
+  } finally {
+    fixture.phrases = original;
   }
 });
 
