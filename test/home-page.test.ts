@@ -1,5 +1,5 @@
 // Tests the public homepage b serves at https://b.raygen.dev/ (agent/channels/home.ts + lib/home-page.ts).
-// Four things have to hold: the page shows the replay example and one mailto link, it previews
+// Four things have to hold: the page shows the replay example, a mailto link, and a GitHub link, it previews
 // properly when shared, it claims only `/` and `/robots.txt` so the agent's /eve/v1 routes are never
 // shadowed, and it loads nothing from anywhere else.
 import assert from "node:assert/strict";
@@ -16,7 +16,7 @@ import {
   ROBOTS_TXT,
 } from "../agent/lib/home-page.ts";
 
-test("the page shows a request worked out once, then replayed with no model call, and one contact link", () => {
+test("the page shows a request worked out once, then replayed with no model call, a contact link, and a GitHub link", () => {
   assert.match(HOME_HTML, /<h1>Ask once\. b remembers how\.<\/h1>/);
   assert.equal(HOME_HTML.match(/Which pull requests need my review\?/g)?.length, 2);
   assert.match(HOME_HTML, /replayed Monday’s steps/);
@@ -24,8 +24,9 @@ test("the page shows a request worked out once, then replayed with no model call
   assert.match(HOME_HTML, /data-count="9"[^>]*>9<\/b><span>model calls/);
   assert.match(HOME_HTML, /<b>0<\/b><span>model calls/);
   assert.match(HOME_HTML, /prefers-reduced-motion: reduce/);
-  assert.equal(HOME_HTML.match(/<a /g)?.length, 1);
+  assert.equal(HOME_HTML.match(/<a /g)?.length, 2);
   assert.match(HOME_HTML, /<a href="mailto:me@raygen\.dev">me@raygen\.dev<\/a>/);
+  assert.match(HOME_HTML, /<a class="source" href="https:\/\/github\.com\/lordbagel42\/b">/);
 });
 
 test("the page carries five feature scenes and shows the replay scene without scripts", () => {
@@ -65,7 +66,8 @@ test("the page is indexable", () => {
 
 test("the page loads nothing from anywhere else but the Amp widget", () => {
   const urls = [...HOME_HTML.matchAll(/https?:\/\/[^"'\s)]+/g)].map((m) => m[0]);
-  assert.deepEqual([...new Set(urls)], ["https://b.raygen.dev/", AMP_WIDGET_SRC]);
+  // The GitHub link is navigation, not a load.
+  assert.deepEqual([...new Set(urls)], ["https://b.raygen.dev/", AMP_WIDGET_SRC, "https://github.com/lordbagel42/b"]);
 });
 
 test("the page claims only / and /robots.txt, never an /eve route", () => {
