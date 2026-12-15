@@ -227,8 +227,14 @@ export async function finishTurn(id: string, key: string, status: string, text: 
 
 export type Report = { worker: Worker; turnId: string; status: string; text: string; reportedAt: Date };
 
-/** Leases undelivered reports for two minutes, so a crashed delivery is retried and two never race. */
-export async function claimReports(limit = 10): Promise<Report[]> {
+/**
+ * Leases undelivered reports for two minutes, so a crashed delivery is retried and two never race.
+ * Workers one conversation started within two minutes of each other are a fan-out: their reports
+ * wait until none of them is still working, so the conversation hears about the batch once instead
+ * of once per worker (25 separate DMs on 2026-12-15). After 20 minutes a report goes anyway, so a
+ * stuck sibling can't hold the rest.
+ */
+export async function claimReports(limit = 50): Promise<Report[]> {
   const r = await (
     await db()
   ).query(
@@ -238,6 +244,9 @@ export async function claimReports(limit = 10): Promise<Report[]> {
        select q.worker_id, q.turn_id from b_worker_report q join b_worker qw on qw.id = q.worker_id
        where qw.env = $1 and q.delivered_at is null and (q.lease_until is null or q.lease_until < now())
          and (q.status <> 'stopped' or (qw.status <> 'cancelled' and (qw.command_until is null or qw.command_until < now())))
+         and (q.created_at < now() - interval '20 minutes' or not exists (
+           select 1 from b_worker s where s.env = qw.env and s.origin_session = qw.origin_session and s.id <> qw.id
+             and s.status = 'working' and s.created_at between qw.created_at - interval '2 minutes' and qw.created_at + interval '2 minutes'))
        order by q.created_at limit $2
        for update of q skip locked
      )

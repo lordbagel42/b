@@ -5,7 +5,7 @@ import workersChannel from "../channels/workers";
 import type { Auth } from "../lib/workers";
 
 const workers = defineTool({
-  description: `Hand work to background workers: copies of you, with all your tools, memory, Satellites, and accounts, that each work in their own durable session for as long as the job takes, minutes or hours, and survive restarts. Starting one returns at once, so you stay free to talk and coordinate. When a worker finishes, its report arrives in this conversation as a new message.
+  description: `Hand work to background workers: copies of you, with all your tools, memory, Satellites, and accounts, that each work in their own durable session for as long as the job takes, minutes or hours, and survive restarts. Starting one returns at once, so you stay free to talk and coordinate. When a worker finishes, its report arrives in this conversation as a new message; workers you start together report together, in one message once they've all finished (or after 20 minutes).
 
 Use workers for anything that takes more than a minute or two, or that should run alongside other work: research, building or fixing code, jobs that span several tools, watching something. Start several for independent pieces. A worker can't see this conversation, so give it the whole job: the goal, what you already know, where to look, what done means, and what to bring back.
 
