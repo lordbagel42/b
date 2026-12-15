@@ -21,7 +21,7 @@ import {
 } from "./lib/model-selection.js";
 import { isOwner } from "./lib/owner.js";
 import { isThanks, prestartQueryEmbedding } from "./lib/recall.js";
-import { saidIn } from "./lib/said.js";
+import { turnText } from "./lib/said.js";
 import { offsetMs, setWorkload } from "./lib/turn-clock.js";
 
 // DeepSeek V4.1 Flash reads images too and reasons far less than GLM-5.3-Flash, so replies come back faster.
@@ -170,7 +170,8 @@ export default defineAgent({
     mark("dispatch");
     if (dispatched) {
       logSelect("dispatch");
-      return dispatched;
+      // Dynamic models outside Gateway's catalog must declare their window, even mockModel.
+      return { model: dispatched, modelContextWindowTokens: 1_000_000 };
     }
     if (ctx.session.auth.current?.attributes.via === "worker") {
       logSelect("deepseek");
@@ -190,7 +191,7 @@ export default defineAgent({
       isOwner(caller) &&
       !["worker-report", "events", "routine"].includes(String(caller.attributes.via))
     ) {
-      const said = saidIn(ctx.turn.input);
+      const said = turnText(ctx.turn.input);
       if (said && !isThanks(said)) {
         const mode = memoryMode(String(caller.attributes.via ?? caller.authenticator));
         warmBge(mode);

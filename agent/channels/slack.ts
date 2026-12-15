@@ -307,8 +307,10 @@ export async function accept(ctx: SlackInboundMessageContext, message: SlackMess
   ]);
   const context = !ctx.edit && held?.since === since ? held.lines : [];
   if (unread) context.push(unread.notice);
+  const auth = sender.isBot ? botAuth(userId) : slackAuth(userId);
+  if (kind === "dm" && !ctx.edit && !sender.isBot && userId === ownerId) Object.assign(auth.attributes, { directCommand: "yes" });
   return {
-    auth: sender.isBot ? botAuth(userId) : slackAuth(userId),
+    auth,
     guidance,
     ...(context.length > 0 && { context }),
     ...(unread?.history.length ? { history: unread.history } : {}),

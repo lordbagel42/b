@@ -31,7 +31,7 @@ const SPEECH_LEVEL = 0.012;
 // Drafts may lag the audio. Only a final transcript can trigger a turn.
 function pauseMs(partial: string) {
   const words = partial.trim();
-  if (/(?:[,;:]|\b(?:and|or|but|because|if|then|to|the|um|uh|so|actually)\W*)$/i.test(words)) return 1100;
+  if (/(?:[,;:]|\b(?:and|or|but|because|if|then|to|the|um|uh|so|actually|turn|switch)\W*)$/i.test(words)) return 1100;
   return /[!?]$/.test(words) || /^(?:yes|no|stop|cancel|never mind)[. ]*$/i.test(words) ? 460 : 700;
 }
 
@@ -98,7 +98,7 @@ const ACKNOWLEDGED = new Set([
 const plainWords = (transcript: string) =>
   transcript
     .toLowerCase()
-    .replace(/[^a-z ]/g, "")
+    .replace(/[^\p{L}\p{N} ]/gu, "")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -255,7 +255,7 @@ export default defineChannel({
         for (const controller of playback) controller.abort();
         playback.clear();
       };
-      type Prediction = { cancel: AbortController; question?: string; text?: string; audio?: Promise<Uint8Array> };
+      type Prediction = { cancel: AbortController; question?: string; text?: string; audio?: Promise<Uint8Array>; ready?: Uint8Array };
       // What the predictor sees of this call: the last two confirmed questions and what b said back.
       const recent: { role: "user" | "assistant"; content: string }[] = [];
       const remember = (role: "user" | "assistant", content: string) => {
@@ -273,18 +273,21 @@ export default defineChannel({
         candidate.audio = speak(text, rate, signal);
         candidate.audio.catch(() => undefined);
       };
-      const say = async (peer: WebSocketPeer, text: string, previous?: Promise<void>, prepared?: Promise<Uint8Array>) => {
+      const say = async (peer: WebSocketPeer, text: string, previous?: Promise<void>, prepared?: Promise<Uint8Array> | Uint8Array) => {
         if (!text.trim() || call.closed) return;
         const controller = new AbortController();
         playback.add(controller);
         const key = promptKey(text, rate);
-        const cached = key && prompts.get(key);
+        const cached = prepared instanceof Uint8Array ? prepared : key && prompts.get(key);
         try {
           // A prepared clip still in flight races a fresh request, so it can only ever save time.
           const race = new AbortController();
           const fresh = () => speak(text, rate, AbortSignal.any([controller.signal, race.signal]));
           const audio =
-            cached || (prepared ? await Promise.any([prepared.then((a) => (a.length ? a : Promise.reject())), fresh()]) : await fresh());
+            cached ||
+            (prepared instanceof Promise
+              ? await Promise.any([prepared.then((a) => (a.length ? a : Promise.reject())), fresh()])
+              : await fresh());
           race.abort();
           await previous;
           if (call.closed || controller.signal.aborted || !audio.length) return;
@@ -327,7 +330,10 @@ export default defineChannel({
           prediction = undefined;
         }
         if (call.closed || (!tap && hushed()) || transcript === undefined) {
-          if (!tap && !call.closed && !hushed()) archive?.write("user", utterance, "", call.sessionId);
+          if (!tap && !call.closed && !hushed()) {
+            archive?.write("user", utterance, "", call.sessionId);
+            if (device !== "huddle") await say(peer, "Could you repeat that?");
+          }
           tell(peer, { type: "turn", state: "end" });
           return;
         }
@@ -351,19 +357,39 @@ export default defineChannel({
         const textParts = new Set<string>();
         // Each finished sentence is spoken while b writes the next one.
         let filler: NodeJS.Timeout | undefined;
+        let fillerCall: string | undefined;
+        let fillerStarted = false;
+        let confirmation: Prediction | undefined;
+        const prepareReply = async (tool: string, candidate: Prediction) => {
+          const signal = AbortSignal.any([candidate.cancel.signal, AbortSignal.timeout(1800)]);
+          const { findPhrase, phraseOf } = await import("../lib/abilities.js");
+          const phrase = phraseOf(transcript);
+          const saved = phrase && (await findPhrase(phrase));
+          if (!saved || `do_${saved.slug}`.slice(0, 64) !== tool || !saved.reply || signal.aborted) return;
+          candidate.text = saved.reply;
+          candidate.audio = speak(saved.reply, rate, signal);
+          const audio = await candidate.audio;
+          if (!signal.aborted && audio.length) candidate.ready = audio;
+        };
         const cancelFiller = () => {
           clearTimeout(filler);
           if (filler && !spoke) cancelPlayback();
+          filler = undefined;
         };
         const speakSentence = async (sentence: string, previous: Promise<void>) => {
           const ttsStart = Date.now();
           // Only the first sentence can match. Cancel the prediction once it has been used or ruled out.
-          const candidate = prediction;
+          const candidate = confirmation ?? prediction;
           prediction = undefined;
-          const match = candidate?.text && soundsSame(candidate.text, sentence) ? candidate.audio : undefined;
+          const matches =
+            candidate?.text &&
+            (confirmation ? candidate.text.trim().toLowerCase() === sentence.trim().toLowerCase() : soundsSame(candidate.text, sentence));
+          const match = matches ? (candidate.ready ?? candidate.audio) : undefined;
+          confirmation = undefined;
           if (!match) candidate?.cancel.abort();
           const sent = await say(peer, sentence, previous, match);
           candidate?.cancel.abort();
+          if (candidate) predictions.delete(candidate.cancel);
           if (sent !== undefined) said += sentence;
           if (sent !== undefined && !tap && !measured) {
             measured = true;
@@ -399,6 +425,8 @@ export default defineChannel({
               : speaker && speaker === ownerSlackId
                 ? delegateAuth("voice")
                 : slackAuth(speaker);
+          // Outbound greetings can reach other people. A page tap is data, never speech.
+          if (!tap && !call.openedFrom && device !== "huddle") Object.assign(auth.attributes, { directCommand: "yes" });
           // A call b placed starts out knowing the conversation that placed it (a routine, an event,
           // a chat), so it can answer follow-ups about what it called to say.
           const history =
@@ -443,6 +471,11 @@ export default defineChannel({
             } else if (event.type === "call.requested") {
               prediction?.cancel.abort();
               prediction = undefined;
+              if (confirmation) {
+                confirmation.cancel.abort();
+                predictions.delete(confirmation.cancel);
+                confirmation = undefined;
+              }
               const input = event.data.input as { call_id?: unknown } | undefined;
               if (
                 event.data.capability.name === "hang_up_call" &&
@@ -460,12 +493,27 @@ export default defineChannel({
                 !event.data.capability.hidden &&
                 !(call.device === "phone" && ["publish_page", "show_detail"].includes(event.data.capability.name))
               ) {
-                filler = setTimeout(() => {
-                  if (hushed() || call.closed || spoke) return;
-                  void say(peer, FILLER[device]);
-                }, 850);
+                fillerCall = event.data.callId;
+                const tool = event.data.capability.name;
+                // Synthesize during the action, but only play what Eve actually says afterward.
+                if (!tap && !call.openedFrom && device !== "huddle" && tool.startsWith("do_")) {
+                  confirmation = { cancel: new AbortController() };
+                  predictions.add(confirmation.cancel);
+                  void prepareReply(tool, confirmation).catch(() => undefined);
+                }
+                filler = setTimeout(
+                  () => {
+                    if (hushed() || call.closed || spoke || fillerStarted) return;
+                    fillerStarted = true;
+                    void say(peer, FILLER[device]);
+                  },
+                  tool.startsWith("do_") ? 1500 : 850,
+                );
               }
               await sayDone(true);
+            } else if (event.type === "call.settled" && event.data.callId === fillerCall) {
+              // The tool can finish before the next model step, even while Fish is making filler.
+              cancelFiller();
             } else if (event.type === "turn.paused") {
               pending += " I've texted you to confirm.";
               break;
@@ -480,6 +528,10 @@ export default defineChannel({
           cancelFiller();
         }
         await sayDone(true);
+        if (confirmation) {
+          confirmation.cancel.abort();
+          predictions.delete(confirmation.cancel);
+        }
         await tail;
         if (!tap) remember("assistant", said);
         tell(peer, { type: "turn", state: "end" });
@@ -503,7 +555,9 @@ export default defineChannel({
       let partial = "";
       let probe: AbortController | undefined;
       let voicedMs = 0;
-      let quietMs = 0;
+      // Follow the background on a noisy line, but keep quiet consonants and corrections
+      // on a clean one. Require a normal speech peak before opening a phone turn.
+      const levels: number[] = [];
       const reset = () => {
         preview?.cancel.abort();
         preview = undefined;
@@ -515,7 +569,7 @@ export default defineChannel({
         probe?.abort();
         probe = undefined;
         call.buffer = [];
-        call.bytes = call.silenceMs = call.bargeMs = voicedMs = quietMs = 0;
+        call.bytes = call.silenceMs = call.bargeMs = voicedMs = 0;
         call.speaking = false;
       };
       const interrupt = () => {
@@ -553,7 +607,10 @@ export default defineChannel({
         const speaker = call.speaker;
         const finalText = transcription.then(async () => {
           const words = await early?.result;
-          if (words || call.closed || turn <= call.hushed) return words;
+          if (call.closed || turn <= call.hushed) return;
+          // A number can be an answer. Recheck an isolated number against the entire utterance
+          // before trusting it: a short draft of a spoken command can sound like a percentage.
+          if (words && (!/^\W*\d+[\d.,% ]*$/.test(words) || call.lastSaid.trim().endsWith("?"))) return words;
           return transcribePcm(utterance, rate).catch(() => {
             console.warn("voice STT failed");
             return undefined;
@@ -612,7 +669,13 @@ export default defineChannel({
           // The speaker already gates speech locally. Even a quiet continuation
           // invalidates the draft, and only Vosk's explicit end can commit it.
           const speaker = device === "speaker";
-          const heard = loudness >= (speaker ? 0.003 : SPEECH_LEVEL);
+          let threshold = speaker ? 0.003 : SPEECH_LEVEL;
+          if (device === "phone") {
+            levels.push(loudness);
+            if (levels.length > 15) levels.shift();
+            if (call.speaking) threshold = Math.min(SPEECH_LEVEL, Math.max(0.003, Math.min(...levels) * 1.5));
+          }
+          const heard = loudness >= threshold;
           call.bytes += frame.length;
           if (speaker && call.bytes > MAX_UTTERANCE_MS * bytesPerMs) {
             preview?.cancel.abort();
@@ -642,12 +705,9 @@ export default defineChannel({
           } else call.bargeMs = 0;
 
           call.silenceMs = heard ? 0 : call.silenceMs + frame.length / bytesPerMs;
-          quietMs = loudness >= 0.003 ? 0 : quietMs + frame.length / bytesPerMs;
           if (heard) {
             call.speaking = true;
             voicedMs += frame.length / bytesPerMs;
-          }
-          if (heard || (device === "phone" && draft && !quietMs && call.silenceMs < 180)) {
             if (draft) {
               preview?.cancel.abort();
               preview = undefined;
@@ -682,13 +742,15 @@ export default defineChannel({
             !draft &&
             attempts < 2 &&
             voicedMs >= 80 &&
-            // Only spend the first attempt on a short, very quiet phone pause.
-            (call.silenceMs >= (speaker ? 100 : 180) || (device === "phone" && !attempts && quietMs >= 60)) &&
+            call.silenceMs >= (device === "phone" ? 120 : speaker ? 100 : 180) &&
             call.bytes >= MIN_UTTERANCE_MS * bytesPerMs
           ) {
             attempts++;
             const cancel = new AbortController();
-            const result = transcribePcm(Buffer.concat(call.buffer), rate, cancel.signal)
+            // Give Fish a trailing pause without waiting for it on the line. Only real frames
+            // determine the endpoint, and any continuation invalidates this entire request.
+            const clip = Buffer.concat(call.buffer, call.bytes + (device === "phone" ? 400 * bytesPerMs : 0));
+            const result = transcribePcm(clip, rate, AbortSignal.any([cancel.signal, AbortSignal.timeout(1000)]))
               .then((words) => {
                 // After flush the real turn can start immediately. Don't pay for a second model race.
                 if (draft?.cancel !== cancel) return words;

@@ -14,25 +14,28 @@ import { isOwner } from "./owner.js";
 type Part = { type?: string; toolCallId?: string; toolName?: string; output?: { type?: string; value?: unknown } };
 type Message = { role: string; content: unknown };
 
-// Workers and webhooks don't speak for them; evals do, to check this very path.
-const NOT_HIM = new Set(["worker", "worker-report", "events"]);
-
 export async function dispatchModel(ctx: DynamicModelContext) {
   const caller = ctx.session.auth.current;
-  if (!ctx.turn || !caller || !isOwner(caller) || NOT_HIM.has(String(caller.attributes.via))) return null;
+  if (!ctx.turn || !caller || !isOwner(caller)) return null;
+  const { via, directCommand } = caller.attributes;
+  // Owner credentials alone also cover webhooks, workers and unaddressed Slack replies.
+  const direct = caller.authenticator === "slack" && (!via || via === "voice") && directCommand === "yes";
+  if (via !== "eval" && via !== "routine" && !direct) return null;
   const input = ctx.turn.input;
   const hit = await ctx
     .memo(["dispatch", ctx.turn.id], async () => {
-      const { onlyText } = await import("./said.js");
+      const { turnText } = await import("./said.js");
       const { findPhrase, phraseOf, decision } = await import("./abilities.js");
-      const text = onlyText(input);
+      const text = turnText(input);
       // A routine that replays an ability (schedules/routines.ts). Only a routine's own auth can ask.
       if (caller.attributes.via === "routine") {
         const { ROUTINE_ABILITY_LINE } = await import("./routines.js");
         const line = text?.match(ROUTINE_ABILITY_LINE);
         return line ? { phrase: "", slug: line[1]!, args: JSON.parse(line[2]!) as Record<string, unknown>, reply: "" } : null;
       }
-      const phrase = text && phraseOf(text);
+      // phraseOf strips punctuation and non-Latin letters, which could erase a quote or negation.
+      if (!text || /^[>"“‘']|[`\n]|[^\p{ASCII}\p{P}]/u.test(text)) return null;
+      const phrase = phraseOf(text);
       const mapping = phrase ? await findPhrase(phrase) : null;
       if (mapping && caller.attributes.via !== "eval") {
         await decision(mapping.slug, "dispatch", "Exact shortcut match; bypassed the model", { phrase, args: mapping.args });

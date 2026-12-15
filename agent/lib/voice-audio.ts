@@ -75,7 +75,14 @@ export function cleanTranscript(text: string): string {
 
 /** One utterance of PCM as text. Empty when the model hears nothing. */
 export async function transcribePcm(pcm: Uint8Array, sampleRate = SAMPLE_RATE, signal?: AbortSignal): Promise<string> {
-  const result = await transcribe({ model: STT_MODEL, audio: wavFromPcm(pcm, sampleRate), abortSignal: signal });
+  const result = await transcribe({
+    model: STT_MODEL,
+    audio: wavFromPcm(pcm, sampleRate),
+    // Short phone commands give Fish little language context. We never read word timestamps.
+    providerOptions: { fishAudio: { language: "en", ignoreTimestamps: true } },
+    abortSignal: signal ?? AbortSignal.timeout(3000),
+    maxRetries: 0,
+  });
   return cleanTranscript(result.text ?? "");
 }
 

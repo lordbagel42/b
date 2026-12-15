@@ -68,8 +68,8 @@ const dynamic = Symbol.for("eve.dynamic");
 async function turn(auth, content) {
   const { default: agent } = await import("../agent/agent.ts");
   const { saidIn } = await import("../agent/lib/said.ts");
-  const input = [{ role: "user", content }];
-  const messages = [...input];
+  const input = [{ kind: "text", text: content }];
+  const messages = [{ role: "user", content }];
   const cache = new Map();
   const ctx = {
     session: { id: "offline", auth: { current: auth } },
@@ -90,7 +90,7 @@ async function turn(auth, content) {
     const { matchNotes } = await import("../agent/lib/recall.ts");
     const { chunks } = await import("../agent/lib/relevant.ts");
     const notes = chunks("home.md", "- Lights are grouped by room.\n- Morning briefing includes the calendar.");
-    report.memories = (await matchNotes(saidIn(input), notes, { vectors: false, signal: new AbortController().signal })).picked;
+    report.memories = (await matchNotes(saidIn(messages), notes, { vectors: false, signal: new AbortController().signal })).picked;
     report.stop = "Provider boundary; keyword recall only. No model request made.";
     return;
   }
@@ -102,8 +102,9 @@ async function turn(auth, content) {
     { role: "tool", content: [{ type: "tool-result", toolCallId: call.toolCallId, output: { type: "json", value: fixtureResult } }] },
   );
   const reply = await select();
-  assert.equal(reply.modelId, "dispatch");
-  report.reply = (await reply.doGenerate({ prompt: [] })).content[0].text;
+  assert.ok(selected.modelContextWindowTokens > 0 && reply.modelContextWindowTokens > 0);
+  assert.equal(reply.model.modelId, "dispatch");
+  report.reply = (await reply.model.doGenerate({ prompt: [] })).content[0].text;
   report.stateChanges = db.prepare("select kind,slug,note from ability_run").all();
 }
 
@@ -173,7 +174,11 @@ async function missedOutbound() {
   report.stateChanges.push(snapshot());
 }
 
-if (!extra.length && kind === "slack" && arg?.trim() && !scenario) await turn(owner, `<content>\n${arg}\n</content>`);
+if (!extra.length && kind === "slack" && arg?.trim() && !scenario)
+  await turn(
+    { ...owner, attributes: { ...owner.attributes, directCommand: "yes" } },
+    `<slack_message>\n<content>\n${arg}\n</content>\n</slack_message>`,
+  );
 else if (!extra.length && kind === "routine" && arg === "morning-briefing" && !scenario) await routine(arg);
 else if (!extra.length && kind === "worker" && arg === "--scenario" && scenario === "cancel-failed") await cancelFailed();
 else if (!extra.length && kind === "voice" && arg === "--scenario" && scenario === "missed-outbound") await missedOutbound();
