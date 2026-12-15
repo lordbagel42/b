@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  AMP_WIDGET_SRC,
   HOME_CACHE_CONTROL,
   HOME_DESCRIPTION,
   HOME_HTML,
@@ -62,9 +63,9 @@ test("the page is indexable", () => {
   assert.match(HOME_HTML, /<link rel="canonical" href="https:\/\/b\.raygen\.dev\/">/);
 });
 
-test("the page loads nothing from anywhere else", () => {
+test("the page loads nothing from anywhere else but the Amp widget", () => {
   const urls = [...HOME_HTML.matchAll(/https?:\/\/[^"'\s)]+/g)].map((m) => m[0]);
-  assert.deepEqual([...new Set(urls)], ["https://b.raygen.dev/"]);
+  assert.deepEqual([...new Set(urls)], ["https://b.raygen.dev/", AMP_WIDGET_SRC]);
 });
 
 test("the page claims only / and /robots.txt, never an /eve route", () => {

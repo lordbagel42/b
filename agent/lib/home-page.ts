@@ -9,13 +9,17 @@
 // with no model call (agent.ts dispatch), running commands on a paired machine, phone calls, one
 // conversation across apps, and background workers. A small inline script shows a different scene on
 // each load and animates it; with scripts off the replay scene shows, and with reduced motion the
-// chosen scene shows finished. No
-// external requests (system fonts only) and no build step. Keep it public: no phone numbers, no host
-// names, no internal tools.
+// chosen scene shows finished. The only
+// external request is Amp's feedback widget (hidden until a page is opened with ?amp); fonts are
+// system fonts and there is no build step. Keep it public: no phone numbers, no host names, no
+// internal tools.
 
 export const HOME_PATHS = ["/", "/robots.txt"] as const;
 
 export const HOME_TITLE = "Ask once. b remembers how.";
+
+// Amp feedback widget for the raygen/b project, allowed on https://b.raygen.dev only.
+export const AMP_WIDGET_SRC = "https://ampcode.com/w/pw_wPaV2WTdrBsTJiVJ6NLQJbKZ2R0hctfx5ChgYBHBVQo.js";
 
 export const HOME_DESCRIPTION = "A personal agent that learns your routines and replays them with no model call.";
 
@@ -37,6 +41,7 @@ export const HOME_HTML = `<!doctype html>
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="${HOME_TITLE}">
 <meta name="twitter:description" content="${HOME_DESCRIPTION}">
+<script src="${AMP_WIDGET_SRC}" async></script>
 <style>
   :root {
     color-scheme: dark;
@@ -309,7 +314,7 @@ export const HOME_HTML = `<!doctype html>
 
   <div class="scene" data-scene="context" hidden>
     <h1>One conversation, everywhere.</h1>
-    <p class="lead">b follows you between Slack, WhatsApp, iMessage and the phone. Pick up on one what you started on another, without repeating yourself.</p>
+    <p class="lead">b follows you between Slack, WhatsApp, iMessage, and the phone. Pick up on one what you started on another, without repeating yourself.</p>
     <div class="demo" role="img" aria-label="On WhatsApp you ask b which pull request broke last night's deploy. Later in Slack you ask it to write that up for the team, and b already knows which one you mean.">
       <div class="run first" aria-hidden="true">
         <div class="head"><b>WhatsApp</b><span>8:40 am, on the train</span></div>
