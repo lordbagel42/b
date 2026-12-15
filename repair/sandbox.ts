@@ -78,7 +78,7 @@ export async function verify(
         resources: { cpu: 4, memory: 8, disk: 10 },
         ephemeral: true,
         autoStopInterval: 15,
-        domainAllowList: "registry.npmjs.org",
+        domainAllowList: "registry.npmjs.org,ai-gateway.vercel.sh",
         labels: { app: "b", eve: "repair" },
         envVars: {
           PHOTON_PROJECT_ID: "ci-placeholder",
@@ -112,6 +112,13 @@ export async function verify(
       await write(upload((path) => manifests.has(path)));
       const install = await sandbox.process.executeCommand(`${pnpm} install --frozen-lockfile`, ROOT, undefined, 600);
       if (install.exitCode !== 0) throw new CheckFailure(stage, install.result?.slice(-4000));
+      // eve build looks up model context windows in the AI Gateway's public catalog. Cache it while the
+      // network is up; eve falls back to the cache when the fetch fails offline.
+      await check(
+        `node -e ${q(
+          `fetch("https://ai-gateway.vercel.sh/v1/models/catalog").then(r=>{if(!r.ok)throw new Error(r.status);return r.json()}).then(c=>{const fs=require("fs");fs.mkdirSync(".eve/cache",{recursive:true});fs.writeFileSync(".eve/cache/model-catalog.json",JSON.stringify({fetchedAt:new Date().toISOString(),kind:"eve-model-catalog-cache",models:c.models,providerAliases:c.providerAliases,version:2}))})`,
+        )}`,
+      );
       stage = "isolation";
       await sandbox.updateNetworkSettings({ networkBlockAll: true });
       // Proof, not trust: the registry install just reached must now be unreachable.

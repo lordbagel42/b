@@ -75,19 +75,21 @@ test("only trusted main is present during install; the regression runs offline o
   await verify(archive, edits, [path], client);
   const [options] = created;
   assert.equal(options.ephemeral, true);
-  // npm's registry is the only host install can reach, and nothing is reachable once edits arrive.
-  assert.equal(options.domainAllowList, "registry.npmjs.org");
+  // Install reaches only npm and the gateway's model catalog, and nothing is reachable once edits arrive.
+  assert.equal(options.domainAllowList, "registry.npmjs.org,ai-gateway.vercel.sh");
   assert.deepEqual(options.envVars, {
     PHOTON_PROJECT_ID: "ci-placeholder",
     PHOTON_API_KEY: "ci-placeholder",
     POSTGRES_URL: "postgres://ci:ci@127.0.0.1:5432/ci",
   });
   const pnpm = "/tmp/tools/node_modules/.bin/pnpm";
-  assert.deepEqual(calls, [
+  const steps = calls.map((c) => (typeof c === "string" && c.includes("/v1/models/catalog") ? "catalog" : c));
+  assert.deepEqual(steps, [
     ["upload", "/tmp/main.tar.gz", "main"],
     "tar -xzf /tmp/main.tar.gz --strip-components=1",
     "npm install --prefix /tmp/tools --no-audit --no-fund pnpm@12.0.0",
     `${pnpm} install --frozen-lockfile`,
+    "catalog",
     { networkBlockAll: true },
     "probe",
     ["upload", "/tmp/factory-edits.json", JSON.stringify({ "agent/lib/example.ts": "new source", "agent/helper.ts": "helper" })],
