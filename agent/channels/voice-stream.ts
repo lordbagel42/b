@@ -174,17 +174,20 @@ type Call = {
   openedFrom?: string;
 };
 
+// Each line is speech-to-text, so it can be misheard ("that's cold" came through as "What's bold?").
+const HEARD = "speech-to-text, may be misheard";
+
 // What b knows about the call it's on, read before what was said on each turn.
 function callHeader(call: Call, speaker?: string) {
   const since = new Date(call.startedAt).toISOString().slice(11, 16);
   const minutes = Math.round((Date.now() - call.startedAt) / 60_000);
   if (call.device === "huddle") {
     const who = speaker ? `<@${speaker}>` : "someone the bridge couldn't identify";
-    return `[Slack huddle in <#${call.channel}>: you joined at ${since} UTC, ${minutes} min ago, and hear everyone in it. Your reply is spoken aloud there. ${who} just said:]`;
+    return `[Slack huddle in <#${call.channel}>: you joined at ${since} UTC, ${minutes} min ago, and hear everyone in it. Your reply is spoken aloud there. ${who} just said (${HEARD}):]`;
   }
   const what = call.device === "speaker" ? "speaker in their room" : "phone call";
   const why = call.opening && call.turns <= 1 ? ` You called them to say: "${call.opening}", and said it when they picked up.` : "";
-  return `[${what}: connected at ${since} UTC, ${minutes} min ago;${why} they're on the line and just said:]`;
+  return `[${what}: connected at ${since} UTC, ${minutes} min ago;${why} they're on the line and just said (${HEARD}):]`;
 }
 
 export default defineChannel({
