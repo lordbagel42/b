@@ -10,41 +10,68 @@
 import type { DynamicModelContext } from "eve/models";
 
 import { isOwner } from "./owner.js";
+import { turnText } from "./said.js";
 
 type Part = { type?: string; toolCallId?: string; toolName?: string; output?: { type?: string; value?: unknown } };
 type Message = { role: string; content: unknown };
+type Caller = { authenticator: string; principalId: string; attributes: Record<string, unknown> };
+
+// Owner credentials alone also cover webhooks, workers and unaddressed Slack replies.
+function direct(caller: Caller) {
+  if (!isOwner(caller)) return false;
+  const { via, directCommand } = caller.attributes;
+  const addressed = caller.authenticator === "slack" && (!via || via === "voice") && directCommand === "yes";
+  return via === "eval" || via === "routine" || addressed;
+}
+
+// phraseOf strips punctuation and non-Latin letters, which could erase a quote or negation.
+const UNSAFE = /^[>"“‘']|[`\n]|[^\p{ASCII}\p{P}]/u;
+
+/**
+ * Whether instant dispatch can fire for this turn: the caller is one dispatch answers (the owner's
+ * direct Slack or voice command, an eval, a routine) and the turn's one text (said.ts turnText, or
+ * messageText in a memory hook) is one a saved phrase or a routine's replay line can match. The
+ * phrase still has to be found. Recall skips a known phrase only when this is true (lib/recall.ts):
+ * on every other turn the model answers, and needs its notes.
+ */
+export function willDispatch(caller: Caller | null | undefined, text: string | null): boolean {
+  if (!caller || !text || !direct(caller)) return false;
+  // A routine that replays an ability carries its own line, not a phrase (schedules/routines.ts).
+  return caller.attributes.via === "routine" || !UNSAFE.test(text);
+}
+
+/**
+ * willDispatch before the turn has a caller, for recall started ahead (lib/recall-ahead.ts): the
+ * channels mark only the owner's voice calls and Slack DMs as direct commands. `text` is said.ts
+ * commandText of the words the channel received.
+ */
+export function mayDispatch(app: string, privately: boolean, text: string | null): boolean {
+  return (app === "voice" || (app === "slack" && privately)) && !!text && !UNSAFE.test(text);
+}
 
 export async function dispatchModel(ctx: DynamicModelContext) {
   const caller = ctx.session.auth.current;
-  if (!ctx.turn || !caller || !isOwner(caller)) return null;
-  const { via, directCommand } = caller.attributes;
-  // Owner credentials alone also cover webhooks, workers and unaddressed Slack replies.
-  const direct = caller.authenticator === "slack" && (!via || via === "voice") && directCommand === "yes";
-  if (via !== "eval" && via !== "routine" && !direct) return null;
-  const input = ctx.turn.input;
+  if (!ctx.turn || !caller || !direct(caller)) return null;
+  const text = turnText(ctx.turn.input);
   // The phone already answered this exact utterance. Keep the exchange in Eve's
   // history without generating a second answer or running a tool.
-  const { phoneReply, phoneInput, device } = caller.attributes;
+  const { via, phoneReply, phoneInput, device } = caller.attributes;
   if (via === "voice" && device === "phone" && typeof phoneReply === "string" && typeof phoneInput === "string") {
-    const { turnText } = await import("./said.js");
-    if (turnText(input) === phoneInput) {
+    if (text === phoneInput) {
       const { mockModel } = await import("eve/evals");
       return mockModel({ modelId: "phone-chat", provider: "b", respond: () => phoneReply });
     }
   }
+  if (!text || !willDispatch(caller, text)) return null;
   const hit = await ctx
     .memo(["dispatch", ctx.turn.id], async () => {
-      const { turnText } = await import("./said.js");
       const { findPhrase, phraseOf, decision } = await import("./abilities.js");
-      const text = turnText(input);
       // A routine that replays an ability (schedules/routines.ts). Only a routine's own auth can ask.
       if (caller.attributes.via === "routine") {
         const { ROUTINE_ABILITY_LINE } = await import("./routines.js");
-        const line = text?.match(ROUTINE_ABILITY_LINE);
+        const line = text.match(ROUTINE_ABILITY_LINE);
         return line ? { phrase: "", slug: line[1]!, args: JSON.parse(line[2]!) as Record<string, unknown>, reply: "" } : null;
       }
-      // phraseOf strips punctuation and non-Latin letters, which could erase a quote or negation.
-      if (!text || /^[>"“‘']|[`\n]|[^\p{ASCII}\p{P}]/u.test(text)) return null;
       const phrase = phraseOf(text);
       const mapping = phrase ? await findPhrase(phrase) : null;
       if (mapping && caller.attributes.via !== "eval") {

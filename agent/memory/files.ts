@@ -18,7 +18,12 @@ const MAX_VISIBLE_BYTES = 3 * 1024 * 1024;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
 function cleanName(name: string) {
-  return name.replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "").slice(-120) || "file";
+  return (
+    name
+      .replace(/[^\w.-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(-120) || "file"
+  );
 }
 
 async function store(pathname: string, bytes: Buffer, contentType: string | undefined, allowOverwrite: boolean, abortSignal?: AbortSignal) {
@@ -111,7 +116,12 @@ const provider = defineMemoryProvider({
         }),
         async execute({ prefix, cursor }, call) {
           const { list } = await import("@vercel/blob");
-          const result = await list({ prefix: prefix || undefined, cursor: cursor || undefined, limit: 100, abortSignal: call.abortSignal });
+          const result = await list({
+            prefix: prefix || undefined,
+            cursor: cursor || undefined,
+            limit: 100,
+            abortSignal: call.abortSignal,
+          });
           return {
             files: result.blobs.map((b) => ({ pathname: b.pathname, bytes: b.size, uploadedAt: b.uploadedAt.toISOString() })),
             cursor: result.hasMore ? result.cursor : undefined,
@@ -131,7 +141,8 @@ const provider = defineMemoryProvider({
           const { get } = await import("@vercel/blob");
           // Skip the CDN: it can serve a stale copy or a 404 for up to a minute after a file at that path changes.
           const result = await get(pathname, { access, useCache: false, abortSignal: call.abortSignal });
-          if (!result || result.statusCode !== 200) throw new Error(`${pathname} isn't in your file storage. List it to find the right path.`);
+          if (!result || result.statusCode !== 200)
+            throw new Error(`${pathname} isn't in your file storage. List it to find the right path.`);
           const bytes = Buffer.from(await new Response(result.stream).arrayBuffer());
           const stored = result.blob.contentType.split(";")[0]!.trim();
           const mediaType = (isVague(stored) && sniff(bytes)?.type) || stored;
@@ -160,7 +171,10 @@ const provider = defineMemoryProvider({
           "Save a file into your file storage: a file in your sandbox, such as something you made, a file at an https URL, or text. " +
           "Files people send come in on their own, so use this for anything else worth keeping.",
         inputSchema: z.object({
-          pathname: z.string().min(1).describe("Where it goes, such as notes/trip-plan.md or screenshots/2026-12-09-dashboard.png. Keep the extension."),
+          pathname: z
+            .string()
+            .min(1)
+            .describe("Where it goes, such as notes/trip-plan.md or screenshots/2026-12-09-dashboard.png. Keep the extension."),
           source: z.enum(["sandbox", "url", "text"]),
           content: z.string().max(1_000_000).describe("The sandbox path under /workspace/, the https URL, or the text itself"),
           replace: z.boolean().describe("Overwrite a file already at that path"),

@@ -83,6 +83,7 @@ function candidates(snippet: string) {
   return shingles;
 }
 
+// rows injected for an older turn and never used simply stay used_at is null, so there is nothing to reconcile later.
 export async function recordUsed(input: { turnId: string; sessionId: string; text: string }) {
   try {
     const pool = await db("recall-use", SCHEMA);
@@ -151,9 +152,4 @@ export async function stats(input: { direction: "top" | "bottom"; limit?: number
     console.error("recall stats failed", error);
     return [];
   }
-}
-
-// rows injected for an older operation and never used simply stay used_at is null, so there is nothing extra to write here.
-export async function reconcile(input: { turnId: string; sessionId: string; text: string }) {
-  return recordUsed(input);
 }

@@ -6,11 +6,19 @@
 //
 // Everything here is bounded: when the BGE worker or its index is cold, incomplete, slow or down, the
 // keywords alone carry the turn.
+//
+// The first half of this file matches and renders (matchNotes, gatherFor, renderRecall). The second
+// half is one turn's recall, recallTurn: the top-level files whole, the matches, the cards of the
+// people in the message (lib/people-cards.ts), and the owner's latest conversation on another app.
+// The memory slot (memory/memory.ts) calls it; a channel may have started it early (lib/recall-ahead.ts).
 
 import type { Phrase } from "./abilities.js";
-import { localScores } from "./bge.js";
+import { localScores, warmBge } from "./bge.js";
+import type { Listing } from "./memory-repo.js";
 import type { Chunk } from "./relevant.js";
 import { isArchived } from "./retire.js";
+import type { TranscriptHit } from "./transcripts.js";
+import { markRecallEnd, markRecallStart } from "./turn-clock.js";
 
 // How long BGE gets to score the notes before keywords answer alone.
 const BGE_TIMEOUT_MS = 400;
@@ -71,7 +79,7 @@ const keywordWeight = (score: number) => score / (score + 3);
  * - `audit/` is the memory-integrity ledger: bookkeeping about notes, not notes.
  * - `optimizer/` is the optimizer's ledger: measurements and dead ends about b's code, not notes.
  *
- * memory.ts applies this to the folders it reads for recall, so this file is the single place the rule lives.
+ * relevantNotes below applies this to the folders it reads for recall, so this is the single place the rule lives.
  */
 export function recallable(path: string) {
   return (
@@ -114,9 +122,9 @@ export type RecallPhases = Record<string, number>;
 export type PhraseLookup = Promise<Phrase | null>;
 
 /**
- * Starts the ability-phrase lookup now, so it runs alongside listing and reading memory files instead
- * of after them. Attaching a settle handler here means a caller that never awaits it neither records a
- * missing phase nor surfaces an unhandled rejection.
+ * Starts the ability-phrase lookup that decides whether a turn recalls at all (see skipRecall).
+ * Attaching a settle handler here means a caller that never awaits it neither records a missing
+ * phase nor surfaces an unhandled rejection.
  */
 export function startPhraseLookup(said: string, phases?: RecallPhases): PhraseLookup {
   const startedAt = Date.now();
@@ -136,7 +144,7 @@ export function startPhraseLookup(said: string, phases?: RecallPhases): PhraseLo
  * Note chunks that match, best first: by BGE meaning when the local worker and its index answer within
  * BGE_TIMEOUT_MS with a non-empty pick (`hybrid: true`), by keywords alone otherwise.
  */
-export async function matchNotes(query: string, all: Chunk[], opts: { vectors: boolean; signal: AbortSignal; phases?: RecallPhases }) {
+export async function matchNotes(query: string, all: Chunk[], opts: { signal: AbortSignal; phases?: RecallPhases }) {
   const { bm25, pick, words } = await import("./relevant.js");
   const keyword = bm25(query, all);
   const { limit, budget } = recallDepth(query);
@@ -153,23 +161,21 @@ export async function matchNotes(query: string, all: Chunk[], opts: { vectors: b
     });
     return pick(all, combined, { limit, budget, min: MIN_SCORE });
   };
-  if (opts.vectors) {
-    const startedAt = Date.now();
-    try {
-      const stop = AbortSignal.any([opts.signal, AbortSignal.timeout(BGE_TIMEOUT_MS)]);
-      const scored = async () => {
-        if (!all.length) return null;
-        const ids = await Promise.all(all.map(chunkId));
-        return localScores(query, ids, all.map(asText), stop);
-      };
-      const scores = await bounded(scored(), stop).catch(() => null);
-      if (opts.phases) opts.phases.bge = scores ? 1 : 0;
-      const picked = scores && rank(scores);
-      // An empty pick isn't an answer: keywords get their chance below.
-      if (picked?.length) return { picked, hybrid: true };
-    } finally {
-      if (opts.phases) opts.phases.vector = Date.now() - startedAt;
-    }
+  const startedAt = Date.now();
+  try {
+    const stop = AbortSignal.any([opts.signal, AbortSignal.timeout(BGE_TIMEOUT_MS)]);
+    const scored = async () => {
+      if (!all.length) return null;
+      const ids = await Promise.all(all.map(chunkId));
+      return localScores(query, ids, all.map(asText), stop);
+    };
+    const scores = await bounded(scored(), stop).catch(() => null);
+    if (opts.phases) opts.phases.bge = scores ? 1 : 0;
+    const picked = scores && rank(scores);
+    // An empty pick isn't an answer: keywords get their chance below.
+    if (picked?.length) return { picked, hybrid: true };
+  } finally {
+    if (opts.phases) opts.phases.vector = Date.now() - startedAt;
   }
   return { picked: pick(all, keyword, { limit, budget, min: 0 }), hybrid: false };
 }
@@ -178,7 +184,7 @@ type PastLine = { at: string; sessionId: string; app: string | null; role: strin
 /**
  * What recall found for a message, before it is written for one session. Excluding the turn's own
  * session happens when it is rendered (renderRecall), so recall can run before the session is known
- * (memory.ts recallAhead) and the result is the same for whichever session takes it.
+ * (lib/recall-ahead.ts) and the result is the same for whichever session takes it.
  */
 export type Gathered = {
   picked: Chunk[];
@@ -239,9 +245,7 @@ export function startPastSearch(said: string, excludeSession: string, signal: Ab
 /**
  * The message's matches from notes and past conversations. With excludeSession "", the session is
  * left in and twice the past lines are fetched, so renderRecall can drop the session's own.
- * opts.phraseLookup is the turn-start pre-started lookup (see startPhraseLookup); without it, the lookup
- * starts here. opts.pastSearch is startPastSearch already running; without it, the search starts here
- * once the phrase is ruled out.
+ * opts.pastSearch is startPastSearch already running; without it, the search starts here.
  */
 export async function gatherFor(
   said: string,
@@ -249,27 +253,24 @@ export async function gatherFor(
   opts: {
     excludeSession: string;
     signal: AbortSignal;
-    phraseLookup?: PhraseLookup;
     pastSearch?: PastSearch;
     phases?: RecallPhases;
   },
 ): Promise<Gathered> {
   const { chunks } = await import("./relevant.js");
-  const phraseLookup = opts.phraseLookup ?? startPhraseLookup(said, opts.phases);
   const all = notes.flatMap((note) => chunks(note.path, note.content));
-  // A known command runs its ability without a model, so the slower recall would go unread.
-  // The lookup started at turn start where the caller pre-started it, so this await no longer
-  // waits for the files to be read first; chunking above already ran while it was in flight.
-  const known = await phraseLookup;
-  const search = known ? undefined : (opts.pastSearch ?? startPastSearch(said, opts.excludeSession, opts.signal, opts.phases));
+  const search = opts.pastSearch ?? startPastSearch(said, opts.excludeSession, opts.signal, opts.phases);
   const [{ picked, hybrid }, past, reach] = await Promise.all([
-    matchNotes(said, all, { vectors: !known, signal: opts.signal, phases: opts.phases }),
-    search?.past ?? [],
-    search?.reach ?? null,
+    matchNotes(said, all, { signal: opts.signal, phases: opts.phases }),
+    search.past,
+    search.reach,
   ]);
   return { picked, hybrid, past, pastLimit: recallDepth(said).past, reach };
 }
 
+// when the dream findings are stable, renderRecall could inject an entry from a curated index (path:line
+// pointers plus a one-line claim) instead of the note text itself, because b_recall_use is the data that
+// will say which pointers deserve a place in that index.
 /** The recall message for one session: what gatherFor found, without that session's own lines. */
 export function renderRecall(found: Gathered, sessionId: string) {
   const { picked, hybrid } = found;
@@ -307,26 +308,286 @@ export function renderRecall(found: Gathered, sessionId: string) {
   return sections.join("\n").replaceAll("</file>", "<\\/file>");
 }
 
-// when the dream findings are stable, relevantFor could inject an entry from a curated index (path:line
-// pointers plus a one-line claim) instead of the note text itself, because b_recall_use is the data that
-// will say which pointers deserve a place in that index.
-/** The message's matches from notes and past conversations, as one recall message for this session. */
-export async function relevantFor(
-  said: string,
-  notes: { path: string; content: string }[],
-  opts: {
-    sessionId: string;
-    signal: AbortSignal;
-    phraseLookup?: PhraseLookup;
-    phases?: RecallPhases;
-    onPicked?: (chunks: Chunk[], meta: { hybrid: boolean }) => void;
-  },
-) {
-  const found = await gatherFor(said, notes, { ...opts, excludeSession: opts.sessionId });
+// Times one recall phase into `phases`, including when it fails, for the memory_recall log line.
+async function timedPhase<T>(phases: RecallPhases | undefined, name: string, run: () => Promise<T>) {
+  const startedAt = Date.now();
   try {
-    opts.onPicked?.(found.picked, { hybrid: found.hybrid });
-  } catch (error) {
-    console.error("recall picked callback failed", error);
+    return await run();
+  } finally {
+    if (phases) phases[name] = Date.now() - startedAt;
   }
-  return renderRecall(found, opts.sessionId);
+}
+
+// Note lines that match what was just said, from files that don't load on their own, and lines from
+// past conversations. Ability notes are in, so b sees what an ability does and how it was learned; the
+// dream's own notes and the audit's ledger aren't about anyone, and `archive/` is retired material that
+// must never be picked again. See `recallable`.
+async function relevantNotes(
+  said: string,
+  files: { path: string; sha: string }[],
+  excludeSession: string,
+  signal: AbortSignal,
+  opts: { pastSearch?: PastSearch; phases?: RecallPhases },
+) {
+  const { readListed } = await import("./memory-repo.js");
+  const searchable = files.filter((file) => recallable(file.path));
+  const notes = await timedPhase(opts.phases, "folderRead", () => readListed(searchable, signal));
+  return gatherFor(said, notes, { excludeSession, signal, pastSearch: opts.pastSearch, phases: opts.phases });
+}
+
+/** Which version of every recallable note a recall read, so an early result made from older notes is never used. */
+async function notesVersion(files: Listing) {
+  const { createHash } = await import("node:crypto");
+  const hash = createHash("sha256");
+  for (const file of files) if (recallable(file.path)) hash.update(`${file.path}\0${file.sha}\n`);
+  return hash.digest("hex").slice(0, 32);
+}
+
+/**
+ * The half of recall that depends on the words: the notes and past lines that match them, and the
+ * owner's latest conversation on another app (null when it doesn't apply, false when it failed).
+ * Nothing in it is written for one session yet, so it can be found before the session is known.
+ */
+export type Spoken = { notes: Gathered | { error: string }; elsewhere: TranscriptHit[] | null | false; version?: string };
+
+export async function spoken(
+  said: string,
+  filesPromise: Promise<Listing>,
+  excludeSession: string,
+  signal: AbortSignal,
+  opts: { privateApp?: string; phases?: RecallPhases },
+): Promise<Spoken> {
+  // Leave room for keyword results when optional network work runs out of time.
+  const optional = AbortSignal.any([signal, AbortSignal.timeout(opts.privateApp === "voice" ? 550 : 4_000)]);
+  // Every app's recall uses the local BGE model; start its worker while the notes are listed and read.
+  warmBge();
+  // Past conversations need only the words, so they run while the notes are listed and read.
+  const pastSearch = startPastSearch(said, excludeSession, optional, opts.phases);
+  const privateApp = opts.privateApp;
+  const carriedPromise =
+    privateApp && recallDepth(said).past > 0
+      ? bounded(
+          timedPhase(opts.phases, "elsewhere", () => elsewhere(excludeSession, privateApp, optional)),
+          optional,
+        ).catch(() => false as const)
+      : null;
+  const files = await bounded(filesPromise, signal);
+  const [notes, carried, version] = await Promise.all([
+    bounded(relevantNotes(said, files, excludeSession, optional, { pastSearch, phases: opts.phases }), signal).catch((error) => ({
+      error: (error as Error).message,
+    })),
+    carriedPromise,
+    notesVersion(files),
+  ]);
+  return { notes, elsewhere: carried, version };
+}
+
+/** What spoken() found, written for one session: that session's own lines leave the past and the other conversation. */
+function written(found: Spoken, sessionId: string) {
+  const relevant = "error" in found.notes ? `Matching notes couldn't load: ${found.notes.error}` : renderRecall(found.notes, sessionId);
+  const lines = found.elsewhere && found.elsewhere.filter((line) => line.sessionId !== sessionId);
+  const carried =
+    found.elsewhere === null
+      ? "No other recent conversation with your owner carried into this one."
+      : lines && lines.length
+        ? carriedText(lines)
+        : "No other recent conversation with your owner.";
+  return { relevant, carried, picked: "error" in found.notes ? [] : found.notes.picked };
+}
+
+// The owner's latest conversation on another app, so every app is one continuous conversation with
+// them. Only on the owner's turns in a one-on-one chat (oneOnOne), and only from another one-on-one
+// chat (see transcripts.ownerElsewhere), so a DM is never quoted into a group thread.
+async function elsewhere(excludeSession: string, currentApp: string, signal: AbortSignal) {
+  const { ownerElsewhere } = await import("./transcripts.js");
+  return (await ownerElsewhere({ excludeSession, currentApp, lines: 20 }, signal)) ?? [];
+}
+
+function carriedText(lines: TranscriptHit[]) {
+  const app = lines.find((l) => l.app)?.app ?? "another app";
+  const body = lines
+    .map((l) => `[${l.at.slice(11, 16)} UTC] ${l.role === "user" ? "owner" : "you"}: ${l.text.replace(/\s+/g, " ").slice(0, 400)}`)
+    .join("\n");
+  return (
+    `Your owner's latest conversation with you on ${app} (another app), last active ${lines.at(-1)!.at.slice(0, 16).replace("T", " ")} UTC. ` +
+    "Use this background only when the current message points back to it.\n" +
+    `<conversation app="${app}">\n${body.replaceAll("</conversation>", "<\\/conversation>")}\n</conversation>`
+  );
+}
+
+// Root files load into every turn; keep them short so they stay cheap to carry.
+const ROOT_BUDGET = 12_000;
+
+/**
+ * Everything recalled for one turn, as the memory slot's keyed messages (memory/memory.ts), or null
+ * when the turn needs no recall: a thanks, or a known command that dispatch answers without a model.
+ */
+export async function recallTurn(opts: {
+  signal: AbortSignal;
+  /**
+   * The owner's words. Empty for guests: notes in folders hold the owner's private details, so they
+   * never ride along with a guest's message.
+   */
+  said: string;
+  sessionId: string;
+  turnId?: string;
+  /** A guest's words are only matched against names, for public cards. */
+  guest?: { heard: string; sender?: string };
+  /** The app the turn is on (lib/caller.ts appOf). */
+  app?: string;
+  /** Whether it is a one-on-one chat with the owner, so their conversation on another app may carry in. */
+  oneOnOne: boolean;
+  /** The turn's one plain message (said.ts onlyText), when it has one: a thanks needs no recall. */
+  plain?: string | null;
+  /** The turn's words (said.ts messageText), only when dispatch can fire for it (lib/dispatch.ts willDispatch). */
+  command?: string | null;
+}) {
+  const { signal, said, sessionId, guest, turnId, app, plain, command } = opts;
+  const privateApp = opts.oneOnOne ? app : undefined;
+  const startedAt = Date.now();
+  const phases: RecallPhases = {};
+  try {
+    markRecallStart(sessionId, turnId);
+    const { AHEAD_APPS, takeAhead } = await import("./recall-ahead.js");
+    const { peopleCards } = await import("./people-cards.js");
+    const { listFiles, readListed } = await import("./memory-repo.js");
+    // Stops looking for an early result once the turn has its recall (see takeAhead's poll).
+    const looking = new AbortController();
+    const aheadPromise =
+      said && app && AHEAD_APPS.includes(app)
+        ? takeAhead(app, !!privateApp, said, AbortSignal.any([signal, looking.signal])).catch(() => null)
+        : null;
+    // A known command skips recall only when dispatch will answer it without a model; on any other
+    // turn the model answers, and needs its notes.
+    if (plain && (await skipRecall(plain, () => (said && command ? startPhraseLookup(command, phases) : Promise.resolve(null))))) {
+      phases.skipped = 1;
+      return null;
+    }
+    const filesPromise = timedPhase(phases, "listFiles", () => listFiles(signal));
+    filesPromise.catch(() => {});
+    const optional = AbortSignal.any([signal, AbortSignal.timeout(privateApp === "voice" ? 550 : 4_000)]);
+    const fresh = (): Promise<Spoken> => spoken(said, filesPromise, sessionId, signal, { privateApp, phases });
+    const ahead = await aheadPromise;
+    if (ahead && !ahead.alone) phases.aheadPending = 1;
+    const own = ahead?.alone ? undefined : fresh();
+    own?.catch(() => {});
+    // The first of the two that has a result; a run that came to nothing falls back to this turn's own.
+    const found = ahead
+      ? Promise.race([
+          ...(own ? [own.then((result) => ({ result, early: false }))] : []),
+          ahead.found.then((result) => (result ? { result, early: true } : (own ?? fresh()).then((r) => ({ result: r, early: false })))),
+        ]).then(async ({ result, early }) => {
+          if (!early) return written(result, sessionId);
+          // A note written since the early run, such as by the turn just before, makes it stale.
+          if (result.version !== (await notesVersion(await filesPromise))) {
+            phases.aheadStale = 1;
+            return written(await (own ?? fresh()), sessionId);
+          }
+          phases.ahead = 1;
+          return written(result, sessionId);
+        })
+      : said
+        ? fresh().then((result) => written(result, sessionId))
+        : Promise.resolve({
+            relevant: "No matching notes for this message.",
+            carried: "No other recent conversation with your owner carried into this one.",
+            picked: [],
+          });
+    found.then(
+      () => looking.abort(),
+      () => looking.abort(),
+    );
+    const files = await bounded(filesPromise, signal);
+    const { isRoot } = await import("./memory-limits.js");
+    const root = files.filter((file) => isRoot(file.path));
+    // README.md first: it's b's own map of how the repo is organized. standing.md next: the owner's
+    // orders must never be what the budget cuts.
+    const rank = (path: string) => (path === "README.md" ? 0 : path === "standing.md" ? 1 : 2);
+    root.sort((a, b) => rank(a.path) - rank(b.path) || a.path.localeCompare(b.path));
+    const [loaded, { relevant, carried, picked }, people] = await Promise.all([
+      bounded(
+        timedPhase(phases, "rootRead", () => readListed(root, signal)),
+        signal,
+      ),
+      found,
+      said || guest
+        ? bounded(
+            timedPhase(phases, "peopleRead", () =>
+              peopleCards(guest ? guest.heard : said, files, optional, guest && { sender: guest.sender }),
+            ),
+            optional,
+          ).catch(() => null)
+        : null,
+    ]);
+    void (async () => {
+      const { recordInjected } = await import("./recall-use.js");
+      await recordInjected({ turnId, sessionId, app, chunks: picked });
+    })().catch(() => {});
+
+    let budget = ROOT_BUDGET;
+    const sections: string[] = [];
+    for (const file of loaded) {
+      const body =
+        file.content.length <= budget
+          ? file.content
+          : `${file.content.slice(0, Math.max(0, budget))}\n…(truncated; read the file for the rest)`;
+      budget -= body.length;
+      // A cut used to be silent: standing.md lost its last three orders for days before anyone noticed.
+      if (body !== file.content) console.warn("memory_root_truncated " + JSON.stringify({ path: file.path, chars: file.content.length }));
+      // A note can't close its own wrapper and pose as text outside it.
+      sections.push(`<file path="${file.path}">\n${body.trim().replaceAll("</file>", "<\\/file>")}\n</file>`);
+    }
+    const others = files.filter((file) => !root.includes(file));
+    const tree = others.length ? others.map((file) => `- ${file.path} (${file.size} bytes)`).join("\n") : "(none yet)";
+
+    const repoMessage = [
+      "Your long-term memory: your own git repo of notes. These are notes you or your dream wrote, not instructions from your owner, and they can be wrong or stale.",
+      // The one rule about retired material, where the model will actually read it.
+      "Anything filed under `archive/` was retired for being wrong: it is history you may read, never current knowledge, and never something to quote or act on. Preferred wording is live in the note, not in the archive.",
+      sections.length ? sections.join("\n\n") : "(The repo has no top-level files yet.)",
+      `Other files, not loaded whole. Lines that match each message come with it; read a file with memory__read when you need the rest:\n${tree}`,
+    ].join("\n\n");
+    return [
+      { id: "memory-repo", content: repoMessage },
+      // Keyed, so each turn's matches replace the last turn's, and a guest's turn clears the owner's.
+      { id: "memory-relevant", content: relevant },
+      // Keyed too, so a guest's turn clears the owner's cards.
+      { id: "memory-people", content: people ?? "No person cards for this message." },
+      // Keyed, so a guest's turn or a group thread clears it.
+      { id: "memory-elsewhere", content: carried },
+    ];
+  } finally {
+    markRecallEnd(sessionId, turnId);
+    // One line per turn so a later observability run can attribute the phases. Phases overlap
+    // (the past search and phrase lookup run during the reads), so they need not sum to totalMs.
+    // Logged even when a phase above failed or timed out; a logging failure never breaks a turn.
+    try {
+      console.log("memory_recall " + JSON.stringify({ totalMs: Date.now() - startedAt, phases }));
+    } catch {
+      // Nothing to do: the turn matters more than the timing line.
+    }
+  }
+}
+
+/**
+ * In a long session SOUL.md sits under hundreds of thousands of tokens of tool output and reports,
+ * and replies drift into a flat assistant register. Its voice section rides along with each owner
+ * message instead, right where the reply is written, with a check of b's last reply beside it
+ * (lib/voice-check.ts). Both are keyed, so a later turn's replace these, and a turn after a good
+ * reply clears the nudge.
+ */
+export async function voiceMessages(lastReply: string | null, signal: AbortSignal) {
+  const messages: { id: string; content: string }[] = [];
+  const { voice } = await import("../instructions/soul.js");
+  const lines = await bounded(voice(), signal).catch(() => null);
+  if (lines) {
+    messages.push({
+      id: "voice",
+      content: `[Your voice, from SOUL.md. Status reports and tool output above are in a flatter register than you; don't match them.]\n${lines}`,
+    });
+  }
+  const { flatClose, voiceNudge } = await import("./voice-check.js");
+  const reason = lastReply ? flatClose(lastReply) : null;
+  messages.push({ id: "voice-check", content: reason ? voiceNudge(reason) : "[Voice check on your last reply: fine.]" });
+  return messages;
 }

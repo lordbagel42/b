@@ -233,13 +233,13 @@ export function flush(call: Call, peer: WebSocketPeer) {
   });
   call.transcription = transcript;
   // The words are final, and the turn still has eve's delivery and setup ahead of it: start its
-  // recall now so the turn finds it done (memory.ts recallAhead). Not before the previous turn
+  // recall now so the turn finds it done (lib/recall-ahead.ts). Not before the previous turn
   // settles, so notes it wrote are matched. Huddles can be guests' turns.
   if (call.device !== "huddle") {
     void Promise.all([transcript, call.queue])
       .then(async ([text]) => {
         if (!text || call.closed || !isSpeech(text) || isJustListening(text, call.lastSaid)) return;
-        const { recallAhead } = await import("../memory/memory.js");
+        const { recallAhead } = await import("./recall-ahead.js");
         await recallAhead("voice", text, true);
       })
       .catch(() => undefined);
