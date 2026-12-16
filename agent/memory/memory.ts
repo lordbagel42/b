@@ -2,9 +2,8 @@ import { defineMemory, defineMemoryProvider } from "eve/memory";
 import { isScheduleAuth } from "eve/schedules";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
-import type { Phrase } from "../lib/abilities";
 import { memoryMode, warmBge } from "../lib/bge";
-import type { QueryEmbedding, RecallPhases } from "../lib/recall";
+import type { Gathered, QueryEmbedding, RecallPhases } from "../lib/recall";
 import { applyEdits, editInput } from "../lib/memory-edit";
 import * as repo from "../lib/memory-repo";
 import { rememberPersonName } from "../lib/slack-mentions";
@@ -12,6 +11,7 @@ import { isOwner } from "../lib/owner";
 import { onlyText, saidIn, textOf } from "../lib/said";
 import { MAX_CHARS, guardSql } from "../lib/sql-guard";
 import * as transcripts from "../lib/transcripts";
+import type { TranscriptHit } from "../lib/transcripts";
 import { mark, markRecallEnd, markRecallStart } from "../lib/turn-clock";
 
 type Message = { role: string; content: unknown; kind?: string; metadata?: Record<string, unknown> };
@@ -190,33 +190,182 @@ async function timedPhase<T>(phases: RecallPhases | undefined, name: string, run
 async function relevantNotes(
   said: string,
   files: { path: string; sha: string }[],
-  sessionId: string,
+  excludeSession: string,
   signal: AbortSignal,
-  opts: {
-    queryEmbedding?: QueryEmbedding;
-    phraseLookup?: Promise<Phrase | null>;
-    phases?: RecallPhases;
-    turnId?: string;
-    app?: string;
-  },
+  opts: { queryEmbedding?: QueryEmbedding; phases?: RecallPhases; app?: string },
 ) {
-  const { recallable, relevantFor } = await import("../lib/recall");
+  const { recallable, gatherFor } = await import("../lib/recall");
   const searchable = files.filter((file) => recallable(file.path));
   const notes = await timedPhase(opts.phases, "folderRead", () => repo.readListed(searchable, signal));
-  return relevantFor(said, notes, {
-    sessionId,
+  return gatherFor(said, notes, {
+    excludeSession,
     app: opts.app,
     signal,
     queryEmbedding: opts.queryEmbedding,
-    phraseLookup: opts.phraseLookup,
+    // eligible shortcuts were checked before listing
+    phraseLookup: Promise.resolve(null),
     phases: opts.phases,
-    onPicked: (chunks) => {
-      void (async () => {
-        const { recordInjected } = await import("../lib/recall-use");
-        await recordInjected({ turnId: opts.turnId, sessionId, app: opts.app, chunks });
-      })().catch(() => {});
-    },
   });
+}
+
+type Files = Awaited<ReturnType<typeof repo.listFiles>>;
+/**
+ * The half of recall that depends on the words: the notes and past lines that match them, and the
+ * owner's latest conversation on another app (null when it doesn't apply, false when it failed).
+ * Nothing in it is written for one session yet, so it can be found before the session is known.
+ */
+type Spoken = { notes: Gathered | { error: string }; elsewhere: TranscriptHit[] | null | false };
+
+async function spoken(
+  said: string,
+  filesPromise: Promise<Files>,
+  excludeSession: string,
+  signal: AbortSignal,
+  opts: { app?: string; privateApp?: string; turn?: string; phases?: RecallPhases },
+): Promise<Spoken> {
+  const { bounded, startQueryEmbedding, recallDepth } = await import("../lib/recall");
+  // Leave room for keyword results when optional network work runs out of time.
+  const optional = AbortSignal.any([signal, AbortSignal.timeout(opts.privateApp === "voice" ? 550 : 4_000)]);
+  const mode = memoryMode(opts.app);
+  warmBge(mode);
+  // Only background turns (scheduled: no app; routines) repeat their text, so only they use the query cache.
+  // The OpenAI shadow can finish after the foreground recall budget expires.
+  const queryEmbedding = startQueryEmbedding(said, mode === "bge" ? AbortSignal.timeout(2500) : optional, opts.phases, {
+    cache: opts.app === undefined || opts.app === "routine",
+    slack: opts.app === "slack",
+    turn: opts.turn,
+  });
+  const files = await bounded(filesPromise, signal);
+  const privateApp = opts.privateApp;
+  const [notes, carried] = await Promise.all([
+    bounded(relevantNotes(said, files, excludeSession, optional, { queryEmbedding, phases: opts.phases, app: opts.app }), signal).catch(
+      (error) => ({ error: (error as Error).message }),
+    ),
+    privateApp && recallDepth(said).past > 0
+      ? bounded(
+          timedPhase(opts.phases, "elsewhere", () => elsewhere(excludeSession, privateApp, optional)),
+          optional,
+        ).catch(() => false as const)
+      : null,
+  ]);
+  return { notes, elsewhere: carried };
+}
+
+/** What spoken() found, written for one session: that session's own lines leave the past and the other conversation. */
+async function written(found: Spoken, sessionId: string) {
+  const { renderRecall } = await import("../lib/recall");
+  const relevant = "error" in found.notes ? `Matching notes couldn't load: ${found.notes.error}` : renderRecall(found.notes, sessionId);
+  const lines = found.elsewhere && found.elsewhere.filter((line) => line.sessionId !== sessionId);
+  const carried =
+    found.elsewhere === null
+      ? "No other recent conversation with your owner carried into this one."
+      : lines && lines.length
+        ? carriedText(lines)
+        : "No other recent conversation with your owner.";
+  return { relevant, carried, picked: "error" in found.notes ? [] : found.notes.picked };
+}
+
+// A message's words are known well before eve starts its turn: the channel still has to deliver it,
+// and eve its own setup. So the channels start the words-dependent half of recall the moment a
+// message from the owner arrives (recallAhead), and the turn's recall takes the result (takeAhead)
+// instead of starting over. It's keyed by app, privacy and words, never by session: the result is
+// written for the session only when the turn takes it. A turn on this instance joins the run in
+// flight. One on another instance reads Vercel's regional runtime cache, where a marker says a run
+// is coming and the result lives for 30 s because it holds note lines; while the run is still
+// going, the turn recalls too and keeps whichever finishes first. Changed words recall as before.
+const aheadRuns = new Map<string, Promise<Spoken | null>>();
+/** The apps whose channels recall ahead; only their turns look for a result. */
+const AHEAD_APPS = ["slack", "whatsapp", "imessage", "voice", "events"];
+
+async function aheadKey(app: string, privately: boolean, said: string) {
+  const { createHash } = await import("node:crypto");
+  // Channels see the words a little differently formatted than the turn does: case, punctuation, and
+  // Slack's mrkdwn, which eve turns into Markdown (entities decoded, `<url|label>` becoming
+  // `[label](url)`). So the key is the set of words, which the matching mostly works from anyway.
+  const words = said
+    .slice(-2_000)
+    .replace(/&(amp|lt|gt);/g, " ")
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+  const key = [...new Set(words)].sort().join(" ");
+  return createHash("sha256")
+    .update(`${app}\0${privately ? 1 : 0}\0${key}`)
+    .digest("hex")
+    .slice(0, 32);
+}
+
+const aheadCache = async () => (await import("@vercel/functions")).getCache({ namespace: "recall-ahead" });
+const isSpoken = (hit: unknown): hit is Spoken => typeof (hit as Spoken | null)?.notes === "object";
+
+/**
+ * Starts recall for a message from the owner before eve delivers it. `privately` is whether it's a
+ * one-on-one chat (memory.ts oneOnOne), and `app` is the turn's app (appOf). Never throws.
+ */
+export async function recallAhead(app: string, said: string, privately: boolean) {
+  try {
+    if (!said.trim()) return;
+    const key = await aheadKey(app, privately, said);
+    if (aheadRuns.has(key)) return;
+    if (aheadRuns.size > 50) aheadRuns.clear();
+    const startedAt = Date.now();
+    const run = (async () => {
+      const { recallBudget, skipRecall, startPhraseLookup } = await import("../lib/recall");
+      if (await skipRecall(said, () => startPhraseLookup(said))) return null;
+      const signal = AbortSignal.timeout(recallBudget(app));
+      return spoken(said, repo.listFiles(signal), "", signal, { app, privateApp: privately ? app : undefined });
+    })().catch(() => null);
+    aheadRuns.set(key, run);
+    const cache = await aheadCache();
+    await cache.set(key, { pending: startedAt }, { ttl: 30, name: "" }).catch(() => {});
+    const result = await run;
+    // Unless a turn on this instance already took it, it moves to the cache, which any turn takes
+    // from once, and is gone after 30 s: the next message may change the notes it matched.
+    if (aheadRuns.get(key) === run) {
+      await (result ? cache.set(key, result, { ttl: 30, name: "" }) : cache.delete(key));
+      aheadRuns.delete(key);
+      // Taken here, perhaps before the marker landed: don't leave it for a turn elsewhere to wait on.
+    } else await cache.delete(key);
+    console.log("memory_ahead " + JSON.stringify({ app, ms: Date.now() - startedAt, skipped: !result }));
+  } catch (error) {
+    console.warn("recall ahead failed", error);
+  }
+}
+
+/** A recall started ahead for these words: `alone` when it's certain to arrive, so the turn needn't recall too. */
+async function takeAhead(app: string, privately: boolean, said: string, signal: AbortSignal) {
+  const { bounded } = await import("../lib/recall");
+  const key = await aheadKey(app, privately, said);
+  const cache = await aheadCache();
+  // Taken once: the note lines shouldn't sit in the cache after the turn has them.
+  const forget = () => void cache.delete(key).catch(() => {});
+  const local = aheadRuns.get(key);
+  if (local) {
+    aheadRuns.delete(key);
+    forget();
+    // It started earlier with the same budgets, so it finishes no later than starting over would.
+    return { alone: true, found: bounded(local, signal).catch(() => null) };
+  }
+  const hit = await bounded(cache.get(key), AbortSignal.timeout(25)).catch(() => null);
+  if (isSpoken(hit)) {
+    forget();
+    return { alone: true, found: Promise.resolve(hit) };
+  }
+  if (!hit) return null;
+  // Still running on another instance: look again until it lands or the turn's own recall wins.
+  const poll = async (): Promise<Spoken | null> => {
+    while (!signal.aborted) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const next = await cache.get(key);
+      if (isSpoken(next)) {
+        forget();
+        return next;
+      }
+      if (!next) return null;
+    }
+    return null;
+  };
+  return { alone: false, found: bounded(poll(), signal).catch(() => null) };
 }
 
 // Person cards are identity, not recall. On the owner's turns a card loads whole whenever its person is
@@ -307,9 +456,11 @@ async function peopleCards(said: string, files: { path: string; sha: string }[],
 // The owner's latest conversation on another app, so every app is one continuous conversation with
 // them. Only on the owner's turns in a one-on-one chat (oneOnOne), and only from another one-on-one
 // chat (see transcripts.ownerElsewhere), so a DM is never quoted into a group thread.
-async function elsewhere(sessionId: string, currentApp: string, signal: AbortSignal) {
-  const lines = await transcripts.ownerElsewhere({ excludeSession: sessionId, currentApp, lines: 20 }, signal);
-  if (!lines?.length) return "No other recent conversation with your owner.";
+async function elsewhere(excludeSession: string, currentApp: string, signal: AbortSignal) {
+  return (await transcripts.ownerElsewhere({ excludeSession, currentApp, lines: 20 }, signal)) ?? [];
+}
+
+function carriedText(lines: TranscriptHit[]) {
   const app = lines.find((l) => l.app)?.app ?? "another app";
   const body = lines
     .map((l) => `[${l.at.slice(11, 16)} UTC] ${l.role === "user" ? "owner" : "you"}: ${l.text.replace(/\s+/g, " ").slice(0, 400)}`)
@@ -335,26 +486,46 @@ async function recall(
   const phases: RecallPhases = {};
   try {
     markRecallStart(sessionId, turnId);
-    const { bounded, startQueryEmbedding, skipRecall, startPhraseLookup, recallDepth } = await import("../lib/recall");
+    const { bounded, skipRecall, startPhraseLookup } = await import("../lib/recall");
+    // Stops looking for an early result once the turn has its recall (see takeAhead's poll).
+    const looking = new AbortController();
+    const aheadPromise =
+      said && app && AHEAD_APPS.includes(app)
+        ? takeAhead(app, !!privateApp, said, AbortSignal.any([signal, looking.signal])).catch(() => null)
+        : null;
     if (plain && (await skipRecall(plain, () => (said ? startPhraseLookup(plain, phases) : Promise.resolve(null))))) {
       phases.skipped = 1;
       return null;
     }
-    // Leave room for keyword results when optional network work runs out of time.
-    const optional = AbortSignal.any([signal, AbortSignal.timeout(privateApp === "voice" ? 550 : 4_000)]);
     const filesPromise = timedPhase(phases, "listFiles", () => repo.listFiles(signal));
-    // Only background turns (scheduled: no app; routines) repeat their text, so only they use the query cache.
-    const mode = memoryMode(app);
-    if (said) warmBge(mode);
-    // The OpenAI shadow can finish after the foreground recall budget expires.
-    const queryEmbedding = said
-      ? startQueryEmbedding(said, mode === "bge" ? AbortSignal.timeout(2500) : optional, phases, {
-          cache: app === undefined || app === "routine",
-          slack: app === "slack",
-          turn: turnId && `${sessionId}:${turnId}`,
+    filesPromise.catch(() => {});
+    const optional = AbortSignal.any([signal, AbortSignal.timeout(privateApp === "voice" ? 550 : 4_000)]);
+    const fresh = (): Promise<Spoken> =>
+      spoken(said, filesPromise, sessionId, signal, { app, privateApp, turn: turnId && `${sessionId}:${turnId}`, phases });
+    const ahead = await aheadPromise;
+    if (ahead && !ahead.alone) phases.aheadPending = 1;
+    const own = ahead?.alone ? undefined : fresh();
+    own?.catch(() => {});
+    // The first of the two that has a result; a run that came to nothing falls back to this turn's own.
+    const found = ahead
+      ? Promise.race([
+          ...(own ? [own.then((result) => ({ result, early: false }))] : []),
+          ahead.found.then((result) => (result ? { result, early: true } : (own ?? fresh()).then((r) => ({ result: r, early: false })))),
+        ]).then(({ result, early }) => {
+          if (early) phases.ahead = 1;
+          return written(result, sessionId);
         })
-      : undefined;
-    const phraseLookup = Promise.resolve(null); // eligible shortcuts were checked before listing
+      : said
+        ? fresh().then((result) => written(result, sessionId))
+        : Promise.resolve({
+            relevant: "No matching notes for this message.",
+            carried: "No other recent conversation with your owner carried into this one.",
+            picked: [],
+          });
+    found.then(
+      () => looking.abort(),
+      () => looking.abort(),
+    );
     const files = await bounded(filesPromise, signal);
     const { isRoot } = await import("../lib/memory-limits");
     const root = files.filter((file) => isRoot(file.path));
@@ -362,16 +533,12 @@ async function recall(
     // orders must never be what the budget cuts.
     const rank = (path: string) => (path === "README.md" ? 0 : path === "standing.md" ? 1 : 2);
     root.sort((a, b) => rank(a.path) - rank(b.path) || a.path.localeCompare(b.path));
-    const [loaded, relevant, people, carried] = await Promise.all([
+    const [loaded, { relevant, carried, picked }, people] = await Promise.all([
       bounded(
         timedPhase(phases, "rootRead", () => repo.readListed(root, signal)),
         signal,
       ),
-      said
-        ? bounded(relevantNotes(said, files, sessionId, optional, { queryEmbedding, phraseLookup, phases, turnId, app }), signal).catch(
-            (error) => `Matching notes couldn't load: ${(error as Error).message}`,
-          )
-        : "No matching notes for this message.",
+      found,
       said || guest
         ? bounded(
             timedPhase(phases, "peopleRead", () =>
@@ -380,13 +547,11 @@ async function recall(
             optional,
           ).catch(() => null)
         : null,
-      said && privateApp && recallDepth(said).past > 0
-        ? bounded(
-            timedPhase(phases, "elsewhere", () => elsewhere(sessionId, privateApp, optional)),
-            optional,
-          ).catch(() => "No other recent conversation with your owner.")
-        : "No other recent conversation with your owner carried into this one.",
     ]);
+    void (async () => {
+      const { recordInjected } = await import("../lib/recall-use");
+      await recordInjected({ turnId, sessionId, app, chunks: picked });
+    })().catch(() => {});
 
     let budget = ROOT_BUDGET;
     const sections: string[] = [];

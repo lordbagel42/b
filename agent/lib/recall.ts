@@ -536,27 +536,38 @@ export async function matchNotes(
   return { picked, hybrid: true };
 }
 
-// when the dream findings are stable, relevantFor could inject an entry from a curated index (path:line
-// pointers plus a one-line claim) instead of the note text itself, because b_recall_use is the data that
-// will say which pointers deserve a place in that index.
+type PastLine = { at: string; sessionId: string; app: string | null; role: string; text: string };
 /**
- * The message's matches from notes and past conversations, as one recall message.
+ * What recall found for a message, before it is written for one session. Excluding the turn's own
+ * session happens when it is rendered (renderRecall), so recall can run before the session is known
+ * (memory.ts recallAhead) and the result is the same for whichever session takes it.
+ */
+export type Gathered = {
+  picked: Chunk[];
+  hybrid: boolean;
+  past: PastLine[];
+  pastLimit: number;
+  reach: { sessions: number; latest: string | null; newest?: { session: string; latest: string | null }[] } | null;
+};
+
+/**
+ * The message's matches from notes and past conversations. With excludeSession "", the session is
+ * left in and twice the past lines are fetched, so renderRecall can drop the session's own.
  * opts.phraseLookup / opts.queryEmbedding are the turn-start pre-started promises (see
  * startPhraseLookup / startQueryEmbedding); without them, both start here as before.
  */
-export async function relevantFor(
+export async function gatherFor(
   said: string,
   notes: { path: string; content: string }[],
   opts: {
-    sessionId: string;
+    excludeSession: string;
     app?: string;
     signal: AbortSignal;
     queryEmbedding?: QueryEmbedding;
     phraseLookup?: PhraseLookup;
     phases?: RecallPhases;
-    onPicked?: (chunks: Chunk[], meta: { hybrid: boolean }) => void;
   },
-) {
+): Promise<Gathered> {
   const { chunks, words: meaningful } = await import("./relevant.js");
   const phraseLookup = opts.phraseLookup ?? startPhraseLookup(said, opts.phases);
   const all = notes.flatMap((note) => chunks(note.path, note.content));
@@ -566,15 +577,15 @@ export async function relevantFor(
   const known = await phraseLookup;
   const { past: pastLimit } = recallDepth(said);
   const cleaned = pastText(said, pastLimit);
-  const pastPromise = (async () => {
-    const limit = pastLimit;
+  const pastPromise = (async (): Promise<PastLine[]> => {
+    const limit = opts.excludeSession ? pastLimit : pastLimit * 2;
     if (known || !limit) return [];
     const pastStartedAt = Date.now();
     try {
       const { related } = await import("./transcripts.js");
       // related requires every meaningful term. Remove history scaffolding so a
       // question about "porch lights last time" can find the original request.
-      return await bounded(related({ text: cleaned, excludeSession: opts.sessionId, limit }, opts.signal), opts.signal);
+      return await bounded(related({ text: cleaned, excludeSession: opts.excludeSession, limit }, opts.signal), opts.signal);
     } catch (error) {
       (timedOut(error) ? console.warn : console.error)("past-conversation recall failed", error);
       return [];
@@ -591,7 +602,7 @@ export async function relevantFor(
     try {
       const { reach } = await import("./transcripts.js");
       return await bounded(
-        reach({ text: cleaned, excludeSession: opts.sessionId, terms: terms.join(" ") }),
+        reach({ text: cleaned, excludeSession: opts.excludeSession, terms: terms.join(" ") }),
         AbortSignal.any([opts.signal, AbortSignal.timeout(VECTOR_TIMEOUT_MS)]),
       );
     } catch {
@@ -600,7 +611,7 @@ export async function relevantFor(
       if (opts.phases) opts.phases.reach = Date.now() - reachStartedAt;
     }
   })();
-  const [{ picked, hybrid }, past, reachResult] = await Promise.all([
+  const [{ picked, hybrid }, past, reach] = await Promise.all([
     matchNotes(said, all, {
       vectors: !known,
       signal: opts.signal,
@@ -611,10 +622,23 @@ export async function relevantFor(
     pastPromise,
     reachPromise,
   ]);
-  try {
-    opts.onPicked?.(picked, { hybrid });
-  } catch (error) {
-    console.error("recall picked callback failed", error);
+  return {
+    picked,
+    hybrid,
+    past: past.map(({ at, sessionId, app, role, text }) => ({ at, sessionId, app, role, text })),
+    pastLimit,
+    reach,
+  };
+}
+
+/** The recall message for one session: what gatherFor found, without that session's own lines. */
+export function renderRecall(found: Gathered, sessionId: string) {
+  const { picked, hybrid } = found;
+  const past = found.past.filter((line) => line.sessionId !== sessionId).slice(0, found.pastLimit);
+  let reach = found.reach;
+  if (reach?.newest?.some((row) => row.session === sessionId)) {
+    const other = reach.newest.find((row) => row.session !== sessionId);
+    reach = { sessions: reach.sessions - 1, latest: other?.latest ?? null };
   }
   const sections: string[] = [];
   if (picked.length) {
@@ -622,10 +646,10 @@ export async function relevantFor(
       `Notes from your memory that match this message, picked by ${hybrid ? "meaning and keyword" : "keyword"}, so check they fit. They're already here: use them directly instead of searching your notes for the same thing.`,
       ...picked.map(asPointerLine),
     );
-    if (reachResult && reachResult.sessions > 0 && reachResult.latest) {
-      const n = reachResult.sessions;
+    if (reach && reach.sessions > 0 && reach.latest) {
+      const n = reach.sessions;
       sections.push(
-        `The raw record is deeper here: ${n} other ${n === 1 ? "session" : "sessions"} mention this (latest ${reachResult.latest.slice(0, 10)}). Use memory__search_conversations or memory__read_log_window to read them.`,
+        `The raw record is deeper here: ${n} other ${n === 1 ? "session" : "sessions"} mention this (latest ${reach.latest.slice(0, 10)}). Use memory__search_conversations or memory__read_log_window to read them.`,
       );
     }
   } else {
@@ -642,4 +666,30 @@ export async function relevantFor(
     );
   }
   return sections.join("\n").replaceAll("</file>", "<\\/file>");
+}
+
+// when the dream findings are stable, relevantFor could inject an entry from a curated index (path:line
+// pointers plus a one-line claim) instead of the note text itself, because b_recall_use is the data that
+// will say which pointers deserve a place in that index.
+/** The message's matches from notes and past conversations, as one recall message for this session. */
+export async function relevantFor(
+  said: string,
+  notes: { path: string; content: string }[],
+  opts: {
+    sessionId: string;
+    app?: string;
+    signal: AbortSignal;
+    queryEmbedding?: QueryEmbedding;
+    phraseLookup?: PhraseLookup;
+    phases?: RecallPhases;
+    onPicked?: (chunks: Chunk[], meta: { hybrid: boolean }) => void;
+  },
+) {
+  const found = await gatherFor(said, notes, { ...opts, excludeSession: opts.sessionId });
+  try {
+    opts.onPicked?.(found.picked, { hybrid: found.hybrid });
+  } catch (error) {
+    console.error("recall picked callback failed", error);
+  }
+  return renderRecall(found, opts.sessionId);
 }

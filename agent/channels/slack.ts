@@ -298,6 +298,8 @@ export async function accept(ctx: SlackInboundMessageContext, message: SlackMess
   if (!addressed && !ctx.edit && replyGateEnabled() && !(await gate(ctx, message, userId, key, since))) return null;
   if (!sender.isBot && userId === ownerId && message.text) {
     waitUntil(import("../lib/recall.js").then(({ warmSlackEmbedding }) => warmSlackEmbedding(message.text.slice(-2_000))).catch(() => {}));
+    // The rest of recall too, so the turn finds it done (memory.ts recallAhead).
+    waitUntil(import("../memory/memory.js").then(({ recallAhead }) => recallAhead("slack", message.text, kind === "dm")).catch(() => {}));
   }
   const held = skippedByThread.get(key);
   if (!ctx.edit) skippedByThread.delete(key);

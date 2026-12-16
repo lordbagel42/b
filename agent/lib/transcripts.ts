@@ -135,21 +135,24 @@ export async function reach(query: { text: string; excludeSession: string; terms
   const words = [...new Set(meaningful(source))];
   if (words.length < 2) return { sessions: 0, latest: null as string | null };
   const client = await db();
+  // The two newest sessions come back too, so a caller that couldn't exclude its session here (recall
+  // run before the turn knows it) can still take it out of the count.
   const { rows } = await client.query(
-    `SELECT count(DISTINCT session_id) AS sessions, max(created_at) AS latest
+    `SELECT session_id, max(created_at) AS latest, count(*) OVER () AS sessions
      FROM b_transcript, plainto_tsquery('english', $1) q
      WHERE search @@ q
        AND session_id <> $2
        AND created_at > now() - interval '90 days'
        AND (app IS NULL OR app NOT IN ('worker', 'worker-report', 'events', 'mcp', 'eval'))
-       AND (role = 'assistant' OR author LIKE '%(owner)' OR author LIKE 'voice:owner %')`,
+       AND (role = 'assistant' OR author LIKE '%(owner)' OR author LIKE 'voice:owner %')
+     GROUP BY session_id ORDER BY latest DESC LIMIT 2`,
     [words.join(" "), query.excludeSession],
   );
-  const row = rows[0] ?? {};
-  const latest = row.latest;
+  const iso = (at: unknown) => (at instanceof Date ? at.toISOString() : at ? new Date(at as string).toISOString() : null);
   return {
-    sessions: Number(row.sessions ?? 0),
-    latest: latest instanceof Date ? latest.toISOString() : latest ? new Date(latest as string).toISOString() : null,
+    sessions: Number(rows[0]?.sessions ?? 0),
+    latest: iso(rows[0]?.latest),
+    newest: rows.map((row) => ({ session: row.session_id as string, latest: iso(row.latest) })),
   };
 }
 

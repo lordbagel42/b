@@ -1,3 +1,4 @@
+import { waitUntil } from "@vercel/functions";
 import { defineChannel, POST } from "eve/channels";
 
 import { bearerMatches, delegateAuth } from "../lib/owner";
@@ -49,7 +50,10 @@ export default defineChannel({
       // sender's retry with the same delivery id lands on the same conversation and is dropped.
       const delivery = DEDUPE_HEADERS.map((name) => request.headers.get(name)).find(Boolean);
       const address = `source:${source}:${delivery ?? crypto.randomUUID()}`;
-      await from(address).send(describe(source, request, rawBody), {
+      const said = describe(source, request, rawBody);
+      // Start the event turn's recall now, so the turn finds it done (memory.ts recallAhead).
+      waitUntil(import("../memory/memory.js").then(({ recallAhead }) => recallAhead("events", said, true)).catch(() => {}));
+      await from(address).send(said, {
         auth: delegateAuth("events"),
         idempotencyKey: address,
       });
