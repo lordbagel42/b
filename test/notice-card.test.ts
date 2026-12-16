@@ -1,7 +1,7 @@
 // Every status message b posts on its own is a notice (agent/lib/notice-card.ts): the title bold in
 // a section so it wraps and shows in full, the metadata on a context line, the body as mrkdwn. The
-// factory card that started this used a header block, which Slack draws huge and cuts at 150
-// characters, and a plain_text body (2026-12-13).
+// first card to need this used a header block, which Slack draws huge and cuts at 150 characters,
+// and a plain_text body (2026-12-13).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -14,49 +14,12 @@ import type { Routine } from "../agent/lib/routine-control.ts";
 import { routineCard } from "../agent/lib/routine-card.ts";
 import { renderGroup, renderWorker } from "../agent/lib/worker-card.ts";
 import { workerRow } from "../agent/lib/workers.ts";
-import { progress } from "../repair/queue.ts";
 
 type Block = { type: string; text?: { type: string; text: string }; elements?: { type: string; text: string }[] };
 
 const LONG_TITLE =
   'Schedule runs lose their title: about 40% of background runs show the generic "Agent Session" title, so background spend ' +
   "cannot be attributed to the routine that caused it, which hides <@U123> & <!here> costs in the weekly report";
-
-const job = (fields: Record<string, unknown> = {}) =>
-  ({
-    id: "r_381bbec722",
-    title: LONG_TITLE,
-    kind: "bug",
-    phase: "needs-info",
-    note: "Which exported function derives a scheduled run's title?",
-    evidence: {},
-    card: { channel: "D1", ts: "1.2" },
-    notified: false,
-    interrupted: false,
-    ...fields,
-  }) as unknown as Parameters<typeof progress>[0];
-
-test("the factory card labels legacy plan jobs as restarting with fx", () => {
-  assert.equal(progress(job({ phase: "plan" })).text, "Restarting with fx · bug · r_381bbec722");
-  assert.equal(progress(job({ phase: "queued" })).text, "Starting workspace · bug · r_381bbec722");
-});
-
-test("the factory card shows a title over 200 characters in full, bold, with no header block", () => {
-  assert.ok(LONG_TITLE.length > 200);
-  const card = progress(job());
-  const blocks = card.blocks as Block[];
-  assert.equal(blocks.filter((b) => b.type === "header").length, 0);
-  // The whole title, with the characters Slack would read as a mention escaped, so it can't ping.
-  const escaped = LONG_TITLE.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  assert.deepEqual(blocks[0], { type: "section", text: { type: "mrkdwn", text: `*${escaped}*` } });
-  assert.equal(blocks[1]!.type, "context");
-  assert.equal(blocks[1]!.elements![0]!.text, "Needs attention · bug · r_381bbec722");
-  assert.deepEqual(blocks[2], {
-    type: "section",
-    text: { type: "mrkdwn", text: "Which exported function derives a scheduled run's title?" },
-  });
-  assert.equal(card.text, "Needs attention · bug · r_381bbec722");
-});
 
 const worker = workerRow({
   id: "w-1",
@@ -90,7 +53,6 @@ const ability = {
 } as unknown as Parameters<typeof abilityCard>[0];
 
 const messages: [string, { text: string; blocks: unknown[] }][] = [
-  ["factory", progress(job({ phase: "shipped" }))],
   ["routine", routineCard(routine)],
   ["ability", abilityCard(ability, "Saved it.")],
   ["worker", renderWorker(worker, steps, false, 90000)],
