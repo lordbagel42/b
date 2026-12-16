@@ -133,3 +133,27 @@ test("user names map unknown IDs to null", async () => {
   const out = await (await resolve(names, owner)).execute({ users: ["u1", "U404"] }, ctx(owner));
   assert.deepEqual(out.names, { U1: "raygen", U404: null });
 });
+
+test("a rate limit is waited out once, and a refusal with an error status comes back as Slack's answer", async () => {
+  const { slackRequest } = await import("../agent/lib/slack/slack-api.ts");
+  const stubbed = globalThis.fetch;
+  const statuses = [429, 200, 429, 429, 503];
+  let attempts = 0;
+  globalThis.fetch = (async (input: string | URL) => {
+    if (new URL(String(input)).hostname === "api.vercel.com") return stubbed(input);
+    attempts++;
+    const status = statuses.shift()!;
+    if (status === 200) return Response.json({ ok: true, ts: "1.0" });
+    if (status === 429) return Response.json({ ok: false, error: "ratelimited" }, { status, headers: { "retry-after": "0.01" } });
+    return new Response("upstream unavailable", { status });
+  }) as typeof fetch;
+  try {
+    assert.deepEqual(await slackRequest("chat.update", { channel: "C1" }), { ok: true, ts: "1.0" });
+    assert.equal(attempts, 2);
+    assert.deepEqual(await slackRequest("chat.update", { channel: "C1" }), { ok: false, error: "ratelimited" });
+    assert.equal(attempts, 4);
+    assert.deepEqual(await slackRequest("chat.update", { channel: "C1" }), { ok: false, error: "http_503" });
+  } finally {
+    globalThis.fetch = stubbed;
+  }
+});

@@ -23,20 +23,30 @@ async function botToken() {
   return getToken("slack/b", { subject: { type: "app" } });
 }
 
-/** Calls a Slack method and returns Slack's own answer, `ok: false` included. Throws only when Slack can't be reached. */
+/**
+ * Calls a Slack method and returns Slack's own answer, `ok: false` included: a refusal Slack sends
+ * with an error status (a rate limit, a server error) comes back as `{ ok: false, error }` too.
+ * Throws only when Slack can't be reached or doesn't answer in time.
+ */
 export async function slackRequest<T = Record<string, unknown>>(
   operation: string,
   body: Record<string, unknown> = {},
   options: SlackOptions = {},
 ): Promise<T & Envelope> {
-  const signal = options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 10_000);
-  // chat.update allows about one edit a second per message, so a rate limit is waited out once.
+  // Each attempt gets its own timeout: one shared with the retry would have run out during the wait.
+  const signal = () => options.signal ?? AbortSignal.timeout(options.timeoutMs ?? 10_000);
   const send: typeof fetch = async (input, init) => {
-    const response = await fetch(input, { ...init, signal });
-    if (response.status !== 429) return response;
-    const seconds = Math.min(Number(response.headers.get("retry-after")) || 1, 5);
-    await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
-    return fetch(input, { ...init, signal });
+    let response = await fetch(input, { ...init, signal: signal() });
+    // chat.update allows about one edit a second per message, so a rate limit is waited out once.
+    if (response.status === 429) {
+      const seconds = Math.min(Number(response.headers.get("retry-after")) || 1, 5);
+      await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+      response = await fetch(input, { ...init, signal: signal() });
+    }
+    if (response.ok) return response;
+    // eve throws on an error status without the body, so hand it Slack's answer as an ordinary one.
+    const answer = (await response.json().catch(() => null)) as Envelope | null;
+    return Response.json(answer?.ok === false && answer.error ? answer : { ok: false, error: `http_${response.status}` });
   };
   const response = await callSlackApi({ api: { fetch: send }, botToken: options.token ?? (await botToken()), operation, body });
   return response as T & Envelope;
