@@ -1,7 +1,7 @@
-import { defineChannel, POST, SessionStrandedError } from "eve/channels";
+import { defineChannel, POST } from "eve/channels";
 import { calls, task } from "eve/events";
-import { SessionNotActiveError } from "eve/sessions";
 
+import { sessionGone } from "../lib/session-gone";
 import type { Auth } from "../lib/workers";
 import { wakeWorkers } from "../lib/worker-delivery";
 import { workerTitle } from "../lib/step-labels";
@@ -64,15 +64,21 @@ function reportText(reports: Ready[]) {
   ].join("\n\n");
 }
 
-async function dmOwner(text: string) {
-  const { post, resolve } = await import("../lib/outbound.js");
-  const to = await resolve(
-    { authenticator: "slack", principalId: process.env.B_OWNER_SLACK_ID, attributes: { role: "owner" } },
-    "slack",
-    "",
-  );
-  if ("error" in to) throw new Error(to.error);
-  await post("slack", to.threadId, text);
+// The same reports written for the owner to read, for when no conversation can take them. reportText
+// is addressed to b, so posting it would put a prompt in their DM.
+export function ownerText(reports: Ready[]) {
+  const limit = Math.max(2000, Math.floor(MAX_REPORT / reports.length));
+  return reports
+    .map(({ worker: w, status, text }) => {
+      const body = text.length > limit ? `${text.slice(0, limit)}\n(cut; ask me for the rest of ${w.id})` : text;
+      return [`Background job *${w.title}* (${w.id}) ${STATE[status] ?? "failed"}.`, body].filter(Boolean).join("\n");
+    })
+    .join("\n\n");
+}
+
+async function dmOwner(reports: Ready[]) {
+  const { dmOwner: post } = await import("../lib/outbound.js");
+  await post(ownerText(reports), "a background job's report");
 }
 
 export default defineChannel<undefined, void, Target>({
@@ -169,12 +175,13 @@ export default defineChannel<undefined, void, Target>({
   },
 
   routes: [
-    // Called when a worker's turn ends and every few minutes by the workers schedule. It needs no
+    // Called when a worker's turn ends and every minute by the workers schedule. It needs no
     // secret: it only sends reports this deployment stored, each once, so a stranger calling it
     // can at most make one arrive a little sooner.
     POST("/eve/v1/workers/deliver", async (_request, { attachSession, waitUntil }) => {
-      const { claimReports, markDelivered } = await import("../lib/workers.js");
+      const { claimReports, expireStale, markDelivered } = await import("../lib/workers.js");
       const { applyInputs, sweepCards } = await import("../lib/worker-card.js");
+      await expireStale().catch((error) => console.error("worker expiry failed", error));
       waitUntil(sweepCards());
       await applyInputs(async (worker, guidance, id) => {
         if (!worker.sessionId) return false;
@@ -215,7 +222,7 @@ export default defineChannel<undefined, void, Target>({
             : `worker-batch:${createHash("sha256").update(keys.join(",")).digest("hex").slice(0, 32)}`;
         try {
           if (UNREAD_ORIGINS.has(String(worker.originAuth.attributes.via))) {
-            await dmOwner(message);
+            await dmOwner(reports);
           } else {
             await attachSession(originSession)
               .send(message, {
@@ -226,8 +233,8 @@ export default defineChannel<undefined, void, Target>({
               .catch((error: unknown) => {
                 // The conversation has ended, or it's been unreachable for an hour: the owner still
                 // hears about it. Anything else is retried on the next sweep.
-                const gone = error instanceof SessionNotActiveError || error instanceof SessionStrandedError;
-                if (gone || Date.now() - Math.min(...reports.map((r) => r.reportedAt.getTime())) > 60 * 60_000) return dmOwner(message);
+                if (sessionGone(error) || Date.now() - Math.min(...reports.map((r) => r.reportedAt.getTime())) > 60 * 60_000)
+                  return dmOwner(reports);
                 throw error;
               });
           }
