@@ -13,7 +13,7 @@ const release = defineTool({
     prompt: ({ input }) => `Publish ${input.id} to b’s production main? Review https://github.com/lordbagel42/b/commit/${input.commit}`,
   },
   async execute({ id, commit }, ctx) {
-    if (!privateOwner(ctx) || process.env.VERCEL_ENV !== "production" || process.env.B_REPAIR_INTAKE === "off")
+    if (!privateOwner(ctx) || process.env.VERCEL_ENV !== "production" || process.env.B_REPAIR_INTAKE !== "on")
       return { error: "Release requires a private owner chat and an active production factory." };
     const { reportsDb } = await import("../lib/reports.js");
     const result = await (
@@ -33,4 +33,4 @@ const release = defineTool({
   },
 });
 
-export default defineDynamic((ctx) => (privateOwner(ctx) ? release : null));
+export default defineDynamic((ctx) => (privateOwner(ctx) && process.env.B_REPAIR_INTAKE === "on" ? release : null));

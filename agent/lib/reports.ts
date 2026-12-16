@@ -101,8 +101,8 @@ export async function submitReport(r: {
   const principal = r.auth as { authenticator?: string; principalId?: string; attributes?: { role?: string; via?: unknown } } | null;
   const direct =
     principal?.attributes?.role === "owner" && !("via" in principal.attributes) && principal.authenticator !== "sms" && isOwner(principal);
-  const factory =
-    process.env.B_REPAIR_INTAKE === "on" || (process.env.VERCEL_ENV === "production" && process.env.B_REPAIR_INTAKE !== "off");
+  // The factory is opt-in: by default reports go to the owner's Amp thread (B_ISSUE_WEBHOOK_URL).
+  const factory = process.env.B_REPAIR_INTAKE === "on";
   const eligible = direct || (principal?.authenticator === "app" && principal.principalId === "eve:app" && r.kind === "bug");
   const route = factory ? (eligible ? "factory" : "triage") : reportsGoToB() ? "b" : "amp";
   const url = process.env.B_ISSUE_WEBHOOK_URL;

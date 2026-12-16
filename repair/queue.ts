@@ -66,7 +66,7 @@ export async function tick(run = advance, post = notify) {
     where f.report_id=j.report_id and r.id=j.report_id and (j.lease_until is null or j.lease_until<now() or j.lease is null)
     and not (j.phase='halt' and j.notified)
     returning r.id,r.title,r.details,r.kind,r.session_id,r.note,j.phase,j.evidence,j.card,j.notified,f.interrupted`,
-    [lease, process.env.B_REPAIR_INTAKE !== "off"],
+    [lease, process.env.B_REPAIR_INTAKE === "on"],
   );
   const job = result.rows[0];
   if (!job) return;

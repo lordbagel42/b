@@ -7,7 +7,7 @@ import { CheckFailure } from "../repair/sandbox.js";
 
 test("owner requests, reactions and runtime bugs enter the factory; guests and delegates cannot ship", async () => {
   process.env.B_OWNER_SLACK_ID = "UOWNER";
-  delete process.env.B_REPAIR_INTAKE;
+  process.env.B_REPAIR_INTAKE = "on";
   process.env.VERCEL_ENV = "production";
   const { slackAuth, delegateAuth } = await import("../agent/lib/owner.js");
   const { submitReport } = await import("../agent/lib/reports.js");

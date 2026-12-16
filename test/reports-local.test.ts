@@ -147,9 +147,9 @@ test("the report_issue tool steers b to fix it itself while the switch is on", a
   assert.equal(selects, 1);
   assert.deepEqual(posted, []);
 
-  // With the switch off the result keeps today's shape: no steering, the report went to the webhook.
+  // With the switch off the report goes to the Amp thread's webhook, and b is told not to fix it itself.
   delete process.env.B_REPORTS_LOCAL_UNTIL;
   const normal = await (tool as any).execute({ kind: "bug", title: "the printer is on fire", details: "so it is" }, ctx);
-  assert.deepEqual(Object.keys(normal).sort(), ["id", "reported", "stillOpen"]);
+  assert.match(normal.next, /An Amp agent is fixing this/);
   assert.equal(posted.length, 1);
 });

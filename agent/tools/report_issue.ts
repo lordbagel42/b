@@ -7,7 +7,7 @@ const LOCAL_NEXT =
 
 export default defineTool({
   description:
-    "File a bug or requested feature for your own software factory. Use it when something of yours breaks, " +
+    "File a bug or requested feature with the engineer who fixes you (an Amp coding agent). Use it when something of yours breaks, " +
     "a tool fails in a way that looks like your bug, or someone asks for something you can't do yet and wants it. " +
     "Include expected behavior, reproduction steps and acceptance criteria. Omit secrets, private transcripts and identifiers. " +
     "The owner can follow progress by DM and my_reports. Filing does not mean it shipped. " +
@@ -42,7 +42,9 @@ export default defineTool({
             }
           : filed.delivered === "triage"
             ? { next: "Filed for triage only. No automatic repair." }
-            : {};
+            : {
+                next: "An Amp agent is fixing this and will set its status; you'll hear about it in this conversation. Don't fix it yourself or file it again.",
+              };
     if (caller?.attributes.role !== "owner") return { reported: true, id: filed.id, ...local };
     const stillOpen = (await reports.listReports(30))
       .filter((r) => r.status === "open" && r.id !== filed.id)

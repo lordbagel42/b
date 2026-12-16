@@ -11,7 +11,7 @@ const answer = defineTool({
   inputSchema: z.object({ id: z.string().regex(/^r_[a-f0-9]{10}$/), message: z.string().trim().min(1).max(8000) }),
   availableInSubagents: false,
   async execute({ id, message }, ctx) {
-    if (!privateOwner(ctx) || process.env.VERCEL_ENV !== "production" || process.env.B_REPAIR_INTAKE === "off")
+    if (!privateOwner(ctx) || process.env.VERCEL_ENV !== "production" || process.env.B_REPAIR_INTAKE !== "on")
       return { error: "Replying requires a private owner chat and an active production factory." };
     const { reportsDb } = await import("../lib/reports.js");
     const result = await (
@@ -33,4 +33,4 @@ const answer = defineTool({
   },
 });
 
-export default defineDynamic((ctx) => (privateOwner(ctx) ? answer : null));
+export default defineDynamic((ctx) => (privateOwner(ctx) && process.env.B_REPAIR_INTAKE === "on" ? answer : null));
