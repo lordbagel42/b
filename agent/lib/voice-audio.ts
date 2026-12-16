@@ -1,8 +1,8 @@
 // Audio in and out for the phone line, all of it on Vercel.
 //
-// The bridge on the PBX used to be smart: ElevenLabs did turn detection, transcription and speech for
-// it. Now the bridge is a dumb socket that pumps AudioSocket frames and everything else happens here —
-// which is why the free Fish Audio models matter, and why the formats have to be right.
+// The bridge on the PBX is a dumb socket that pumps AudioSocket frames, and turn detection,
+// transcription and speech all happen here — which is why the free Fish Audio models matter, and why
+// the formats have to be right.
 //
 // Everything is signed 16-bit little-endian mono PCM: 8 kHz for AudioSocket on the phone line, 16 kHz
 // for the Hey B speaker. PCM in gets a WAV header before it reaches a transcription model (they want a
@@ -20,9 +20,6 @@ export const TTS_VOICE = "933563129e564b19a115bedd57b7406a";
 
 /** What AudioSocket expects: slin, 8 kHz, mono, 16-bit. */
 export const SAMPLE_RATE = 8000;
-
-/** 20 ms of 8 kHz mono 16-bit audio: one AudioSocket frame. */
-export const FRAME_BYTES = SAMPLE_RATE * 0.02 * 2;
 
 /** Wraps bare 16-bit mono PCM in a WAV header, because transcription models want a container. */
 export function wavFromPcm(pcm: Uint8Array, sampleRate = SAMPLE_RATE): Uint8Array {

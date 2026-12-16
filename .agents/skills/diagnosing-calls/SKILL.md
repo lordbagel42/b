@@ -52,7 +52,12 @@ Before claiming a voice fix works, show it on the same evidence that exposed the
 
 ## Where the call code lives
 
-- `agent/channels/voice-stream.ts`: the socket, endpointing, previews and predictions, the call header (`<content>` wraps the spoken words), filler, playback, and the `voice_*` samples.
+- `agent/channels/voice-stream.ts`: the socket route. It only wires the files below together; each takes the connection's `Call`.
+- `agent/lib/voice-call.ts`: the `Call` (all state of one connection), the greeting, closing, and the end-of-call turn.
+- `agent/lib/voice-protocol.ts`: the token and query parameters, and the events each side sends.
+- `agent/lib/voice-endpoint.ts`: endpointing, talking over b, previews and drafts, and queueing the utterance (`flush`).
+- `agent/lib/voice-turn.ts`: the turn itself: the call header (`<content>` wraps the spoken words), sentence-by-sentence speech, filler, and the `voice_*` samples.
+- `agent/lib/voice-playback.ts`: sending speech (`say`) and cutting it off. `agent/lib/voice-speculation.ts`: predictions and replies prepared ahead. `agent/lib/voice-words.ts`: what counts as speech, an acknowledgement, a hang-up, and how long a pause ends an utterance.
 - `agent/lib/voice-audio.ts`: Fish STT (`transcribePcm`) and TTS (`speak`).
 - `agent/lib/dispatch.ts`, `agent/lib/said.ts`, `agent/lib/abilities.ts` (`phraseOf`, `findPhrase`): instant dispatch.
-- `agent/lib/voice-archive.ts`: the clip archive the tool reads. `phone/bridge.py`, `speaker/b_speaker.py`, `huddle/`: the clients. `agent/channels/voice.ts`: the older ElevenLabs-style completions route and `/eve/v1/voice/ended`.
+- `agent/lib/voice-archive.ts`: the clip archive the tool reads. `phone/bridge.py`, `speaker/b_speaker.py`, `huddle/`: the clients. `agent/channels/voice.ts`: `/eve/v1/voice/ended`, the sweep that wakes calls gone quiet and promises never sent.
