@@ -111,7 +111,7 @@ export async function acknowledge(source: Source, eventId: string) {
   return { acknowledged: result.rowCount === 1 };
 }
 
-async function remindBySlack(ownerSlackId: string) {
+async function remindBySlack() {
   const claimed = await (
     await store()
   ).query(
@@ -121,9 +121,9 @@ async function remindBySlack(ownerSlackId: string) {
     [scope],
   );
   if (!claimed.rowCount) return;
-  const { slackBot } = await import("./slack-bot.js");
-  const dm = await (await slackBot()).openDM(ownerSlackId);
-  await dm.post("You have unacknowledged updates. Ask me for your commitments inbox here to review them.");
+  // Recorded like every other post b makes on its own, so a reply to the reminder finds what it answers.
+  const { dmOwner } = await import("./outbound.js");
+  await dmOwner("You have unacknowledged updates. Ask me for your commitments inbox here to review them.", "a reminder");
 }
 
 async function remindByPhone() {
@@ -165,5 +165,5 @@ async function remindByPhone() {
 /** Claim before sending: a missed reminder remains in the inbox, never redialed. */
 export async function remindOwner() {
   if (process.env.VERCEL_ENV !== "production" || !ownerSlackId) return;
-  await Promise.all([remindBySlack(ownerSlackId), remindByPhone()]);
+  await Promise.all([remindBySlack(), remindByPhone()]);
 }
