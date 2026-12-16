@@ -1,0 +1,10 @@
+{
+  "targets": {
+    "feedback": {
+      "on": "raygen/toolbox",
+      "name": "vercel-feedback",
+      "branch": "feat/vercel-feedback",
+      "root": "feedback"
+    }
+  }
+}
