@@ -1,7 +1,7 @@
 import type { Shortlist } from "../tools/publish_shortlist.js";
+import { escapeHtml as esc } from "./html.js";
 import type { PageApp } from "./pages.js";
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const domain = (url: string) => esc(new URL(url).hostname.replace(/^www\./, ""));
 const heart = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21 3.6 12.7C-2 6.7 6 .1 12 6.6 18 .1 26 6.7 20.4 12.7Z"/></svg>`;
 const arrow = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg>`;

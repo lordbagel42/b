@@ -1,3 +1,4 @@
+import { escapeHtml } from "./html.js";
 import type { PageApp } from "./pages.js";
 
 // A fresh port for each call keeps replies paired even when several views are loading.
@@ -90,14 +91,13 @@ export function appResponse(title: string, app: PageApp) {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer"><style>:root{color-scheme:dark;background:#08090a;color:#f2f3f5;font:16px/1.5 system-ui;accent-color:#d6ff3f}*{box-sizing:border-box}body{margin:0}button,input,select,textarea{font:inherit}</style>
 ${client}</head><body>${app.html}</body></html>`;
-  const escape = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-  const name = escape(title);
+  const name = escapeHtml(title);
   return new Response(
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>${name}</title>
 <meta property="og:title" content="${name}">
-${app.preview ? `<meta property="og:description" content="${escape(app.preview.description)}">` : ""}
-${app.preview?.image ? `<meta property="og:image" content="${escape(app.preview.image)}">` : ""}
+${app.preview ? `<meta property="og:description" content="${escapeHtml(app.preview.description)}">` : ""}
+${app.preview?.image ? `<meta property="og:image" content="${escapeHtml(app.preview.image)}">` : ""}
 <style>
 :root{color-scheme:dark;background:#08090a;color:#f2f3f5;font:16px/1.5 system-ui}body{margin:0}
 iframe{display:block;width:100%;height:100dvh;border:0}dialog{background:#151619;border:1px solid #38393b;border-radius:18px;padding:22px;width:min(340px,75vw)}
