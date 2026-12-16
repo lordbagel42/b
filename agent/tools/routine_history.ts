@@ -8,7 +8,7 @@ const routine_history = defineTool({
   description:
     'Inspect routines (display label, unique name, or "" for all). Includes estimated next local time, pause reason, task and last five runs. ' +
     "Saved replies: routines/<display>/<execution id>.md. Use card for Slack controls in the owner DM. Test previews only; run invokes a REAL extra run, even if paused. " +
-    "Retry resends a failed legacy delivery without repeating work, or reruns a failed execution (may repeat effects). Only change on explicit request with the unique name and revision from inspect. Never bypass a stale or duplicate response with invoke.",
+    "Retry reruns a failed execution (may repeat effects). Only change on explicit request with the unique name and revision from inspect. Never bypass a stale or duplicate response with invoke.",
   inputSchema: z.object({
     display: z.string(),
     action: z.enum(["inspect", "card", "test", "pause", "resume", "run", "retry"]).default("inspect"),

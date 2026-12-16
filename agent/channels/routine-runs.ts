@@ -1,24 +1,26 @@
 import { defineChannel, GET } from "eve/channels";
 
 import { NOTHING_OPEN } from "../lib/call-ends";
-import { postRoutine as post } from "../lib/routine-post";
-import type { Destination } from "../lib/routines";
 
 // Where routine runs happen: one session per fire, with nobody in it. Owner routines
 // (agent/schedules/routines.ts) post nothing: their final reply is kept as a log line and in Blob,
 // and anything the owner should hear comes from the task itself via send_message. Code schedules
-// (agent/lib/owner-run.ts) set postReply and their reply goes to the owner's Slack DM, or to
-// `destination` when one is given. A failed run always speaks up in the owner's Slack DM.
+// (agent/lib/owner-run.ts) set postReply and their reply goes to the owner's Slack DM. A failed run
+// always speaks up in the owner's Slack DM.
 
 // `header: false` posts the reply with no bold title above it, for runs that read as b talking.
 type Target = {
   routine: string;
   display: string;
   executionId: string;
-  destination: Destination;
   postReply: boolean;
   header?: boolean;
 };
+
+async function post(text: string) {
+  const { dmOwner } = await import("../lib/outbound.js");
+  await dmOwner(text, "a routine's output");
+}
 
 async function notify(state: Target, failed: boolean) {
   const { shouldNotify } = await import("../lib/notifications.js");
@@ -38,7 +40,6 @@ export default defineChannel({
     routine: "",
     display: "",
     executionId: "",
-    destination: null as Destination,
     postReply: true,
     header: true,
     sent: false,
@@ -71,7 +72,7 @@ export default defineChannel({
       if (!state.postReply) return;
       try {
         if (!(await notify(state, false))) return;
-        await post(state.destination, state.header === false ? text : `*${state.display}*\n${text}`);
+        await post(state.header === false ? text : `*${state.display}*\n${text}`);
         state.sent = true;
       } catch (error) {
         state.deliveryError = `Delivery failed: ${error instanceof Error ? error.message : String(error)}`;
@@ -84,7 +85,7 @@ export default defineChannel({
       if (!completed) {
         try {
           if (await notify(state, true)) {
-            await post(state.destination, `Routine *${state.display}* failed: ${note}`);
+            await post(`Routine *${state.display}* failed: ${note}`);
             state.sent = true;
           }
         } catch (error) {

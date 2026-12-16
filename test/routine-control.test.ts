@@ -1,22 +1,9 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
 import { test } from "node:test";
 import pg from "pg";
 import { nextLocal } from "../agent/lib/routine-time.ts";
 
 process.env.B_OWNER_SLACK_ID = "UOWNER";
-const posts: string[] = [];
-Object.assign(globalThis, { posts });
-const fixtures = new Map([
-  ["@vercel/blob", "export const get = async () => ({ statusCode: 200, stream: 'saved result' })"],
-  ["../lib/outbound.js", "export const post = async (app, target, text) => globalThis.posts.push([app, target, text])"],
-]);
-registerHooks({
-  resolve(specifier, context, next) {
-    const stub = fixtures.get(specifier);
-    return stub ? { url: `data:text/javascript,${encodeURIComponent(stub)}`, shortCircuit: true } : next(specifier, context);
-  },
-});
 const { control, listRoutines } = await import("../agent/lib/routine-control.ts");
 const { routineCard, routineClick } = await import("../agent/lib/routine-card.ts");
 
@@ -42,7 +29,7 @@ const client = {
   },
 };
 const claims = new Set<string>();
-let delivery = "failed";
+const delivery = "failed";
 (pg.Pool.prototype as any).query = async (sql: string, args: string[]) => {
   if (sql.startsWith("create table") || sql.startsWith("insert into b_routine_pause")) return {};
   if (sql.startsWith("select display, payload")) return { rows: [{ display: "lights", payload: { when: "weekdays" } }] };
@@ -66,16 +53,6 @@ let delivery = "failed";
     claims.add(args[0]);
     return { rowCount: exists ? 0 : 1 };
   }
-  if (sql.includes("set delivery = 'retrying'")) {
-    assert.deepEqual(args, [paused.name, "b"]);
-    if (delivery !== "failed") return { rows: [] };
-    delivery = "retrying";
-    return { rows: [{ display: "lights", destination: { app: "slack", threadId: "original" } }] };
-  }
-  if (sql.includes("set delivery = 'sent'")) {
-    delivery = "sent";
-    return {};
-  }
   assert.fail(sql);
 };
 
@@ -94,17 +71,19 @@ test("same label across pages: isolate histories, refuse stale cards and dedupe 
   assert.deepEqual(invoked, [a.name]);
 });
 
-test("owner-only retry delivery button resends saved result once, never invokes", async () => {
+test("a run that completed has nothing to retry, and only the owner's clicks on a card count", async () => {
   const [b] = await listRoutines(client, paused.name);
   const card = routineCard(b);
-  assert.match(card.text, /Execution: completed.*Delivery: failed/);
-  const button = card.blocks.at(-1).elements.find((item) => item.action_id === "routine_retry");
+  const buttons = card.blocks.at(-1).elements;
+  assert.equal(
+    buttons.find((item) => item.action_id === "routine_retry"),
+    undefined,
+  );
+  assert.match((await control(client, b, "retry", b.revision)).error, /didn't fail/);
+  assert.ok(!invoked.includes(b.name));
+  const button = buttons.find((item) => item.action_id === "routine_card");
   const action = { actionId: button.action_id, value: button.value, user: { id: "UOWNER" } };
-  assert.match(routineClick(action), /"action":"retry"/);
+  assert.match(routineClick(action), /"action":"card"/);
   assert.equal(routineClick({ ...action, user: { id: "UGUEST" } }), null);
   assert.equal(routineClick({ ...action, value: "bad" }), null);
-  await Promise.all([control(client, b, "retry", b.revision), control(client, b, "retry", b.revision)]);
-  assert.deepEqual(posts, [["slack", "original", "*lights*\nsaved result"]]);
-  assert.equal(delivery, "sent");
-  assert.ok(!invoked.includes(b.name));
 });

@@ -3,8 +3,6 @@
 // line and posts nothing. This file keeps the record: what each routine is and how its runs went.
 import { db as open } from "./db.js";
 
-export type Destination = { app: "slack" | "whatsapp" | "imessage" | "sms"; threadId: string } | null;
-
 export type RoutinePayload = {
   when: string;
   task: string;
@@ -34,7 +32,11 @@ const tables = () =>
      create table if not exists b_routine_action (request_id text primary key, requested_at timestamptz not null default now());`,
   );
 
-/** New rows use Eve's unique name. Older installations keyed this column by display label. */
+/**
+ * Mirrors a routine's payload, because eve's schedule list returns none. Keyed by eve's unique name
+ * once the routine has run; a routine that has never run is keyed by its label, the only name it has
+ * at creation (lib/routine-control.ts looks up both).
+ */
 export async function remember(display: string, payload: RoutinePayload) {
   await (
     await tables()
@@ -44,11 +46,11 @@ export async function remember(display: string, payload: RoutinePayload) {
   ]);
 }
 
-/** Records a fire once; a provider retry of the same occurrence is ignored. New runs have no destination. */
+/** Records a fire once; a provider retry of the same occurrence is ignored. */
 export async function started(executionId: string, routine: string, display: string) {
   const r = await (
     await tables()
-  ).query(`insert into b_routine_run (execution_id, routine, display, destination) values ($1, $2, $3, null) on conflict do nothing`, [
+  ).query(`insert into b_routine_run (execution_id, routine, display) values ($1, $2, $3) on conflict do nothing`, [
     executionId,
     routine,
     display,
@@ -87,40 +89,6 @@ export async function finished(
 export async function claimAction(key: string) {
   const result = await (await tables()).query(`insert into b_routine_action (request_id) values ($1) on conflict do nothing`, [key]);
   return result.rowCount === 1;
-}
-
-export async function retryDelivery(name: string, executionId: string) {
-  const pool = await tables();
-  const {
-    rows: [run],
-  } = await pool.query(
-    `update b_routine_run set delivery = 'retrying' where routine = $1 and execution_id = $2
-       and execution = 'completed' and delivery = 'failed' returning destination, display`,
-    [name, executionId],
-  );
-  if (!run) return { error: "This result isn't available for redelivery." };
-  let sending = false;
-  try {
-    const { get } = await import("@vercel/blob");
-    const file = await get(`routines/${run.display}/${executionId}.md`, { access: "private", useCache: false });
-    if (file?.statusCode !== 200) throw Error("No saved reply. The task was not rerun.");
-    const text = await new Response(file.stream).text();
-    const { postRoutine } = await import("./routine-post.js");
-    sending = true;
-    await postRoutine(run.destination, `*${run.display}*\n${text.trim()}`);
-  } catch (e) {
-    const error = e instanceof Error ? e.message : String(e);
-    await pool.query(`update b_routine_run set delivery = $2, delivery_error = $3 where execution_id = $1`, [
-      executionId,
-      sending ? "unknown" : "failed",
-      error.slice(0, 1000),
-    ]);
-    return { error };
-  }
-  await pool.query(`update b_routine_run set delivery = 'sent', delivery_error = null, note = null, ok = true where execution_id = $1`, [
-    executionId,
-  ]);
-  return { redelivered: executionId };
 }
 
 // Enabling a schedule doesn't call preparePayload. Keep history, but count only runs since

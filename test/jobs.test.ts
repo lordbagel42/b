@@ -9,12 +9,11 @@ const files: string[] = [];
 Object.assign(globalThis, { jobPosts: posts, jobFiles: files });
 const modules = new Map([
   ["eve/channels", "export const defineChannel = x => x, GET = () => {}, POST = () => {}; export class SessionStrandedError {}"],
-  ["eve/schedules", "export const defineDynamicSchedules = x => x"],
-  ["../lib/slack-bot.js", "export const slackBot = () => ({openDM: async () => ({id: 'owner'})})"],
+  ["eve/schedules", "export const defineDynamicSchedules = x => x, isScheduleAuth = () => false"],
   [
     "../lib/outbound.js",
-    `export async function post(app, thread, text) {
-    if (thread === 'unreachable' || (thread === 'owner' && globalThis.dmOffline)) throw Error('offline');
+    `export async function dmOwner(text) {
+    if (globalThis.dmOffline) throw Error('offline');
     globalThis.jobPosts.push(text);
   }`,
   ],
@@ -40,6 +39,7 @@ let pendingError: unknown;
 let command: unknown;
 let failures: number;
 let finished: unknown[];
+const mirrored: string[] = [];
 (pg.Pool.prototype as any).query = async (sql: string, args: unknown[] = []) => {
   if (sql.startsWith("create table")) return {};
   if (sql.includes("b_notification_policy")) return { rows: [] };
@@ -78,6 +78,10 @@ let finished: unknown[];
     return {};
   }
   if (sql.startsWith("insert into b_routine_run")) return { rowCount: 1 };
+  if (sql.startsWith("insert into b_routine (display")) {
+    mirrored.push(String(args[0]));
+    return {};
+  }
   if (sql.startsWith("update b_routine_run")) {
     finished = args;
     return {};
@@ -94,7 +98,7 @@ beforeEach(() => {
   command = pendingError = undefined;
   failures = 0;
   finished = [];
-  posts.length = files.length = 0;
+  posts.length = files.length = mirrored.length = 0;
 });
 
 for (const outcome of ["send error", "read error", "ignored", "refused", "failed", "applied"]) {
@@ -175,7 +179,8 @@ const reply = { kind: "text", phase: "reply", value: "Lights on" };
 test("an owner routine's final reply is saved as a log line and never posted", async () => {
   const run = (await fireRun("plain", false))!;
   assert.equal(run.target.postReply, false);
-  assert.equal(run.target.destination, null);
+  // The payload mirror is keyed by eve's unique name, so two routines with one label stay apart.
+  assert.deepEqual(mirrored, ["lights--unique"]);
   await run.emit("content.completed", reply);
   await run.emit("turn.settled", { outcome: "completed" });
   assert.deepEqual(files, ["routines/lights/plain.md"]);

@@ -65,7 +65,8 @@ export default defineDynamicSchedules({
   // Runs as the owner, marked as a routine so nothing waits on a tap nobody will give.
   auth: ({ principal }) => (isOwner(principal) ? { attributes: { role: "owner", user_id: principal.principalId, via: "routine" } } : null),
   async run({ payload, occurrence, schedule, to }) {
-    const { failingStreak, paused, pauseNotified, started, FAILURES_TO_PAUSE, ROUTINE_ABILITY } = await import("../lib/routines.js");
+    const { failingStreak, paused, pauseNotified, remember, started, FAILURES_TO_PAUSE, ROUTINE_ABILITY } =
+      await import("../lib/routines.js");
     const display = occurrence.displayName ?? occurrence.name;
     const { retry, error: failing } = await failingStreak(occurrence.name, occurrence.executionId);
     if (retry && !failing) return;
@@ -88,12 +89,8 @@ export default defineDynamicSchedules({
         await pauseNotified(occurrence.name, occurrence.executionId);
         return;
       }
-      const { post } = await import("../lib/outbound.js");
-      const text = `I paused the routine *${display}*: its last ${FAILURES_TO_PAUSE} runs failed. Latest error: ${failing}`;
-      const { ownerSlackId } = await import("../lib/owner.js");
-      const { slackBot } = await import("../lib/slack-bot.js");
-      const dm = await (await slackBot()).openDM(ownerSlackId!);
-      await post("slack", dm.id, text);
+      const { dmOwner } = await import("../lib/outbound.js");
+      await dmOwner(`I paused the routine *${display}*: its last ${FAILURES_TO_PAUSE} runs failed. Latest error: ${failing}`);
       await pauseNotified(occurrence.name, occurrence.executionId);
       return;
     }
@@ -108,6 +105,9 @@ export default defineDynamicSchedules({
     }
     // Recorded once; a provider retry sends again, and eve dedupes that by the idempotency key.
     await started(occurrence.executionId, occurrence.name, display);
+    // preparePayload only knows the label at creation, so the payload mirror is keyed by the unique
+    // name here, where two routines with the same label can't overwrite each other.
+    await remember(occurrence.name, payload).catch((error) => console.error("routine payload mirror failed", error));
     console.log(
       `routine_run ${JSON.stringify({ routine: display, execution: occurrence.executionId, state: "started", kind: payload.ability ? "ability" : "turn" })}`,
     );
@@ -127,7 +127,6 @@ export default defineDynamicSchedules({
       routine: occurrence.name,
       display: display,
       executionId: occurrence.executionId,
-      destination: null,
       postReply: false,
     }).send(message, { idempotencyKey: `routine:${occurrence.executionId}`, title: display });
   },

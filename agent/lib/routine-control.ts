@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ScheduleClient, ScheduleRecord } from "eve/schedules";
-import { claimAction, overview, paused, retryDelivery } from "./routines.js";
+import { claimAction, overview, paused } from "./routines.js";
 import { nextLocal } from "./routine-time.js";
 
 type Client = Pick<ScheduleClient<unknown>, "list" | "enable" | "disable" | "invoke">;
@@ -46,10 +46,7 @@ export async function control(client: Client, routine: Routine, action: "pause" 
   const { name, state, runs } = routine;
   const last = runs[0];
   if (!revision || revision !== routine.revision) return { error: "Refresh routine_history first. Use the current revision." };
-  if (action === "retry") {
-    if (!last || last.ok !== false) return { error: "The latest run didn't fail." };
-    if (last.execution === "completed") return retryDelivery(name, last.executionId);
-  }
+  if (action === "retry" && last?.execution !== "failed") return { error: "The latest run didn't fail." };
   if (state === "completed") return { error: "A completed one-time schedule cannot run again." };
   if (action === "pause" || action === "resume") {
     if ((action === "pause") !== (state === "active")) return { state };
