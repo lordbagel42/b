@@ -1,7 +1,7 @@
 // A deterministic look at b's last reply for the shape raygen called "you sound like an AI, not you":
 // a status report that ends by handing the decision back as a bare "want me to X?" or "X, or Y.
 // Which?". In production transcripts (2026-12-10 to 12-13) 16% of worker-report relays ended this
-// way. It never rewrites anything; memory.ts puts the nudge beside the next turn, so b hears it
+// way. It never rewrites anything; lib/recall.ts (voiceMessages) puts the nudge beside the next turn, so b hears it
 // before writing again.
 
 // The offer or choice that closes the reply. Only these shapes, so a real question ("which repo?",
@@ -27,14 +27,15 @@ function lastSentence(paragraph: string) {
 export function flatClose(reply: string): string | null {
   const text = reply.trim();
   if (!text) return null;
-  const paragraphs = text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  const paragraphs = text
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
   const last = paragraphs.at(-1)!;
   const sentence = lastSentence(last);
   // A one-line reply that's only a question is a conversation, not a report handing off.
   const before =
-    paragraphs.length > 1
-      ? text.slice(0, text.length - last.length).trim()
-      : last.slice(0, last.length - sentence.length).trim();
+    paragraphs.length > 1 ? text.slice(0, text.length - last.length).trim() : last.slice(0, last.length - sentence.length).trim();
   if (before.split(/\s+/).filter(Boolean).length < 12) return null;
   if (OFFER.test(sentence) || OFFER_AFTER_CLAUSE.test(sentence) || EITHER_OR.test(sentence)) {
     return "ended on a bare offer";

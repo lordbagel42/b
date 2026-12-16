@@ -92,7 +92,7 @@ async function turn(auth, content) {
     const { matchNotes } = await import("../agent/lib/recall.ts");
     const { chunks } = await import("../agent/lib/relevant.ts");
     const notes = chunks("home.md", "- Lights are grouped by room.\n- Morning briefing includes the calendar.");
-    report.memories = (await matchNotes(saidIn(messages), notes, { vectors: false, signal: new AbortController().signal })).picked;
+    report.memories = (await matchNotes(saidIn(messages), notes, { signal: new AbortController().signal })).picked;
     report.stop = "Provider boundary; keyword recall only. No model request made.";
     return;
   }

@@ -51,8 +51,8 @@ export default defineChannel({
       const delivery = DEDUPE_HEADERS.map((name) => request.headers.get(name)).find(Boolean);
       const address = `source:${source}:${delivery ?? crypto.randomUUID()}`;
       const said = describe(source, request, rawBody);
-      // Start the event turn's recall now, so the turn finds it done (memory.ts recallAhead).
-      waitUntil(import("../memory/memory.js").then(({ recallAhead }) => recallAhead("events", said, true)).catch(() => {}));
+      // Start the event turn's recall now, so the turn finds it done (lib/recall-ahead.ts).
+      waitUntil(import("../lib/recall-ahead.js").then(({ recallAhead }) => recallAhead("events", said, true)).catch(() => {}));
       await from(address).send(said, {
         auth: delegateAuth("events"),
         idempotencyKey: address,

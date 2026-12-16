@@ -51,7 +51,7 @@ registerHooks({
   },
 });
 
-const { recordInjected, recordUsed, stats, reconcile } = await import("../agent/lib/recall-use.ts");
+const { recordInjected, recordUsed, stats } = await import("../agent/lib/recall-use.ts");
 
 async function captureErrors<T>(run: () => Promise<T>) {
   const errors: unknown[][] = [];
@@ -119,13 +119,6 @@ test("a path:line citation in the turn text marks the row as citation", async ()
   const updates = state.queries.filter((q) => q.sql.includes("UPDATE b_recall_use"));
   assert.equal(updates.length, 1);
   assert.deepEqual(updates[0]!.params, [[9], ["citation"]]);
-});
-
-test("reconcile delegates to recordUsed for a matching turn", async () => {
-  resetStub({ selectRows: [{ id: 11, path: "notes/lights.md", line: 2, snippet: "- The lanterns glow on the porch every evening." }] });
-  await reconcile({ turnId: "turn-1", sessionId: "session-1", text: "the lanterns glow on the porch again" });
-  const updates = state.queries.filter((q) => q.sql.includes("UPDATE b_recall_use"));
-  assert.deepEqual(updates[0]?.params, [[11], ["shingle"]]);
 });
 
 test("no match means no update query at all", async () => {

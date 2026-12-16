@@ -1,6 +1,8 @@
 // Phone calls that have gone quiet, so b can keep what it promised on them (see channels/voice.ts).
+import type { Caller } from "./caller.js";
 import { db as open } from "./db.js";
 import { pbx, type Call } from "./pbx.js";
+import { textOf, turnStart } from "./said.js";
 
 const db = () =>
   open("call-ends", `create table if not exists b_call_end (session_id text primary key, handled_at timestamptz not null default now());`);
@@ -119,6 +121,42 @@ export async function flagUnsentPromise(p: { operationId: string; sessionId: str
     JSON.stringify(p.auth ?? null),
     p.said.slice(0, 500),
   ]);
+}
+
+type Message = { role: string; content: unknown; metadata?: Record<string, unknown> };
+
+// "Texting you on WhatsApp now", "moving this to iMessage", "I'll send it": a message b says it's sending.
+const PROMISES_A_MESSAGE =
+  /\b(texting|messaging|dm'?ing|pinging|sending (you|it|that|this|over)|i'?ll (text|message|dm|ping|send)|moving (this|us|it|the conversation)( over)? to|switching (this |us )?(over )?to)\b/i;
+const SENDS_A_MESSAGE = /\b(send_message|post_file|send_email)\b/;
+// "I'll ping you when the print finishes" promises a later event, not a send this turn.
+const LATER = /\b(when|once|after|as soon as|if|whenever|until)\b/i;
+const promisesASendNow = (said: string) =>
+  said.split(/(?<=[.!?\n])\s+/).some((sentence) => PROMISES_A_MESSAGE.test(sentence) && !LATER.test(sentence));
+
+// b sometimes says it's sending a message and ends the turn without sending it. Flag those turns so
+// the call-ends sweep wakes the conversation to send it (channels/voice.ts). Run from the memory
+// capture once a turn completes (memory/memory.ts).
+export async function checkUnsentPromise(ctx: {
+  messages: readonly unknown[];
+  turn: { id: string; input: readonly unknown[] };
+  operationId: string;
+  session: { id: string; auth: { current: Caller | null } };
+}) {
+  const caller = ctx.session.auth.current;
+  // Imported here: the sweeps and the phone bridge that use this file need none of eve.
+  const { isScheduleAuth } = await import("eve/schedules");
+  const { appOf } = await import("./caller.js");
+  // Calls have their own sweep once they go quiet.
+  if (!caller || isScheduleAuth(caller) || appOf(caller) === "voice") return;
+  const messages = ctx.messages as Message[];
+  const turn = messages.slice(turnStart(messages, ctx.turn));
+  if (turn.some((m) => m.role === "user" && textOf(m).startsWith(UNSENT_PROMISE_MARKER))) return;
+  const said = textOf([...turn].reverse().find((m) => m.role === "assistant") ?? { role: "assistant", content: "" });
+  if (!promisesASendNow(said)) return;
+  // Tool calls and their inputs, wherever eve puts them, without the reply's own words.
+  if (SENDS_A_MESSAGE.test(JSON.stringify(turn.filter((m) => m.role !== "user")))) return;
+  await flagUnsentPromise({ operationId: ctx.operationId, sessionId: ctx.session.id, auth: caller, said });
 }
 
 /** Claims every unsent promise from the last hour; each is returned once. */

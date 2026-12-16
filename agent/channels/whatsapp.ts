@@ -32,9 +32,7 @@ function photonAdapter() {
     }
     const sent = await postMessage(
       threadId,
-      typeof message === "object" && "card" in message && message.fallbackText
-        ? { markdown: message.fallbackText }
-        : message,
+      typeof message === "object" && "card" in message && message.fallbackText ? { markdown: message.fallbackText } : message,
     );
     // Photon keeps the typing bubble up until told otherwise; a tool call that follows starts it again.
     await setTyping(threadId, false);
@@ -81,9 +79,7 @@ const adapter = photonAdapter();
 
 // Sends typing or a read receipt. Neither is worth retrying or failing a turn over.
 async function sendContent(spaceId: string, senderId: string, content: object, parentMessageId?: string) {
-  await photon("POST", "/messages", { spaceId, senderId, content, ...(parentMessageId && { parentMessageId }) }).catch(
-    () => undefined,
-  );
+  await photon("POST", "/messages", { spaceId, senderId, content, ...(parentMessageId && { parentMessageId }) }).catch(() => undefined);
 }
 
 // Photon has bursts of 502s that drop a reply outright. Retry one text at a time on a 5xx, so texts that
@@ -185,7 +181,9 @@ export const { bot, channel, send } = chatSdkChannel({
     },
     async "session.ended"({ data }, { channel, session }) {
       if (data.outcome !== "failed" || session.auth.current?.attributes.via === "events") return;
-      await channel.thread?.post(`This chat broke and can't recover (error id \`${data.error?.id ?? "unknown"}\`). Start a new one to keep going.`);
+      await channel.thread?.post(
+        `This chat broke and can't recover (error id \`${data.error?.id ?? "unknown"}\`). Start a new one to keep going.`,
+      );
     },
   },
 });
@@ -256,7 +254,8 @@ async function nameAttachments(message: Message) {
   // so say what happened instead.
   if (!unreadable.size) return;
   message.attachments = message.attachments.filter((attachment) => !unreadable.has(attachment));
-  message.text = `${message.text ?? ""}\n[${unreadable.size === 1 ? "A file or voice note" : `${unreadable.size} files or voice notes`} in this message arrived still encrypted from WhatsApp and can't be opened. Ask them to send it again.]`.trim();
+  message.text =
+    `${message.text ?? ""}\n[${unreadable.size === 1 ? "A file or voice note" : `${unreadable.size} files or voice notes`} in this message arrived still encrypted from WhatsApp and can't be opened. Ask them to send it again.]`.trim();
 }
 
 // A voice note reaches b as bytes, and b can't listen. Read the words before the turn starts: Photon's
@@ -270,16 +269,24 @@ async function audioContext(message: Message): Promise<string> {
     mimeType: attachment.mimeType,
     name: attachment.name,
     // Too big to transcribe: don't download it at all.
-    ...(attachment.fetchData && !((attachment.size ?? 0) > MAX_BYTES) && {
-      load: async () => {
-        const data = await attachment.fetchData?.().catch(() => null);
-        return data ? new Uint8Array(data) : null;
-      },
-    }),
+    ...(attachment.fetchData &&
+      !((attachment.size ?? 0) > MAX_BYTES) && {
+        load: async () => {
+          const data = await attachment.fetchData?.().catch(() => null);
+          return data ? new Uint8Array(data) : null;
+        },
+      }),
   }));
   const note = audioNote((message.raw as PhotonMessage).content, files);
   if (!note) return "";
-  const transcript = note.transcript ?? (note.load ? await note.load().then((bytes) => transcribeAudio(bytes)).catch(() => undefined) : undefined);
+  const transcript =
+    note.transcript ??
+    (note.load
+      ? await note
+          .load()
+          .then((bytes) => transcribeAudio(bytes))
+          .catch(() => undefined)
+      : undefined);
   return describeAudio(note, transcript);
 }
 
@@ -287,10 +294,10 @@ async function handle(platform: PhotonPlatform, thread: Thread, message: Message
   const raw = message.raw as PhotonMessage;
   // What a real message looks like from Photon, so a reply b was never told about is visible here.
   console.log(`photon_inbound ${JSON.stringify({ id: raw.id, parent: raw.parentMessageId ?? null, type: raw.content?.type })}`);
-  // Only the owner reaches here. Start their turn's recall now (memory.ts recallAhead); a quote or a
+  // Only the owner reaches here. Start their turn's recall now (lib/recall-ahead.ts); a quote or a
   // voice note changes the words, so recall starts again below for what is actually sent.
   const ahead = (said: string) =>
-    waitUntil(import("../memory/memory.js").then(({ recallAhead }) => recallAhead(platform, said, true)).catch(() => {}));
+    waitUntil(import("../lib/recall-ahead.js").then(({ recallAhead }) => recallAhead(platform, said, true)).catch(() => {}));
   if (message.text && !message.attachments?.length) ahead(message.text);
   // The parent rides on the message when Photon sends one, and personal WhatsApp sends none, so the
   // store is asked instead. Started before the attachments, so that work covers the call's wait.
@@ -311,11 +318,14 @@ async function handle(platform: PhotonPlatform, thread: Thread, message: Message
   const header = [quoted, heard].filter(Boolean).join("\n");
   const content = messageContentOf(message);
   if (typeof content === "string" && (header || content !== message.text)) ahead(header ? `${header}\n${content}` : content);
-  await send(header ? (typeof content === "string" ? `${header}\n${content}` : [{ type: "text" as const, text: header }, ...content]) : content, {
-    thread,
-    auth: photonAuth(platform, message.author.userName),
-    idempotencyKey: message.id,
-  });
+  await send(
+    header ? (typeof content === "string" ? `${header}\n${content}` : [{ type: "text" as const, text: header }, ...content]) : content,
+    {
+      thread,
+      auth: photonAuth(platform, message.author.userName),
+      idempotencyKey: message.id,
+    },
+  );
   // Read receipts once b has taken the message; a chat that doesn't support them just refuses.
   await thread.adapter.markAsRead?.(thread.id, message.id).catch(() => undefined);
 }
@@ -348,7 +358,7 @@ async function handleEmail(thread: Thread, message: Message, raw: EmailMessage) 
   const content = messageContentOf(message);
   if (typeof content === "string") {
     const said = `${header}\n\n${content}`;
-    waitUntil(import("../memory/memory.js").then(({ recallAhead }) => recallAhead("events", said, true)).catch(() => {}));
+    waitUntil(import("../lib/recall-ahead.js").then(({ recallAhead }) => recallAhead("events", said, true)).catch(() => {}));
   }
   const auth = delegateAuth("events");
   await send(typeof content === "string" ? `${header}\n\n${content}` : [{ type: "text", text: header }, ...content], {
