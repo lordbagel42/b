@@ -43,14 +43,14 @@ function key() {
 }
 
 // AES-256-GCM with the name as associated data, so a row's secret can't be moved under another name.
-function seal(name: string, value: string) {
+export function seal(name: string, value: string) {
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key(), iv).setAAD(Buffer.from(name));
   const body = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
   return Buffer.concat([iv, cipher.getAuthTag(), body]);
 }
 
-function unseal(name: string, sealed: Buffer) {
+export function unseal(name: string, sealed: Buffer) {
   const decipher = createDecipheriv("aes-256-gcm", key(), sealed.subarray(0, 12)).setAAD(Buffer.from(name));
   decipher.setAuthTag(sealed.subarray(12, 28));
   return Buffer.concat([decipher.update(sealed.subarray(28)), decipher.final()]).toString("utf8");

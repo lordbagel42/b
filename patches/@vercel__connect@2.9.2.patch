@@ -1,8 +1,8 @@
 diff --git a/dist/token.js b/dist/token.js
-index 86663f096951c07c964dc0997804c9feb003572c..6cc5c041f65f1d2012e54fc8f1099b26810d1d80 100644
+index 86663f096951c07c964dc0997804c9feb003572c..2861148cd2fa79ebd0896275783034847e3f8ae2 100644
 --- a/dist/token.js
 +++ b/dist/token.js
-@@ -54,7 +54,25 @@ export async function getTokenResponse(connector, params, options) {
+@@ -54,7 +54,47 @@ export async function getTokenResponse(connector, params, options) {
              }
              cache.delete(cacheKey);
          }
@@ -12,7 +12,7 @@ index 86663f096951c07c964dc0997804c9feb003572c..6cc5c041f65f1d2012e54fc8f1099b26
 +            return pending;
 +        }
 +    }
-+    const request = fetchTokenResponse(connector, requestParams, cacheKey, options);
++    const request = fetchTokenResponse(connector, requestParams, cacheKey, options, bufferMs);
 +    inflight.set(cacheKey, request);
 +    try {
 +        return await request;
@@ -24,7 +24,52 @@ index 86663f096951c07c964dc0997804c9feb003572c..6cc5c041f65f1d2012e54fc8f1099b26
 +    }
 +}
 +const inflight = new Map();
-+async function fetchTokenResponse(connector, requestParams, cacheKey, options) {
++// An app can register a store shared across instances ({ get, set, delete, clear }, all async)
++// under this symbol, so a fresh instance reuses a still-valid token instead of paying for a request.
++const SHARED_STORE = Symbol.for('vercel.connect.tokenStore');
++const sharedStore = () => globalThis[SHARED_STORE];
++// Keys whose token was just evicted as bad: the next fetch skips the shared copy, which may be the same token.
++const skipShared = new Set();
++async function fetchTokenResponse(connector, requestParams, cacheKey, options, bufferMs) {
++    const store = sharedStore();
++    if (store && !options?.forceRefresh && !skipShared.delete(cacheKey)) {
++        const shared = await store.get(cacheKey).catch(() => undefined);
++        if (shared && shared.expiresAt - Date.now() > bufferMs) {
++            if (cache.size >= MAX_CACHE_SIZE) {
++                evictLru();
++            }
++            cache.set(cacheKey, { response: shared, lastUsed: Date.now() });
++            return shared;
++        }
++    }
++    const response = await requestToken(connector, requestParams, cacheKey, options);
++    await store?.set(cacheKey, response).catch(() => { });
++    return response;
++}
++async function requestToken(connector, requestParams, cacheKey, options) {
      const vercelToken = options?.vercelToken ?? (await getVercelOidcToken());
      const baseUrl = resolveBaseUrl(options);
      const endpoint = `${baseUrl}/v1/connect/token/${encodeURIComponent(connector)}`;
+@@ -97,6 +137,7 @@ export async function revokeToken(connector, params, options) {
+         throw await createConnectErrorFromResponse(response, 'Failed to revoke token');
+     }
+     cache.clear();
++    await sharedStore()?.clear().catch(() => { });
+ }
+ /**
+  * Remove a single cached token entry for `(connector, params)` from the
+@@ -116,7 +157,13 @@ export async function revokeToken(connector, params, options) {
+  * call. No-op when no matching entry exists.
+  */
+ export function deleteTokenCacheEntry(connector, params) {
+-    cache.delete(tokenCacheKey(connector, normalizeTokenParams(params)));
++    const cacheKey = tokenCacheKey(connector, normalizeTokenParams(params));
++    cache.delete(cacheKey);
++    const store = sharedStore();
++    if (store) {
++        skipShared.add(cacheKey);
++        store.delete(cacheKey).catch(() => { });
++    }
+ }
+ const DEFAULT_VALIDITY_BUFFER_MS = 30_000;
+ const MAX_CACHE_SIZE = 100;
