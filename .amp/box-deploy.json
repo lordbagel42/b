@@ -3,7 +3,7 @@
     "feedback": {
       "on": "raygen/toolbox",
       "name": "vercel-feedback",
-      "branch": "feat/vercel-feedback",
+      "branch": "main",
       "root": "feedback"
     }
   }
