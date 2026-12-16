@@ -11,7 +11,7 @@ import {
 import { SessionNotActiveError } from "eve/sessions";
 import { finishReply, markReply, type ReplyClock } from "../lib/performance";
 
-import { ownerSlackId as ownerId, repliesAllowed, slackAuth } from "../lib/owner";
+import { ownerSlackId as ownerId, slackAuth } from "../lib/owner";
 import { overCap, spendReport } from "../lib/quota";
 import { handleBugReaction } from "../lib/bug-reaction";
 import { handleSaveReaction, handleSaveShortcut } from "../lib/save-reaction";
@@ -38,9 +38,6 @@ import {
 import { unreadTurns } from "../lib/slack-outbound";
 import { threadRootText } from "../lib/thread-root";
 import { wakeWorkers } from "../lib/worker-delivery";
-
-// Sent when someone outside the allowlist pings b: no session, no model tokens.
-const GATED_REPLY = "hey! b only replies to the owner these days. nothing personal, they're just expensive to poke :wave:";
 
 const OVER_CAP = "sorry, you've hit today's limit for talking to b. it resets at midnight UTC.";
 // Owner-only: today's model spend per Slack user (lib/quota.ts).
@@ -241,10 +238,6 @@ export async function accept(ctx: SlackInboundMessageContext, message: SlackMess
   }
   const addressed = kind !== "reply" || mentioned;
   if (!addressed && !(await ctx.isSubscribed()) && !(await followedThread(ctx, message))) return null;
-  if (!repliesAllowed(userId)) {
-    if (addressed && !ctx.edit) await ctx.thread.post(GATED_REPLY);
-    return null;
-  }
   if (await overCap(userId)) {
     if (addressed && !ctx.edit) await ctx.thread.post(OVER_CAP);
     return null;
@@ -978,8 +971,8 @@ export default slackChannel({
   onDirectMessage: (ctx, message) => accept(ctx, message, "dm"),
   // Replies in a thread b already serves, without a mention.
   onMessage: (ctx, message) => accept(ctx, message, "reply"),
-  // Only allowed people answer approvals and questions, under the same identity as their messages.
-  onAnswers: (_ctx, submission) => (repliesAllowed(submission.user.id) ? { auth: slackAuth(submission.user.id) } : null),
+  // People answer approvals and questions under the same identity as their messages.
+  onAnswers: (_ctx, submission) => ({ auth: slackAuth(submission.user.id) }),
   // Raw Events API callbacks no message hook handles. The owner's :bug: reaction on any message
   // files it through report_issue's path (lib/bug-reaction.ts), and :b-save: sends the message or
   // thread to b in their DM (lib/save-reaction.ts). eve has already verified the Slack signature and
@@ -1034,14 +1027,9 @@ export default slackChannel({
       // message. One from inside the progress modal carries no message at all; the worker id and
       // turn key in its value are what prove it, and the owner check above still holds.
       if (action.messageTs && (await cards.cardMessageTs(worker)) !== action.messageTs) return;
-      if (action.actionId === "b_worker_stop") {
-        if (!["working", "waiting"].includes(worker.status)) return;
-        await cards.queueInput(worker, action.triggerId, null);
-        await wakeWorkers();
-        return;
-      }
-      const view =
-        action.actionId === "b_worker_input" ? cards.inputView(action.value) : cards.progressView(worker, await cards.stepsFor(worker));
+      // The only button a job's card has opens its progress modal; stop and input are submitted from
+      // inside that modal (onView above).
+      const view = cards.progressView(worker, await cards.stepsFor(worker));
       await ctx.slack.request("views.open", { trigger_id: action.triggerId, view });
       return;
     }
@@ -1049,7 +1037,6 @@ export default slackChannel({
       return pairingClick(action.actionId, action.value, action.user.id, action.messageTs, ctx.slack);
     }
     // Buttons on cards b drew with show_card reach b as a message.
-    if (!repliesAllowed(action.user.id)) return;
     // An old card is not a new request: a turn for it would answer a question from a conversation
     // that has moved on. The tap gets a note only the tapper can see, and no turn starts.
     if (staleCard(action.messageTs)) {

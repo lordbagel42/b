@@ -61,15 +61,3 @@ export async function sendSms(to: string, text: string, from = process.env.TELNY
   if (!firstId) throw new Error("There was no text to send.");
   return firstId;
 }
-
-/** Downloads MMS media. Telnyx's links are usually presigned; on Telnyx's own hosts, fall back to the API key. */
-export async function fetchTelnyxMedia(url: string): Promise<Buffer> {
-  const { protocol, hostname } = new URL(url);
-  if (protocol !== "https:") throw new Error("MMS media must be an https link");
-  let response = await fetch(url);
-  if ((response.status === 401 || response.status === 403) && (hostname === "telnyx.com" || hostname.endsWith(".telnyx.com"))) {
-    response = await fetch(url, { headers: { authorization: `Bearer ${process.env.TELNYX_API_KEY}` } });
-  }
-  if (!response.ok) throw new Error(`Downloading MMS media failed (${response.status})`);
-  return Buffer.from(await response.arrayBuffer());
-}

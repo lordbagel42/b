@@ -199,12 +199,6 @@ export async function approvePairing(sat: Satellite) {
   return { ...sat, status: "paired" as const, hostname, ...done };
 }
 
-/** Deletes a Satellite's Cloudflare resources and marks it removed. */
-export async function removeSatellite(sat: Satellite) {
-  await deprovision(sat);
-  await setStatus(sat.id, "removed");
-}
-
 async function deprovision(r: Partial<Pick<Satellite, "tunnelId" | "accessAppId" | "dnsRecordId">>) {
   const steps = [
     r.dnsRecordId && (() => cf(`/zones/${process.env.CLOUDFLARE_ZONE_ID}/dns_records/${r.dnsRecordId}`, "DELETE")),
@@ -240,18 +234,14 @@ async function cf(path: string, method: string, body?: unknown) {
 /** Binds a workflow tool call to the Satellite its helper should run on. */
 export async function bindCall(callId: string, satelliteId: string) {
   const pool = await db();
-  await pool.query(`insert into satellite_binding (call_id, satellite_id) values ($1, $2) on conflict do nothing`, [
-    callId,
-    satelliteId,
-  ]);
+  await pool.query(`insert into satellite_binding (call_id, satellite_id) values ($1, $2) on conflict do nothing`, [callId, satelliteId]);
 }
 
 export async function boundSatellite(callId: string) {
   const pool = await db();
-  const r = await pool.query(
-    `select s.* from satellite_binding b join satellite s on s.id = b.satellite_id where b.call_id = $1`,
-    [callId],
-  );
+  const r = await pool.query(`select s.* from satellite_binding b join satellite s on s.id = b.satellite_id where b.call_id = $1`, [
+    callId,
+  ]);
   return r.rows[0] ? row(r.rows[0]) : null;
 }
 
@@ -288,10 +278,11 @@ export async function pingSatellite(sat: Satellite) {
 export async function logCommandStart(satelliteId: string, callId: string | undefined, command: string) {
   try {
     const pool = await db();
-    const r = await pool.query(
-      `insert into satellite_activity (satellite_id, call_id, command) values ($1, $2, $3) returning id`,
-      [satelliteId, callId ?? null, command.slice(0, 2000)],
-    );
+    const r = await pool.query(`insert into satellite_activity (satellite_id, call_id, command) values ($1, $2, $3) returning id`, [
+      satelliteId,
+      callId ?? null,
+      command.slice(0, 2000),
+    ]);
     return String(r.rows[0].id);
   } catch {
     return null;

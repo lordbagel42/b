@@ -30,7 +30,9 @@ export async function logMessage(m: { dir: Direction; channel: string; who?: str
   const text = m.text.replace(/\s+/g, " ").trim().slice(0, MAX_TEXT);
   if (!text) return;
   try {
-    await (await db()).query(`insert into b_message (dir, channel, who, text) values ($1, $2, $3, $4)`, [
+    await (
+      await db()
+    ).query(`insert into b_message (dir, channel, who, text) values ($1, $2, $3, $4)`, [
       m.dir,
       m.channel.slice(0, 40),
       m.who?.slice(0, 80) ?? null,
@@ -39,24 +41,4 @@ export async function logMessage(m: { dir: Direction; channel: string; who?: str
   } catch (error) {
     console.error("message log failed", error);
   }
-}
-
-export type LoggedMessage = { id: string; at: string; dir: Direction; channel: string; who: string | null; text: string };
-
-export async function recentMessages(since: string | null, limit = 60): Promise<LoggedMessage[]> {
-  const after = since ?? new Date(Date.now() - 30 * 60_000).toISOString();
-  const { rows } = await (await db()).query(
-    `select id, at, dir, channel, who, text from b_message where at > $1 order by at desc, id desc limit $2`,
-    [after, Math.min(Math.max(limit, 1), 200)],
-  );
-  return rows
-    .map((r: any) => ({
-      id: String(r.id),
-      at: r.at instanceof Date ? r.at.toISOString() : String(r.at),
-      dir: r.dir as Direction,
-      channel: r.channel,
-      who: r.who,
-      text: r.text,
-    }))
-    .reverse();
 }
