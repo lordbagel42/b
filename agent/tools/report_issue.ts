@@ -16,7 +16,7 @@ export default defineTool({
   async execute({ kind, title, details }, ctx) {
     const caller = ctx.session.auth.current;
     const reports = await import("../lib/reports.js");
-    // The owner's :bug: reaction files through the same function (lib/bug-reaction.ts).
+    // The owner's :bug: reaction files through the same function (lib/slack/bug-reaction.ts).
     const filed = await reports.submitReport({
       kind,
       title,

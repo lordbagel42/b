@@ -1,7 +1,7 @@
 import { waitUntil } from "@vercel/functions";
 import { defineChannel, POST } from "eve/channels";
 
-import { bearerMatches, delegateAuth } from "../lib/owner";
+import { bearerMatches, delegateAuth } from "../lib/owner.js";
 
 // b's event inbox: anything the owner points here (an email forwarder, GitHub, a cron job, a custom
 // webhook) becomes a turn of its own, run as the owner's delegate with event powers (see
@@ -51,8 +51,8 @@ export default defineChannel({
       const delivery = DEDUPE_HEADERS.map((name) => request.headers.get(name)).find(Boolean);
       const address = `source:${source}:${delivery ?? crypto.randomUUID()}`;
       const said = describe(source, request, rawBody);
-      // Start the event turn's recall now, so the turn finds it done (lib/recall-ahead.ts).
-      waitUntil(import("../lib/recall-ahead.js").then(({ recallAhead }) => recallAhead("events", said, true)).catch(() => {}));
+      // Start the event turn's recall now, so the turn finds it done (lib/memory/recall-ahead.ts).
+      waitUntil(import("../lib/memory/recall-ahead.js").then(({ recallAhead }) => recallAhead("events", said, true)).catch(() => {}));
       await from(address).send(said, {
         auth: delegateAuth("events"),
         idempotencyKey: address,

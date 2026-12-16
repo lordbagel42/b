@@ -3,8 +3,8 @@ import { posix } from "node:path";
 import { defineMemory, defineMemoryProvider } from "eve/memory";
 import { defineTool, toolOutput, toolOutputPart } from "eve/tools";
 import { z } from "zod";
-import { isOwner } from "../lib/owner";
-import { isVague, sniff } from "../lib/sniff";
+import { isOwner } from "../lib/owner.js";
+import { isVague, sniff } from "../lib/sniff.js";
 
 // b's file storage: a private Vercel Blob store. Every file someone sends b lands here on its own,
 // under inbox/<date>/, and b can keep anything else it wants. Nothing in the store is public; b

@@ -26,7 +26,7 @@ ${SPEC_DOC}`,
   availableInSubagents: false,
   label: { start: ({ title }) => (title ? `Showing “${title}” on the wall display` : "Showing a panel on the wall display") },
   async execute({ spec, ttl_minutes, title, wake, screenshot }) {
-    const { pushScreen } = await import("../lib/screen.js");
+    const { pushScreen } = await import("../lib/satellites/screen.js");
     const result = await pushScreen({ spec, ttlMinutes: ttl_minutes, title, wake, screenshot });
     return {
       ok: result.ok,

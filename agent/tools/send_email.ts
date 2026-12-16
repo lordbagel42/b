@@ -1,7 +1,7 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { photonJson } from "../lib/photon";
+import { photonJson } from "../lib/photon/photon.js";
 
 // b's own address; any address at the domain receives, but new mail always goes out from this one.
 const FROM = process.env.B_EMAIL_ADDRESS ?? "b@b.raygen.dev";

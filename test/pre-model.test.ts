@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import provider from "../agent/instrumentation/pre-model.ts";
-import { mark, markRecallEnd, markRecallStart } from "../agent/lib/turn-clock.ts";
+import { mark, markRecallEnd, markRecallStart } from "../agent/lib/models/turn-clock.ts";
 
 const ctx = { state: { get: () => undefined, set: () => {} } };
 

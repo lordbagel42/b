@@ -1,8 +1,8 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import workersChannel from "../channels/workers";
-import type { Auth } from "../lib/workers";
+import workersChannel from "../channels/workers.js";
+import type { Auth } from "../lib/workers/workers.js";
 
 const workers = defineTool({
   description: `Hand work to background workers: copies of you, with all your tools, memory, Satellites, and accounts, that each work in their own durable session for as long as the job takes, minutes or hours, and survive restarts. Starting one returns at once, so you stay free to talk and coordinate. When a worker finishes, its report arrives in this conversation as a new message; workers you start together report together, in one message once they've all finished (or after 20 minutes).
@@ -31,7 +31,7 @@ Actions:
       action === "start" ? `Starting a worker: ${title ?? ""}` : action === "list" ? "Checking workers" : `Worker ${id ?? ""}: ${action}`,
   },
   async execute(input, ctx) {
-    const lib = await import("../lib/workers.js");
+    const lib = await import("../lib/workers/workers.js");
     const caller = ctx.session.auth.current;
     if (!caller) return { error: "No caller." };
 
@@ -63,7 +63,7 @@ Actions:
       const { createHash } = await import("node:crypto");
       const id = `w-${createHash("sha256").update(`${ctx.session.id}:${ctx.callId}`).digest("hex").slice(0, 8)}`;
       workerAuth = { ...workerAuth, attributes: { ...workerAuth.attributes, worker_id: id } };
-      const { slackCardTarget } = await import("../lib/slack-bot.js");
+      const { slackCardTarget } = await import("../lib/slack/slack-bot.js");
       // One card per Slack turn: every job started from the same message shares a group, so two
       // jobs are one message with two rows instead of two half screens on a phone.
       // A card nobody can post is worth saying out loud: the job still starts, but Slack shows
@@ -73,7 +73,7 @@ Actions:
         return null;
       });
       if (card) {
-        const { preferences, decision } = await import("../lib/notifications.js");
+        const { preferences, decision } = await import("../lib/routines/notifications.js");
         const policy = await preferences()
           .then((rules) => rules.find((r) => r.source === "worker"))
           .catch(() => null);
@@ -102,7 +102,7 @@ Actions:
     if (!worker) return { error: `No worker ${input.id ?? ""}.` };
 
     if (input.action === "read") {
-      const { stepsFor } = await import("../lib/worker-card.js");
+      const { stepsFor } = await import("../lib/workers/worker-card.js");
       return {
         id: worker.id,
         title: worker.title,
@@ -143,7 +143,7 @@ Actions:
         return { error: `Couldn't confirm cancellation of ${worker.id}: ${error instanceof Error ? error.message : String(error)}` };
       } finally {
         await lib.endCommand(worker.id, token, applied);
-        if (worker.cardThread) await (await import("../lib/worker-card.js")).refreshCard(worker.id);
+        if (worker.cardThread) await (await import("../lib/workers/worker-card.js")).refreshCard(worker.id);
       }
     }
 

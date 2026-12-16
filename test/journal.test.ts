@@ -130,7 +130,7 @@ registerHooks({
   },
 });
 
-const { flush, historyText, MAX_OUTPUT_TOKENS, FLUSH_COOLDOWN_MS, __resetFlushCooldowns } = await import("../agent/lib/journal.ts");
+const { flush, historyText, MAX_OUTPUT_TOKENS, FLUSH_COOLDOWN_MS, __resetFlushCooldowns } = await import("../agent/lib/memory/journal.ts");
 
 const session = { id: "s1", who: "tester" };
 const shortMessages = [{ role: "user", content: "hi" }];

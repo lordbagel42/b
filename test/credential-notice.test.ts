@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { resolveNotice, type NoticeDelivery } from "../agent/lib/credential-notice.ts";
+import { resolveNotice, type NoticeDelivery } from "../agent/lib/cards/credential-notice.ts";
 
 const notice = { app: "whatsapp", threadId: "photon:space1:agent1:direct", messageId: "pho_msg_1", name: "GITHUB_TOKEN" };
 

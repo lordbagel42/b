@@ -32,7 +32,7 @@ before(async () => {
 
 after(() => server.close());
 
-const { parentOf, resetParentLookup } = await import("../agent/lib/photon-parent.ts");
+const { parentOf, resetParentLookup } = await import("../agent/lib/photon/photon-parent.ts");
 
 /** An inbound message as the adapter hands it to b: raw is Photon's own object, untouched. */
 function inbound(parent: string | undefined) {

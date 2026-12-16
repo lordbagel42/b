@@ -1,8 +1,16 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { channelMention, channelName, isChannelId, messagePermalink, normalizeTs, parseRef, userMention } from "../lib/slack-links.js";
-import { nextCursor, slackRead } from "../lib/slack-read.js";
+import {
+  channelMention,
+  channelName,
+  isChannelId,
+  messagePermalink,
+  normalizeTs,
+  parseRef,
+  userMention,
+} from "../lib/slack/slack-links.js";
+import { nextCursor, slackRead } from "../lib/slack/slack-read.js";
 
 type Conversation = { id: string; name?: string; is_im?: boolean; user?: string };
 

@@ -1,11 +1,11 @@
 import { defineChannel, GET } from "eve/channels";
 
-import { NOTHING_OPEN } from "../lib/call-ends";
+import { NOTHING_OPEN } from "../lib/voice/call-ends.js";
 
 // Where routine runs happen: one session per fire, with nobody in it. Owner routines
 // (agent/schedules/routines.ts) post nothing: their final reply is kept as a log line and in Blob,
 // and anything the owner should hear comes from the task itself via send_message. Code schedules
-// (agent/lib/owner-run.ts) set postReply and their reply goes to the owner's Slack DM. A failed run
+// (agent/lib/routines/owner-run.ts) set postReply and their reply goes to the owner's Slack DM. A failed run
 // always speaks up in the owner's Slack DM.
 
 // `header: false` posts the reply with no bold title above it, for runs that read as b talking.
@@ -23,7 +23,7 @@ async function post(text: string) {
 }
 
 async function notify(state: Target, failed: boolean) {
-  const { shouldNotify } = await import("../lib/notifications.js");
+  const { shouldNotify } = await import("../lib/routines/notifications.js");
   const status = failed ? "failed" : "completed";
   return shouldNotify({
     source: "routine",
@@ -93,7 +93,7 @@ export default defineChannel({
         }
       }
       const delivery = state.deliveryError ? "failed" : state.sent ? "sent" : "suppressed";
-      const { finished } = await import("../lib/routines.js");
+      const { finished } = await import("../lib/routines/routines.js");
       await finished(state.executionId, completed, delivery, note, state.deliveryError).catch((error) =>
         console.error("routine run record failed", error),
       );

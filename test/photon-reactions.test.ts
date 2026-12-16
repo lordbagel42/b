@@ -7,7 +7,7 @@ import { test } from "node:test";
 process.env.B_OWNER_WHATSAPP = "+12085550123";
 
 const { bugReactionTarget, emojiName, handlePhotonBugReaction, isBugReaction, reactionDetails, reactionNotice, reactionTitle } = await import(
-  "../agent/lib/photon-reactions.ts"
+  "../agent/lib/photon/photon-reactions.ts"
 );
 
 // Photon's own shape: pho_msg_ and 26 characters of its alphabet.

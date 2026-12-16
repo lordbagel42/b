@@ -47,8 +47,8 @@ export default defineTool({
   availableInSubagents: false,
   label: { start: () => "Building a shortlist" },
   async execute(data, ctx) {
-    const { publishApp } = await import("../lib/pages.js");
-    const { shortlist } = await import("../lib/shortlist.js");
+    const { publishApp } = await import("../lib/pages/pages.js");
+    const { shortlist } = await import("../lib/pages/shortlist.js");
     return publishApp(ctx.session.id, ctx.session.auth.current, data.title, shortlist(data), data.hours);
   },
 });

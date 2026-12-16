@@ -1,7 +1,7 @@
 import { defineChannel, GET } from "eve/channels";
 
-import { snapshot } from "../lib/mc.js";
-import { checkSecret, getSatellite } from "../lib/satellites.js";
+import { snapshot } from "../lib/mission-control/mc.js";
+import { checkSecret, getSatellite } from "../lib/satellites/satellites.js";
 
 // What the mission-control TUI on inspiron's screen polls: the fleet, the board, and real recent
 // activity. Authenticated as a paired Satellite (id + its pairing secret from

@@ -39,7 +39,7 @@ const credentials = defineTool({
         : `${{ request: "Requesting", import: "Storing", delete: "Deleting", no_approval: "Freeing", require_approval: "Gating" }[action]} ${name}`,
   },
   async execute({ action, name, description, hosts, path }, ctx) {
-    const store = await import("../lib/credentials.js");
+    const store = await import("../lib/atlas/credentials.js");
     if (action === "list") return { credentials: await store.listCredentials() };
     // An event or a coding agent could be steered into swapping a credential's hosts or value.
     // On a call, credential pages go to their phone by text.
@@ -79,8 +79,8 @@ const credentials = defineTool({
       await Promise.resolve(sandbox.run({ command: `rm -f -- '${path.trim().replaceAll("'", "'\\''")}'` })).catch(() => undefined);
       return { stored: name, hosts: normalized, length: value.length, fileDeleted: path.trim() };
     }
-    const { createPage, closePage, openCredentialPages, setNotice } = await import("../lib/pages.js");
-    const { postNotice, resolveNotice } = await import("../lib/credential-notice.js");
+    const { createPage, closePage, openCredentialPages, setNotice } = await import("../lib/pages/pages.js");
+    const { postNotice, resolveNotice } = await import("../lib/cards/credential-notice.js");
     // A newer request replaces any open page for the same name, and its posted line says so.
     for (const old of await openCredentialPages(name)) {
       if (await closePage(old.id)) await resolveNotice(old.id, "replaced", old.notice);

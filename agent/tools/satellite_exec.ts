@@ -2,7 +2,7 @@ import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { ownerApproval } from "../lib/owner.js";
-import { machineName } from "../lib/satellite-name.js";
+import { machineName } from "../lib/satellites/satellite-name.js";
 
 const MAX_OUTPUT = 20_000;
 
@@ -23,7 +23,7 @@ const satellite_exec = defineTool({
     ...ownerApproval(async (ctx) => {
       const names = (ctx.toolInput?.credentials as string[] | undefined) ?? [];
       if (!names.length) return true;
-      const { allApprovalFree } = await import("../lib/credentials.js");
+      const { allApprovalFree } = await import("../lib/atlas/credentials.js");
       return allApprovalFree(names).catch(() => false);
     }),
     prompt: ({ input }) => {
@@ -34,10 +34,10 @@ const satellite_exec = defineTool({
   },
   label: { start: ({ satellite }) => `Running a command on ${machineName(satellite)}` },
   async execute({ satellite, command, timeoutSeconds, credentials }, ctx) {
-    const { callSatellite, getSatellite } = await import("../lib/satellites.js");
+    const { callSatellite, getSatellite } = await import("../lib/satellites/satellites.js");
     const sat = await getSatellite(satellite);
     if (!sat || sat.status !== "paired") return { error: `There's no paired Satellite named ${satellite}.` };
-    const store = await import("../lib/credentials.js");
+    const store = await import("../lib/atlas/credentials.js");
     let values;
     try {
       values = await store.loadCredentials(credentials);

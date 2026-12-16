@@ -69,12 +69,12 @@ const home_assistant = defineTool({
       return { error: `A ${via === "sms" ? "text" : "webhook event"} can't change the house. Ask your owner on Slack.` };
     }
     const signal = ctx.abortSignal;
-    const { rest, withWs } = await import("../lib/home-assistant.js");
+    const { rest, withWs } = await import("../lib/atlas/home-assistant.js");
     const ids = target.split(/[\s,]+/).filter(Boolean);
 
     switch (action) {
       case "events": {
-        const { indexEvents, searchEvents } = await import("../lib/home-events.js");
+        const { indexEvents, searchEvents } = await import("../lib/atlas/home-events.js");
         const indexed = await indexEvents(signal).catch((error: Error) => ({ error: `Couldn't refresh the index: ${error.message}` }));
         return { ...(await searchEvents({ text: query, hours })), ...("error" in indexed && indexed) };
       }

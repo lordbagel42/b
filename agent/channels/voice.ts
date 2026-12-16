@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import { SessionStrandedError, defineChannel, POST } from "eve/channels";
 import { SessionNotActiveError, type Session } from "eve/sessions";
 
-import { UNSENT_PROMISE_MARKER, callEnded, sessionHistory, wakeSession } from "../lib/call-ends";
-import { bearerMatches, delegateAuth } from "../lib/owner";
-import { callEvents } from "../lib/voice-handoff.js";
+import { UNSENT_PROMISE_MARKER, callEnded, sessionHistory, wakeSession } from "../lib/voice/call-ends.js";
+import { bearerMatches, delegateAuth } from "../lib/owner.js";
+import { callEvents } from "../lib/voice/voice-handoff.js";
 
 // The sweep that keeps promises nobody is on the line to hear: a call that has gone quiet, and a
 // text turn that said it would send something and didn't. The calls themselves run on the voice
@@ -13,7 +13,7 @@ import { callEvents } from "../lib/voice-handoff.js";
 
 // The wake-up a call gets once it has gone quiet: nobody hears this turn, so promises made on the
 // call are kept through other apps. Only a phone line closing tells b a call is over
-// (lib/voice-call.ts ended), and that turn can be lost, so silence stands in for the rest.
+// (lib/voice/voice-call.ts ended), and that turn can be lost, so silence stands in for the rest.
 const CALL_ENDED = callEnded();
 
 // Starts with the marker memory.ts checks, so this turn is never flagged again.
@@ -29,7 +29,7 @@ export default defineChannel({
     // Called every couple of minutes by the call-ends schedule.
     POST("/eve/v1/voice/ended", async (request, { attachSession, from }) => {
       if (!bearerMatches(request, process.env.B_VOICE_TOKEN)) return new Response("unauthorized", { status: 401 });
-      const { endedCalls, markHandled } = await import("../lib/call-ends.js");
+      const { endedCalls, markHandled } = await import("../lib/voice/call-ends.js");
       // Delivers a wake-up turn into a session. attachSession is fixed to one eve session id and
       // never creates or follows a replacement, so once that session's run is gone (ended,
       // expired, or on a deleted deployment) its send() throws SessionNotActiveError (or
@@ -66,7 +66,7 @@ export default defineChannel({
       // Same sweep for text turns that promised a message and sent none (memory.ts flags them).
       // claimUnsentPromises claims each promise once (woken_at), so the same bounded in-sweep
       // retry and gone-session fallback apply here; the message text itself is unchanged.
-      const { claimUnsentPromises } = await import("../lib/call-ends.js");
+      const { claimUnsentPromises } = await import("../lib/voice/call-ends.js");
       for (const p of await claimUnsentPromises()) {
         const message = `${UNSENT_PROMISE}\nWhat you said: "${p.said}"`;
         const key = `unsent-promise-wake:${p.session_id}:${createHash("sha256").update(message).digest("hex").slice(0, 16)}`;

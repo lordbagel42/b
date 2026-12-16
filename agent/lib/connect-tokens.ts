@@ -19,7 +19,7 @@ async function deps(key: string) {
   const [{ createHash }, { db }, { seal, unseal }] = await Promise.all([
     import("node:crypto"),
     import("./db.js"),
-    import("./credentials.js"),
+    import("./atlas/credentials.js"),
   ]);
   // The SDK's cache key names the connector and subject; hashing keeps owner IDs out of the table.
   const id = createHash("sha256").update(key).digest("hex");

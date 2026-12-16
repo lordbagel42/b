@@ -18,8 +18,8 @@ import {
   turnTokens,
   type Step,
   type StepCall,
-} from "../agent/lib/steps-card.ts";
-import { titleFor } from "../agent/lib/step-labels.ts";
+} from "../agent/lib/cards/steps-card.ts";
+import { titleFor } from "../agent/lib/cards/step-labels.ts";
 
 const at = (seconds: number) => new Date(Date.UTC(2026, 11, 12, 0, 0, 0) + seconds * 1000).toISOString();
 

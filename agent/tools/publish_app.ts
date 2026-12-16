@@ -30,7 +30,7 @@ The built-in window.b API returns promises: await b.load() gives this browser's 
   label: { start: () => "Building an app" },
   async execute({ title, html, actions, hours }, ctx) {
     if (new Set(actions.map((a) => a.id)).size !== actions.length) return { error: "Action ids must be unique." };
-    const { publishApp } = await import("../lib/pages.js");
+    const { publishApp } = await import("../lib/pages/pages.js");
     return publishApp(ctx.session.id, ctx.session.auth.current, title, { type: "app", html, actions }, hours);
   },
 });

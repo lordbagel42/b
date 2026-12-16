@@ -1,8 +1,8 @@
 import { defineDynamic, defineMcpClientConnection } from "eve/connections";
 import { offloadContent } from "eve/tools";
 
-import { mcpServers } from "../lib/mcp-servers";
-import { isOwner, ownerApproval } from "../lib/owner";
+import { mcpServers } from "../lib/mcp-servers.js";
+import { isOwner, ownerApproval } from "../lib/owner.js";
 
 // Observe holds Atom's logs, traces, errors, and metrics for every team. Owner-only.
 export default defineDynamic((ctx) => {

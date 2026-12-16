@@ -1,10 +1,10 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { isOwner, ownerApproval } from "../lib/owner";
+import { isOwner, ownerApproval } from "../lib/owner.js";
 
 // Posts to Slack as the owner, with their own account, through their Vercel Connect sign-in
-// (lib/slack-user.ts).
+// (lib/slack/slack-user.ts).
 const slack_as_me = defineTool({
   description:
     "Act on Slack as your owner, with their own account instead of yours. " +
@@ -21,7 +21,7 @@ const slack_as_me = defineTool({
   approval: ownerApproval((ctx) => ctx.toolInput?.action === "connect"),
   label: { start: ({ action, to }) => (action === "connect" ? "Connecting your Slack" : `Posting as you in ${to}`) },
   async execute({ action, to, text, thread_ts }, ctx) {
-    const { ownerSlackAuth, slackApiWithToken } = await import("../lib/slack-user.js");
+    const { ownerSlackAuth, slackApiWithToken } = await import("../lib/slack/slack-user.js");
     // eve asks them to sign in when there's no grant yet, then runs this again.
     const { token } = await ctx.getToken(ownerSlackAuth, { connection: { url: "https://slack.com/api" }, authKey: "slack-as-me" });
     const slack = slackApiWithToken(token);
@@ -41,7 +41,7 @@ const slack_as_me = defineTool({
       channel = id;
     }
     // Their words untouched, except that a link takes Slack's own form, the same as every post b makes.
-    const { slackLinks } = await import("../lib/slack-markdown.js");
+    const { slackLinks } = await import("../lib/slack/slack-markdown.js");
     const posted = await call("chat.postMessage", {
       channel,
       markdown_text: slackLinks(text),

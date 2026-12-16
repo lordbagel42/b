@@ -1,7 +1,7 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { isOwner } from "../lib/owner";
+import { isOwner } from "../lib/owner.js";
 
 // Edits or deletes one of b's own Slack messages. Slack only lets a bot change what it posted, so
 // that guard is Slack's own; owner-only because a guest shouldn't rewrite what b already said.
@@ -25,14 +25,14 @@ const slack_edit_message = defineTool({
     if (action === "edit" && !text.trim()) return { error: "Give the new text, or use delete." };
     const method = action === "edit" ? "chat.update" : "chat.delete";
     // The same conversion every other Slack post gets, so an edit's links work too.
-    const { slackLinks } = await import("../lib/slack-markdown.js");
+    const { slackLinks } = await import("../lib/slack/slack-markdown.js");
     const body = action === "edit" ? { channel, ts, markdown_text: slackLinks(text) } : { channel, ts };
-    const { slackRequest } = await import("../lib/slack-api.js");
+    const { slackRequest } = await import("../lib/slack/slack-api.js");
     const data = await slackRequest(method, body, { signal: ctx.abortSignal });
     if (data.ok) {
       // Keep the record of b's own posts in step with Slack, so the next turn in that conversation
-      // reads what the message says now, or doesn't read one that is gone (lib/slack-outbound.ts).
-      const { forgetPost, revisePost } = await import("../lib/slack-outbound.js");
+      // reads what the message says now, or doesn't read one that is gone (lib/slack/slack-outbound.ts).
+      const { forgetPost, revisePost } = await import("../lib/slack/slack-outbound.js");
       const threadId = `slack:${channel}:`;
       await (action === "edit" ? revisePost(threadId, ts, text) : forgetPost(threadId, ts));
       return action === "edit" ? { edited: ts } : { deleted: ts };

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { NOTE_CAP, ROOT_CAP, sizeLimitError } from "../agent/lib/memory-limits.ts";
+import { NOTE_CAP, ROOT_CAP, sizeLimitError } from "../agent/lib/memory/memory-limits.ts";
 
 const text = (bytes: number) => "x".repeat(bytes);
 

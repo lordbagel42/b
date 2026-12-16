@@ -1,7 +1,7 @@
 import { defineEval } from "eve/evals";
 
 // Bug report r_8238404e04: on a call, "that's cold" came through as "What's bold?" and b answered it
-// literally. Call lines carry the same header the voice channel sends (lib/voice-turn.ts).
+// literally. Call lines carry the same header the voice channel sends (lib/voice/voice-turn.ts).
 // Run against the live agent:
 //   EVE_EVAL_AUTH_TOKEN=$B_EVAL_TOKEN pnpm eval voice-mishearing --url https://b.raygen.dev
 const heard = (text: string) =>

@@ -51,7 +51,7 @@ registerHooks({
   },
 });
 
-const { recordInjected, recordUsed, stats } = await import("../agent/lib/recall-use.ts");
+const { recordInjected, recordUsed, stats } = await import("../agent/lib/memory/recall-use.ts");
 
 async function captureErrors<T>(run: () => Promise<T>) {
   const errors: unknown[][] = [];

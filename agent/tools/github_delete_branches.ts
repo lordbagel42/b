@@ -1,7 +1,7 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { github } from "../lib/github-rest";
+import { github } from "../lib/github-rest.js";
 
 // GitHub's MCP server can create and list branches but not delete them, so cleaning up after merged
 // PRs stalled on the last step. The repo's default branch is never deleted; GitHub itself refuses

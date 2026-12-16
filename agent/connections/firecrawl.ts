@@ -10,7 +10,7 @@ export default defineMcpClientConnection({
   auth: {
     getToken: async () => {
       // A stored credential works too, so b can set this up itself with credentials import.
-      const { connectionToken } = await import("../lib/credentials.js");
+      const { connectionToken } = await import("../lib/atlas/credentials.js");
       return connectionToken("FIRECRAWL_API_KEY", "https://mcp.firecrawl.dev/v2/mcp");
     },
   },

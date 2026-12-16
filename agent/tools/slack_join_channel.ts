@@ -1,7 +1,7 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { slackRead } from "../lib/slack-read.js";
+import { slackRead } from "../lib/slack/slack-read.js";
 
 // Joins or leaves a public Slack channel as the bot, so b can read a channel it's pointed at without
 // waiting for an invite. Anyone b talks to may ask (owner request, 2026-12-10): it only reaches public

@@ -1,7 +1,7 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { hostOf, machineName } from "../lib/satellite-name.js";
+import { hostOf, machineName } from "../lib/satellites/satellite-name.js";
 
 const satellite_fetch = defineTool({
   description: `Send an HTTP request from one of your Satellites, so you can reach devices and services on its network, such as a printer, Home Assistant, or the Proxmox API. Self-signed certificates are accepted. Returns status, headers, and up to 1 MB of body text.`,
@@ -15,7 +15,7 @@ const satellite_fetch = defineTool({
   availableInSubagents: false,
   label: { start: ({ satellite, url }) => `Reaching ${hostOf(url)} from ${machineName(satellite)}` },
   async execute({ satellite, ...request }, ctx) {
-    const { callSatellite, getSatellite } = await import("../lib/satellites.js");
+    const { callSatellite, getSatellite } = await import("../lib/satellites/satellites.js");
     const sat = await getSatellite(satellite);
     if (!sat || sat.status !== "paired") return { error: `There's no paired Satellite named ${satellite}.` };
     const res = await callSatellite(sat, "/v1/fetch", { body: request, signal: ctx.abortSignal });

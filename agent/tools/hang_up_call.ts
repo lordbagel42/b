@@ -1,7 +1,7 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { describeTarget, pbx, pbxConfigured, type Call } from "../lib/pbx.js";
+import { describeTarget, pbx, pbxConfigured, type Call } from "../lib/voice/pbx.js";
 
 // Ending a call only stops spending, so it needs no approval.
 const hang_up_call = defineTool({
@@ -19,7 +19,7 @@ const hang_up_call = defineTool({
     if ("needsConfirmation" in call) return { error: "Unexpected reply from the PBX." };
     if ("error" in call) return call;
     if (call.flow === "b-voice") {
-      await import("../lib/call-ends.js")
+      await import("../lib/voice/call-ends.js")
         .then(({ discardOpening }) => discardOpening(call_id.trim()))
         .catch(() => console.error("Failed to discard canceled call greeting"));
     }

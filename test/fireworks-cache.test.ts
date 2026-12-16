@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { fireworksCacheProviderOptions } from "../agent/lib/fireworks-cache.ts";
+import { fireworksCacheProviderOptions } from "../agent/lib/models/fireworks-cache.ts";
 
 test("root session uses its own id", () => {
   assert.deepEqual(fireworksCacheProviderOptions({ id: "root-1" }, {}), {

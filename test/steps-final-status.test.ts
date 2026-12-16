@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { planChunks, planMessage, type Step, type StepChunk } from "../agent/lib/steps-card.ts";
+import { planChunks, planMessage, type Step, type StepChunk } from "../agent/lib/cards/steps-card.ts";
 
 /** A turn caught in the middle: one call done, one running, one queued, the reply streaming. */
 const midTurn: Step[] = [

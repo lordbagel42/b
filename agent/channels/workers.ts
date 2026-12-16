@@ -1,12 +1,12 @@
 import { defineChannel, POST } from "eve/channels";
 import { calls, task } from "eve/events";
 
-import { sessionGone } from "../lib/session-gone";
-import type { Auth } from "../lib/workers";
-import { wakeWorkers } from "../lib/worker-delivery";
-import { workerTitle } from "../lib/step-labels";
+import { sessionGone } from "../lib/session-gone.js";
+import type { Auth } from "../lib/workers/workers.js";
+import { wakeWorkers } from "../lib/workers/worker-delivery.js";
+import { workerTitle } from "../lib/cards/step-labels.js";
 
-// b's workers (see lib/workers.ts and tools/workers.ts). Each worker is a copy of b in its own
+// b's workers (see lib/workers/workers.ts and tools/workers.ts). Each worker is a copy of b in its own
 // session here, started and steered through `receive`. Nobody reads a worker's replies directly:
 // when a turn ends, its last reply becomes a report, and /deliver sends the report back to the
 // conversation that started the worker as a new message, so b hears about it there without having
@@ -90,16 +90,16 @@ export default defineChannel<undefined, void, Target>({
 
   events: {
     async "turn.started"({ data }, ctx) {
-      const { startTurn, workerBySession } = await import("../lib/workers.js");
+      const { startTurn, workerBySession } = await import("../lib/workers/workers.js");
       const id = ctx.session.auth.current?.attributes.worker_id ?? (await workerBySession(ctx.session.id))?.id;
       if (typeof id !== "string") return;
       await startTurn(id, data.turnId, ctx.session.id);
-      ctx.waitUntil(import("../lib/worker-card.js").then((cards) => cards.refreshCard(id)));
+      ctx.waitUntil(import("../lib/workers/worker-card.js").then((cards) => cards.refreshCard(id)));
     },
     async "call.requested"({ data }, ctx) {
       const { name, hidden, kind } = data.capability;
       if (hidden || kind === "control" || name === "worker_update" || name === "think") return;
-      const { step } = await import("../lib/worker-card.js");
+      const { step } = await import("../lib/workers/worker-card.js");
       const label = workerTitle({
         name,
         kind,
@@ -114,28 +114,28 @@ export default defineChannel<undefined, void, Target>({
     // here on the step can say why the worker ran it. Coalesced in `step`, so the call's own settle
     // fills in whatever is still missing.
     async "call.started"({ data }, ctx) {
-      const { step } = await import("../lib/worker-card.js");
-      const { thinkingFor } = await import("../lib/worker-thinking.js");
+      const { step } = await import("../lib/workers/worker-card.js");
+      const { thinkingFor } = await import("../lib/workers/worker-thinking.js");
       const thinking = thinkingFor(ctx.view, calls(ctx.view).find((c) => c.callId === data.callId)?.runId);
       if (!thinking) return;
       await step(ctx.session.id, data.callId, null, null, thinking).catch((error) => console.error("worker activity", error));
     },
     async "call.settled"({ data }, ctx) {
-      const { step } = await import("../lib/worker-card.js");
-      const { activityResult } = await import("../lib/satellite-card.js");
-      const { thinkingFor } = await import("../lib/worker-thinking.js");
+      const { step } = await import("../lib/workers/worker-card.js");
+      const { activityResult } = await import("../lib/satellites/satellite-activity.js");
+      const { thinkingFor } = await import("../lib/workers/worker-thinking.js");
       const result = activityResult(data.outcome, data.output);
       const thinking = thinkingFor(ctx.view, calls(ctx.view).find((c) => c.callId === data.callId)?.runId);
       await step(ctx.session.id, data.callId, null, result.output, thinking).catch((error) => console.error("worker activity", error));
     },
     async "content.completed"({ data }, ctx) {
       if (data.kind !== "text" || data.phase !== "reply" || typeof data.value !== "string" || !data.value.trim()) return;
-      const { noteReply, workerBySession } = await import("../lib/workers.js");
+      const { noteReply, workerBySession } = await import("../lib/workers/workers.js");
       const worker = await workerBySession(ctx.session.id);
       if (worker) await noteReply(worker.id, data.value);
     },
     async "turn.paused"({ data }, ctx) {
-      const { finishTurn, workerBySession } = await import("../lib/workers.js");
+      const { finishTurn, workerBySession } = await import("../lib/workers/workers.js");
       const worker = await workerBySession(ctx.session.id);
       // Keyed by what it waits on, so a turn that pauses again later reports again.
       const key = `${data.turnId}:${data.awaiting.map((a) => a.interactionId).join(",")}`;
@@ -160,7 +160,7 @@ export default defineChannel<undefined, void, Target>({
       }
     },
     async "turn.settled"({ data }, ctx) {
-      const { finishTurn, workerBySession } = await import("../lib/workers.js");
+      const { finishTurn, workerBySession } = await import("../lib/workers/workers.js");
       const worker = await workerBySession(ctx.session.id);
       if (!worker) return;
       // `cancelled` is kept for b's own cancel (see finishTurn); any other cancel just stopped it.
@@ -168,7 +168,7 @@ export default defineChannel<undefined, void, Target>({
       const text = [worker.reply ?? "", data.error ? `Error: ${data.error.message}` : ""].filter(Boolean).join("\n\n");
       if (await finishTurn(worker.id, data.turnId, status, text)) {
         // The card says how the job ended, and for a group every job's final state lands on one message.
-        ctx.waitUntil(import("../lib/worker-card.js").then((cards) => cards.refreshCard(worker.id)));
+        ctx.waitUntil(import("../lib/workers/worker-card.js").then((cards) => cards.refreshCard(worker.id)));
         ctx.waitUntil(wakeWorkers());
       }
     },
@@ -179,8 +179,8 @@ export default defineChannel<undefined, void, Target>({
     // secret: it only sends reports this deployment stored, each once, so a stranger calling it
     // can at most make one arrive a little sooner.
     POST("/eve/v1/workers/deliver", async (_request, { attachSession, waitUntil }) => {
-      const { claimReports, expireStale, markDelivered } = await import("../lib/workers.js");
-      const { applyInputs, sweepCards } = await import("../lib/worker-card.js");
+      const { claimReports, expireStale, markDelivered } = await import("../lib/workers/workers.js");
+      const { applyInputs, sweepCards } = await import("../lib/workers/worker-card.js");
       await expireStale().catch((error) => console.error("worker expiry failed", error));
       waitUntil(sweepCards());
       await applyInputs(async (worker, guidance, id) => {
@@ -190,7 +190,7 @@ export default defineChannel<undefined, void, Target>({
         await session.send(`Message from the owner: ${guidance}`, { auth: worker.workerAuth, idempotencyKey: `worker-input:${id}` });
         return true;
       });
-      const { shouldNotify } = await import("../lib/notifications.js");
+      const { shouldNotify } = await import("../lib/routines/notifications.js");
       const batches = new Map<string, Awaited<ReturnType<typeof claimReports>>>();
       for (const report of await claimReports()) {
         const { worker, turnId, status } = report;

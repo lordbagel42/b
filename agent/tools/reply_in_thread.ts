@@ -23,17 +23,17 @@ export default defineTool({
     }
     const root = messageTs ?? triggeringMessageTs;
     if (!root) return { posted: false, error: "No message to thread under; pass messageTs." };
-    const { slackBot, slackThreadId } = await import("../lib/slack-bot.js");
+    const { slackBot, slackThreadId } = await import("../lib/slack/slack-bot.js");
     // A message already in a thread keeps that thread; a plain DM message becomes the thread's root.
     const current = await slackThreadId({ channelId, codeChannel, triggeringMessageTs: root });
     const threadId = current && !current.endsWith(":") ? current : `slack:${channelId}:${root}`;
     // Slack's own link form on the wire; the record below keeps b's markdown, as the turn's own
-    // streamed reply does (lib/slack-markdown.ts).
-    const { slackLinks } = await import("../lib/slack-markdown.js");
+    // streamed reply does (lib/slack/slack-markdown.ts).
+    const { slackLinks } = await import("../lib/slack/slack-markdown.js");
     const sent = await (await slackBot()).thread(threadId).post({ markdown: slackLinks(text) });
     // It is the turn's reply, but posted here rather than streamed by eve, so nothing else records
-    // it: without this the thread's next turn answers blind (lib/slack-outbound.ts).
-    const { rememberPost } = await import("../lib/slack-outbound.js");
+    // it: without this the thread's next turn answers blind (lib/slack/slack-outbound.ts).
+    const { rememberPost } = await import("../lib/slack/slack-outbound.js");
     await rememberPost({ threadId, ts: sent.id, text, source: "a reply you put in the thread" });
     return { posted: true, threadTs: threadId.split(":")[2], messageId: sent.id };
   },

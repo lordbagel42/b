@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyEdits, editInput } from "../agent/lib/memory-edit.ts";
+import { applyEdits, editInput } from "../agent/lib/memory/memory-edit.ts";
 
 test("oldText/newText and an edits-only call parse to the same edit as old/new", () => {
   const plain = editInput.parse({ path: "a.md", old: "x", new: "y", why: "w" });

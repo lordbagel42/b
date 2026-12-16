@@ -1,12 +1,12 @@
 import { defineDynamic, defineInstructions } from "eve/instructions";
 
-import { mark } from "../lib/turn-clock.js";
+import { mark } from "../lib/models/turn-clock.js";
 
 // Tells b which Satellites it has, in the owner's sessions only.
 export default defineDynamic(async (ctx) => {
   if (ctx.session.auth.current?.attributes.role !== "owner") return null;
   const list = await ctx.memo(ctx.turn?.id ?? null, async () => {
-    const { listSatellites } = await import("../lib/satellites.js");
+    const { listSatellites } = await import("../lib/satellites/satellites.js");
     const sats = await listSatellites();
     if (!sats.length) return "None yet.";
     return sats

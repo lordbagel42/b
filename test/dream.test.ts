@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asLine, DEEP_MAX_CHARS, DEFAULT_MAX_CHARS } from "../agent/lib/dream.ts";
-import { alternateModel, readDream } from "../agent/lib/dream-reader.ts";
-import { lagging, scheduledWindow } from "../agent/lib/dream-progress.ts";
+import { asLine, DEEP_MAX_CHARS, DEFAULT_MAX_CHARS } from "../agent/lib/memory/dream.ts";
+import { alternateModel, readDream } from "../agent/lib/memory/dream-reader.ts";
+import { lagging, scheduledWindow } from "../agent/lib/memory/dream-progress.ts";
 
 const at = (hour: number) => new Date(Date.UTC(2026, 11, 10, hour)).toISOString();
 const text = [1, 2, 3, 4]

@@ -2,7 +2,7 @@ import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { isOwnerNumber, ownerApproval } from "../lib/owner.js";
-import { FLOWS, describeTarget, isOwnPhone, parseTarget, pbx, pbxConfigured, type Call } from "../lib/pbx.js";
+import { FLOWS, describeTarget, isOwnPhone, parseTarget, pbx, pbxConfigured, type Call } from "../lib/voice/pbx.js";
 
 const start_call = defineTool({
   description:
@@ -77,7 +77,7 @@ const start_call = defineTool({
     let greeting: string | undefined;
     if (flow === "b-voice" && opening) {
       // The PBX already accepted the call. A storage failure must not invite another dial.
-      const queued = await import("../lib/call-ends.js")
+      const queued = await import("../lib/voice/call-ends.js")
         .then(({ leaveOpening }) => leaveOpening(call, opening, ctx.session.id, timeout_s))
         .catch(() => false);
       greeting = queued

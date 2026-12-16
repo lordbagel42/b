@@ -9,7 +9,7 @@ import {
   type DaytonaClient,
   type DaytonaSandboxHandle,
   type DaytonaSandboxOptions,
-} from "../agent/lib/daytona-sandbox.ts";
+} from "../agent/lib/workers/daytona-sandbox.ts";
 
 const notFound = () => Object.assign(new Error("Not found"), { status: 404 });
 

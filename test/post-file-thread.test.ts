@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { slackThreadTarget } = await import("../agent/lib/slack-thread.ts");
+const { slackThreadTarget } = await import("../agent/lib/slack/slack-thread.ts");
 const postFileModule = await import("../agent/tools/post_file.ts");
 
 const THREAD = "1797051111.417019";

@@ -5,7 +5,7 @@
 // B_REPLY_GATE_MODEL and B_REPLY_GATE_THRESHOLD apply as they do live.
 import { readFileSync } from "node:fs";
 
-import { CONTEXT_LINES, decideReply, type ThreadLine } from "../../agent/lib/reply-gate";
+import { CONTEXT_LINES, decideReply, type ThreadLine } from "../../agent/lib/slack/reply-gate";
 
 if (!process.env.HACKCLUB_AI_API_KEY) {
   console.error("Set HACKCLUB_AI_API_KEY to run the reply gate eval.");

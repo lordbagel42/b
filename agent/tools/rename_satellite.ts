@@ -1,6 +1,6 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
-import { getSatellite, satellitesDb, slug } from "../lib/satellites.js";
+import { getSatellite, satellitesDb, slug } from "../lib/satellites/satellites.js";
 import { isOwner } from "../lib/owner.js";
 
 // Registry-only rename for a paired Satellite. Deliberately does NOT touch the Cloudflare

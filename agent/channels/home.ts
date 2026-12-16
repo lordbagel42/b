@@ -1,6 +1,6 @@
 import { defineChannel, GET, HEAD } from "eve/channels";
 
-import { HOME_HTML, pageResponse, headResponse, ROBOTS_TXT } from "../lib/home-page.js";
+import { HOME_HTML, pageResponse, headResponse, ROBOTS_TXT } from "../lib/pages/home-page.js";
 
 // The public homepage at https://b.raygen.dev/ and its robots file, in place of eve's default landing
 // page. eve routes `GET /` and `HEAD /` through a framework default channel named `home`; authoring

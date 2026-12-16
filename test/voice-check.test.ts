@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { flatClose } from "../agent/lib/voice-check.ts";
+import { flatClose } from "../agent/lib/slack/reply-tone.ts";
 
 const flat = [
   // The reply in bug report r_e8e5a39907.

@@ -9,8 +9,8 @@ const { default: credentialFetch } = await import("../agent/tools/credential_fet
 const { default: satelliteFetch } = await import("../agent/tools/satellite_fetch.ts");
 const { default: satelliteExec } = await import("../agent/tools/satellite_exec.ts");
 const { default: satelliteJob } = await import("../agent/tools/satellite_job.ts");
-const { nameSatelliteField } = await import("../agent/lib/approval-card.ts");
-const { machineName } = await import("../agent/lib/satellite-name.ts");
+const { nameSatelliteField } = await import("../agent/lib/cards/approval-card.ts");
+const { machineName } = await import("../agent/lib/satellites/satellite-name.ts");
 
 type Auth = { authenticator: string; principalId: string; attributes: Record<string, unknown> };
 const owner: Auth = { authenticator: "slack", principalId: "U1", attributes: { role: "owner" } };

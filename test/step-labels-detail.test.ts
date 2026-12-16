@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { detailFor, titleFor } from "../agent/lib/step-labels.ts";
+import { detailFor, titleFor } from "../agent/lib/cards/step-labels.ts";
 
 test("a satellite command shows the command, not just the phrase", () => {
   // What the card used to say: "Running a command on a Satellite", with no idea which one.

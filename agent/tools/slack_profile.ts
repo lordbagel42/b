@@ -36,7 +36,7 @@ export default defineTool({
     const userId = user?.trim().toUpperCase() || (caller?.authenticator === "slack" ? caller.principalId : undefined);
     if (!userId) throw new Error("No user to look up: pass a Slack user ID in `user`.");
 
-    const { slackApi } = await import("../lib/slack-api.js");
+    const { slackApi } = await import("../lib/slack/slack-api.js");
     const data = await slackApi<SlackUsersInfoResponse>("users.info", { user: userId }, { signal: ctx.abortSignal });
     if (!data.user) throw new Error("Slack users.info returned no user");
 

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import pg from "pg";
-import { nextLocal } from "../agent/lib/routine-time.ts";
+import { nextLocal } from "../agent/lib/routines/routine-time.ts";
 
 process.env.B_OWNER_SLACK_ID = "UOWNER";
-const { control, listRoutines } = await import("../agent/lib/routine-control.ts");
-const { routineCard, routineClick } = await import("../agent/lib/routine-card.ts");
+const { control, listRoutines } = await import("../agent/lib/routines/routine-control.ts");
+const { routineCard, routineClick } = await import("../agent/lib/routines/routine-card.ts");
 
 const expression = { type: "cron", cron: "30 7 * * 1-5", timezone: "America/Boise" } as const;
 test("next local occurrence follows DST, weekdays, numeric steps and one-offs", () => {

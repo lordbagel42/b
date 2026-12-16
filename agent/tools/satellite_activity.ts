@@ -10,7 +10,7 @@ const satellite_activity = defineTool({
   availableInSubagents: false,
   label: { start: ({ satellite }) => `Checking activity on ${satellite}` },
   async execute({ satellite, limit }) {
-    const { getSatellite, recentActivity } = await import("../lib/satellites.js");
+    const { getSatellite, recentActivity } = await import("../lib/satellites/satellites.js");
     const sat = await getSatellite(satellite);
     if (!sat || sat.status !== "paired") return { error: `There's no paired Satellite named ${satellite}.` };
     const now = Date.now();

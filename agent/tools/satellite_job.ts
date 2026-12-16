@@ -1,8 +1,8 @@
 import { defineDynamic, defineWorkflowTool } from "eve/tools";
 import { z } from "zod";
-import { jobDescription, jobInput, runSatelliteJob } from "../lib/satellite-job.js";
-import { machineName } from "../lib/satellite-name.js";
-import { commandName } from "../lib/satellite-card.js";
+import { jobDescription, jobInput, runSatelliteJob } from "../lib/satellites/satellite-job.js";
+import { machineName } from "../lib/satellites/satellite-name.js";
+import { commandName } from "../lib/satellites/satellite-activity.js";
 
 // Runs as a task, so b keeps talking while the job runs and hears back when it ends.
 const satellite_job = defineWorkflowTool({

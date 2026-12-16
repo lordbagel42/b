@@ -9,7 +9,7 @@ const screen_reset = defineTool({
   availableInSubagents: false,
   label: { start: () => "Returning the wall display to mission control" },
   async execute() {
-    const { resetScreen } = await import("../lib/screen.js");
+    const { resetScreen } = await import("../lib/satellites/screen.js");
     const result = await resetScreen();
     return {
       ok: result.ok,

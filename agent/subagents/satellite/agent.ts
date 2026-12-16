@@ -1,5 +1,5 @@
 import { defineAgent } from "eve";
-import { DEEPSEEK_MODEL_ID } from "../../lib/models.js";
+import { DEEPSEEK_MODEL_ID } from "../../lib/models/models.js";
 
 // Started only by the on_satellite tool, which picks the machine this helper runs on.
 export default defineAgent({

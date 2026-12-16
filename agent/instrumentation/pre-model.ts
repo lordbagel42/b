@@ -1,8 +1,8 @@
 import { defineInstrumentation } from "eve/instrumentation";
 
-import { prefetchFiles } from "../lib/memory-repo.js";
-import { saveSamples, type Sample } from "../lib/performance.js";
-import { beginTurn, endTurn, offsetMs, recallOffsets, turnMarks, workloadOf } from "../lib/turn-clock.js";
+import { prefetchFiles } from "../lib/memory/memory-repo.js";
+import { saveSamples, type Sample } from "../lib/models/performance.js";
+import { beginTurn, endTurn, offsetMs, recallOffsets, turnMarks, workloadOf } from "../lib/models/turn-clock.js";
 
 const pending: Sample[] = [];
 
@@ -11,7 +11,7 @@ const pending: Sample[] = [];
 // manually at 0.5-3.7s, but until now only derivable by joining Agent Run traces with runtime
 // logs. Like memory_recall, this makes it a single log query ("pre_model"). Ids only, no
 // content, and a logging failure never breaks a turn. The turn start itself lives in
-// lib/turn-clock.ts so the model resolver can measure from the same instant.
+// lib/models/turn-clock.ts so the model resolver can measure from the same instant.
 
 export default defineInstrumentation({
   // This provider emits no content, so there is nothing to record either way.
@@ -23,7 +23,7 @@ export default defineInstrumentation({
         beginTurn(event.sessionId, event.turnId);
         // The tree listing every turn begins by waiting on, started now rather than ~270 ms later
         // when recall asks for it (memory_recall's `listFiles` is 160-390 ms on its own). Never
-        // throws, never awaited, and one per turn: lib/memory-repo.ts does the bookkeeping.
+        // throws, never awaited, and one per turn: lib/memory/memory-repo.ts does the bookkeeping.
         prefetchFiles(event.turnId);
       } catch {
         // Nothing to do: the turn matters more than the timing line.

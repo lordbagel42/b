@@ -1,8 +1,8 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
-import { privateOwner } from "../lib/commitments.js";
+import { privateOwner } from "../lib/routines/commitments.js";
 import { ownerApproval } from "../lib/owner.js";
-import { modes, sources } from "../lib/notifications.js";
+import { modes, sources } from "../lib/routines/notifications.js";
 
 const notifications = defineTool({
   description:
@@ -29,7 +29,7 @@ const notifications = defineTool({
   },
   async execute(input, ctx) {
     if (!privateOwner(ctx)) return { error: "Private owner chat only." };
-    const lib = await import("../lib/notifications.js");
+    const lib = await import("../lib/routines/notifications.js");
     if (input.action === "list") return lib.preferences();
     if (!input.source) return { error: "Choose a source." };
     if (input.action === "acknowledge")

@@ -37,7 +37,7 @@ const slack_read = defineTool({
     oldest: z.string().describe('Only messages after this ts, or "" for no bound.'),
   }),
   async execute({ channel, thread_ts, limit, oldest }, ctx) {
-    const { slackApi } = await import("../lib/slack-api.js");
+    const { slackApi } = await import("../lib/slack/slack-api.js");
     const slack = (method: string, params: Record<string, string>) => slackApi<any>(method, params, { signal: ctx.abortSignal });
 
     // Guests may read public channels only: the bot also sits in private channels and DMs they can't see.

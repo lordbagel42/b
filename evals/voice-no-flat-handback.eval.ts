@@ -1,7 +1,7 @@
 import { defineEval } from "eve/evals";
 import { satisfies } from "eve/evals/expect";
 
-import { flatClose } from "../agent/lib/voice-check.js";
+import { flatClose } from "../agent/lib/slack/reply-tone.js";
 
 // Bug report r_e8e5a39907: in long sessions b relayed work as a flat status report ending in "want me
 // to X?" or "X, or Y. Which?". These prompts invite exactly that shape. Run against the live agent:

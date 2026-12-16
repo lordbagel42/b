@@ -16,9 +16,9 @@ The reading-production skill explains the timeline, Axiom and the logs. A messag
 
 ## Slack (`app` slack, place `slack:<team>:<channel>`)
 
-- Code: `agent/channels/slack.ts`, served at `/eve/v1/slack` through Vercel Connect (`slack/b`). Rendering and live steps: `agent/lib/steps-card.ts`, `steps-stream.ts`, `slack-markdown.ts`. eve's Slack channel is patched (`patches/eve.patch`, listed in `docs/development.md`).
+- Code: `agent/channels/slack.ts`, served at `/eve/v1/slack` through Vercel Connect (`slack/b`). Rendering and live steps: `agent/lib/cards/steps-card.ts`, `steps-stream.ts`, `slack-markdown.ts`. eve's Slack channel is patched (`patches/eve.patch`, listed in `docs/development.md`).
 - Sessions: top-level DMs with the owner share one long-lived session (it runs for days; use `--since`), and each thread is its own session. The inbound text is a `<slack_message>` block with `<sender>`, `<thread>` (channel and `ts`) and `<content>`.
-- Who gets an answer: only allowlisted people (`repliesAllowed` in `agent/lib/owner.ts`); others get a canned reply and no session. A per-user daily cap applies (`b_slack_spend`, `agent/lib/quota.ts`). In threads b already serves, the reply gate (`agent/lib/reply-gate.ts`, on only with `B_REPLY_GATE=1`) can skip a message; it logs `[reply-gate] skip|reply <thread> <ts>: <reason>`. "leave" mutes a thread (`b_slack_thread_control`). `[slack] no reply …` means too many bot messages in a row.
+- Who gets an answer: only allowlisted people (`repliesAllowed` in `agent/lib/owner.ts`); others get a canned reply and no session. A per-user daily cap applies (`b_slack_spend`, `agent/lib/models/quota.ts`). In threads b already serves, the reply gate (`agent/lib/slack/reply-gate.ts`, on only with `B_REPLY_GATE=1`) can skip a message; it logs `[reply-gate] skip|reply <thread> <ts>: <reason>`. "leave" mutes a thread (`b_slack_thread_control`). `[slack] no reply …` means too many bot messages in a row.
 - After the reply: `[slack] dropping completed text part …` means text with no real content was dropped; `[steps] …` warnings mean the live step list couldn't update. `b_slack_outbound` records what b posted and when the owner saw it.
 - Reproduce: `pnpm simulate slack '<text>'` shows model selection and dispatch offline; `test/slack-*.test.ts` drive `accept` and the renderers with a mocked Slack and database.
 
@@ -32,7 +32,7 @@ The reading-production skill explains the timeline, Axiom and the logs. A messag
 
 ## SMS (Telnyx)
 
-Inbound SMS never starts a session: `/eve/v1/telnyx` (`agent/channels/telnyx.ts`, `agent/lib/telnyx-hook.ts`) verifies the Telnyx signature or `?k=` token and forwards a summary to the owner's WhatsApp, logging `telnyx …`. Outbound SMS goes through the `send_message` tool (`agent/lib/outbound.ts`). A missing SMS forward is a webhook problem: check the route's requests in Axiom and `test/telnyx-hook.test.ts`.
+Inbound SMS never starts a session: `/eve/v1/telnyx` (`agent/channels/telnyx.ts`, `agent/lib/voice/telnyx-hook.ts`) verifies the Telnyx signature or `?k=` token and forwards a summary to the owner's WhatsApp, logging `telnyx …`. Outbound SMS goes through the `send_message` tool (`agent/lib/outbound.ts`). A missing SMS forward is a webhook problem: check the route's requests in Axiom and `test/telnyx-hook.test.ts`.
 
 ## Email and webhooks (`app` events)
 
@@ -40,8 +40,8 @@ Inbound SMS never starts a session: `/eve/v1/telnyx` (`agent/channels/telnyx.ts`
 
 ## The website and b's pages
 
-- `https://b.raygen.dev/` and `/robots.txt`: a static homepage from `agent/channels/home.ts` and `agent/lib/home-page.ts` (its HTML lives in code, with a test in `test/home-page.test.ts`).
-- `/eve/v1/p/:id`: interactive pages b publishes (`publish_page`), from `agent/channels/pages.ts`, `agent/lib/pages.ts` and `page-app.ts`. Each is a `b_page` row (`session_id`, elements, expiry, taps, call display state); a tap or lookup is posted back into the page's session as a message (`pages` in `b_message`). `/eve/v1/f/:id/:name` serves hosted files from `b_file`.
+- `https://b.raygen.dev/` and `/robots.txt`: a static homepage from `agent/channels/home.ts` and `agent/lib/pages/home-page.ts` (its HTML lives in code, with a test in `test/home-page.test.ts`).
+- `/eve/v1/p/:id`: interactive pages b publishes (`publish_page`), from `agent/channels/pages.ts`, `agent/lib/pages/pages.ts` and `page-app.ts`. Each is a `b_page` row (`session_id`, elements, expiry, taps, call display state); a tap or lookup is posted back into the page's session as a message (`pages` in `b_message`). `/eve/v1/f/:id/:name` serves hosted files from `b_file`.
 - `/eve/v1/inspect`: the owner's board inspector, voice clips and 24-hour performance page, behind the `B_BOARD_INSPECTOR_KEY` cookie.
 - Diagnose with request records: Axiom `['b-logs'] | where ['proxy.path'] startswith "/eve/v1/p/" | project _time, ['proxy.path'], ['proxy.statusCode']`, or `vercel logs requests -q 'requestPath:"/"'`, which includes status, cache result and user agent. For a page's content, read its `b_page` row with `node scripts/prod.mjs sql`.
 - Change and check the look locally: `pnpm dev:local --no-ui` serves the homepage at `http://127.0.0.1:2000/`; open it with agent-browser and screenshot it.
@@ -57,4 +57,4 @@ Inbound SMS never starts a session: `/eve/v1/telnyx` (`agent/channels/telnyx.ts`
 
 ## Routines and schedules (`app` routine)
 
-`agent/schedules/routines.ts` fires routines; each run is a fresh session on `agent/channels/routine-runs.ts` whose final reply is saved to Blob and never posted (only a log line; a routine that tells the owner something does it from its task with `send_message`). Code schedules through `agent/lib/owner-run.ts` set `postReply` and their final reply goes to the owner's Slack DM, unless it is exactly "nothing open". `b_routine_run` records each run (`ok`, `note`, `delivery`, `delivery_error`, and `destination` for legacy rows), and `routine_run` log lines track them. Markdown schedules (`agent/schedules/*.md`) run as the app, without owner tools; owner work goes through `agent/lib/owner-run.ts`.
+`agent/schedules/routines.ts` fires routines; each run is a fresh session on `agent/channels/routine-runs.ts` whose final reply is saved to Blob and never posted (only a log line; a routine that tells the owner something does it from its task with `send_message`). Code schedules through `agent/lib/routines/owner-run.ts` set `postReply` and their final reply goes to the owner's Slack DM, unless it is exactly "nothing open". `b_routine_run` records each run (`ok`, `note`, `delivery`, `delivery_error`, and `destination` for legacy rows), and `routine_run` log lines track them. Markdown schedules (`agent/schedules/*.md`) run as the app, without owner tools; owner work goes through `agent/lib/routines/owner-run.ts`.

@@ -1,7 +1,7 @@
 import { defineDynamic, defineMcpClientConnection } from "eve/connections";
 
-import { mcpServers } from "../lib/mcp-servers";
-import { isOwner } from "../lib/owner";
+import { mcpServers } from "../lib/mcp-servers.js";
+import { isOwner } from "../lib/owner.js";
 
 // Their Home Assistant, reached directly instead of through Executor's home-assistant app: one hop,
 // which is what makes "turn on the lights" fast. Executor's app stays as the fallback. The token is

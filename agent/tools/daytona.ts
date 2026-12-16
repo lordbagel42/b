@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { isOwner, ownerApproval } from "../lib/owner.js";
 
-// b's sandboxes run on Daytona (lib/daytona-sandbox.ts), and the owner asks b about them: what's
+// b's sandboxes run on Daytona (lib/workers/daytona-sandbox.ts), and the owner asks b about them: what's
 // running, what it cost, why one is stuck. One tool reaches Daytona's own API with the deployment's
 // DAYTONA_API_KEY, so b can answer from the source instead of a dashboard screenshot.
 const BASES = { core: "https://app.daytona.io/api", analytics: "https://analytics.app.daytona.io" } as const;

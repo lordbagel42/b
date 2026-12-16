@@ -80,16 +80,16 @@ function helperResult(satellite: string, { status, reply, error }: { status: str
   };
 }
 
-// Steps for the helper's live log in Slack (lib/satellite-live.ts).
+// Steps for the helper's live log in Slack (lib/satellites/satellite-live.ts).
 async function openLive(helperId: string, jobCallId: string, satellite: string, metadata: unknown) {
   "use step";
-  const [live, { slackThreadId }] = await Promise.all([import("../lib/satellite-live.js"), import("../lib/slack-bot.js")]);
+  const [live, { slackThreadId }] = await Promise.all([import("../lib/satellites/satellite-live.js"), import("../lib/slack/slack-bot.js")]);
   await live.openLive(helperId, jobCallId, satellite, await slackThreadId(metadata).catch(() => null));
 }
 
 async function noteLive(helperId: string, key: string) {
   "use step";
-  const live = await import("../lib/satellite-live.js");
+  const live = await import("../lib/satellites/satellite-live.js");
   await live.noteLive(helperId, key);
 }
 
@@ -101,13 +101,13 @@ async function closeLive(helperId: string, status: string) {
 
 async function closeLiveStep(helperId: string, status: string) {
   "use step";
-  const live = await import("../lib/satellite-live.js");
+  const live = await import("../lib/satellites/satellite-live.js");
   await live.closeLive(helperId, status === "completed" || status === "cancelled" ? status : "failed");
 }
 
 async function bindSatellite(name: string, callId: string) {
   "use step";
-  const { bindCall, getSatellite, pingSatellite } = await import("../lib/satellites.js");
+  const { bindCall, getSatellite, pingSatellite } = await import("../lib/satellites/satellites.js");
   const sat = await getSatellite(name);
   if (!sat || sat.status !== "paired") return { name: "Not paired", error: `There's no paired Satellite named ${name}.` };
   const info = await pingSatellite(sat);

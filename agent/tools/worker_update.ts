@@ -7,7 +7,7 @@ const update = defineTool({
   inputSchema: z.object({ text: z.string().trim().min(1).max(280) }),
   availableInSubagents: false,
   async execute({ text }, ctx) {
-    const { step } = await import("../lib/worker-card.js");
+    const { step } = await import("../lib/workers/worker-card.js");
     await step(ctx.session.id, ctx.callId, text, "update");
     return { recorded: true };
   },

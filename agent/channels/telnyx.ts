@@ -1,6 +1,6 @@
 import { defineChannel, POST } from "eve/channels";
 
-import { handleTelnyxHook } from "../lib/telnyx-hook.js";
+import { handleTelnyxHook } from "../lib/voice/telnyx-hook.js";
 
 // Telnyx posts inbound events to /eve/v1/telnyx. Each accepted event is summarized and
 // forwarded to the owner's WhatsApp. Acceptance means a valid Telnyx signature

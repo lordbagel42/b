@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { filterKey, matches, normalize, parseBody } from "../agent/lib/sources.ts";
+import { filterKey, matches, normalize, parseBody } from "../agent/lib/satellites/sources.ts";
 
 const received = new Date("2026-12-16T00:00:00Z");
 

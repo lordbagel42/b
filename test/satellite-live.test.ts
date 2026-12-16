@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { render } from "../agent/lib/satellite-live.ts";
+import { render } from "../agent/lib/satellites/satellite-live.ts";
 
 const T0 = Date.UTC(2026, 11, 12, 0, 0, 0);
 const at = (ms: number) => new Date(T0 + ms);

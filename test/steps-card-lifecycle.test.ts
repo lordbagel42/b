@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 import { emptySessionView, foldEvents, type SessionView } from "eve/events";
 
-import { planChunks, turnPlan } from "../agent/lib/steps-card.ts";
+import { planChunks, turnPlan } from "../agent/lib/cards/steps-card.ts";
 import {
   appendReplyText,
   appendSteps,
@@ -16,7 +16,7 @@ import {
   startStepsStream,
   stopReplyStream,
   type StreamPlan,
-} from "../agent/lib/steps-stream.ts";
+} from "../agent/lib/cards/steps-stream.ts";
 
 const T0 = Date.UTC(2026, 11, 12, 0, 0, 0);
 const at = (seconds: number) => new Date(T0 + seconds * 1000).toISOString();

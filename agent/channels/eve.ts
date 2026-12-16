@@ -1,7 +1,7 @@
 import { localDev, placeholderAuth, vercelOidc } from "eve/channels/auth";
 import { eveChannel, type EveAuthFn } from "eve/channels/eve";
 
-import { bearerMatches, delegateAuth } from "../lib/owner";
+import { bearerMatches, delegateAuth } from "../lib/owner.js";
 
 // `eve eval --url https://b.raygen.dev` with EVE_EVAL_AUTH_TOKEN set to B_EVAL_TOKEN: the eval acts as
 // the owner so their abilities show up, may stub tools so nothing real runs, and can read agent info.

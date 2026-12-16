@@ -1,7 +1,7 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { formatMessages, nextCursor, slackRead, type SlackMessage } from "../lib/slack-read.js";
+import { formatMessages, nextCursor, slackRead, type SlackMessage } from "../lib/slack/slack-read.js";
 
 const slack_channel_history = defineTool({
   description:

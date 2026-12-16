@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { DEFAULT_PAGE_HOURS, isExpired, isOpen, type Page } from "../agent/lib/pages.ts";
+import { DEFAULT_PAGE_HOURS, isExpired, isOpen, type Page } from "../agent/lib/pages/pages.ts";
 
 const MIN = 60_000;
 const T0 = Date.UTC(2026, 11, 13, 3, 0, 0);

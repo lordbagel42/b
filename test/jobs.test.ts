@@ -29,9 +29,9 @@ registerHooks({
 const workers = (await import("../agent/tools/workers.ts")).default as any;
 const channel = (await import("../agent/channels/routine-runs.ts")).default as any;
 const schedule = (await import("../agent/schedules/routines.ts")).default as any;
-const { overview } = await import("../agent/lib/routines.ts");
-const { finishTurn } = await import("../agent/lib/workers.ts");
-const { startOwnerRun } = await import("../agent/lib/owner-run.ts");
+const { overview } = await import("../agent/lib/routines/routines.ts");
+const { finishTurn } = await import("../agent/lib/workers/workers.ts");
+const { startOwnerRun } = await import("../agent/lib/routines/owner-run.ts");
 
 let status: string;
 let pausedBy: string | undefined;

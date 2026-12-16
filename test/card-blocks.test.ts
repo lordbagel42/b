@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { cardToBlockKit } from "@chat-adapter/slack";
 import { toCard } from "@json-render/chat";
 
-import { repairSpec, type CardSpec } from "../agent/lib/card-spec.ts";
+import { repairSpec, type CardSpec } from "../agent/lib/cards/card-spec.ts";
 
 // The flat spec shape show_card builds, with the root Card having NO children: every other element
 // is listed but unreachable until repairSpec adopts it.

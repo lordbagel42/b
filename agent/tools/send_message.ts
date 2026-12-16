@@ -1,8 +1,8 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { APPS, channelSendProblem } from "../lib/outbound";
-import { slackThreadTarget } from "../lib/slack-thread";
+import { APPS, channelSendProblem } from "../lib/outbound.js";
+import { slackThreadTarget } from "../lib/slack/slack-thread.js";
 
 export default defineTool({
   description:
@@ -29,7 +29,7 @@ export default defineTool({
     if ("error" in destination) return { sent: false, error: destination.error };
     const quote = reply_to.trim();
     if (quote) {
-      const { replyToProblem } = await import("../lib/photon-reply.js");
+      const { replyToProblem } = await import("../lib/photon/photon-reply.js");
       const problem = replyToProblem(destination.app, quote);
       if (problem) return { sent: false, error: problem };
     }

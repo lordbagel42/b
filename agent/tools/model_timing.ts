@@ -15,11 +15,11 @@ const timing = defineTool({
   async execute({ generationIds }, ctx) {
     if (!generationIds) {
       if (isScheduleAuth(ctx.session.auth.current)) {
-        const { optimizerSummary } = await import("../lib/performance.js");
+        const { optimizerSummary } = await import("../lib/models/performance.js");
         return optimizerSummary();
       }
       if (!isOwner(ctx.session.auth.current)) return { error: "Owner only" };
-      const { performanceSummary } = await import("../lib/performance.js");
+      const { performanceSummary } = await import("../lib/models/performance.js");
       return performanceSummary();
     }
     const { getVercelOidcToken } = await import("@vercel/oidc");

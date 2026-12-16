@@ -1,10 +1,10 @@
 import { WS, defineChannel, type WebSocketMessage, type WebSocketPeer } from "eve/channels";
 
-import { close, createCall, ended, greet, reset } from "../lib/voice-call.js";
-import { flush, hear } from "../lib/voice-endpoint.js";
-import { callEvents } from "../lib/voice-handoff.js";
-import { interrupt } from "../lib/voice-playback.js";
-import { clientEvent, connection } from "../lib/voice-protocol.js";
+import { close, createCall, ended, greet, reset } from "../lib/voice/voice-call.js";
+import { flush, hear } from "../lib/voice/voice-endpoint.js";
+import { callEvents } from "../lib/voice/voice-handoff.js";
+import { interrupt } from "../lib/voice/voice-playback.js";
+import { clientEvent, connection } from "../lib/voice/voice-protocol.js";
 
 // The bridge on the PBX opens this socket and does nothing but pump audio: raw 8 kHz PCM in from
 // AudioSocket, PCM out to AudioSocket. Everything else happens here — deciding when someone stopped
@@ -22,14 +22,14 @@ import { clientEvent, connection } from "../lib/voice-protocol.js";
 // and the bridge reports who is talking (`{"type":"speaker","id"}`, from Chime's volume indicators), so
 // only the owner's voice runs as the owner. Anyone else, or nobody identified, is a guest.
 //
-// This file is the route and its wiring. One connection's state is a Call (lib/voice-call.ts, which
+// This file is the route and its wiring. One connection's state is a Call (lib/voice/voice-call.ts, which
 // also greets and ends it), and the rest is functions over it:
-// - lib/voice-protocol.ts: who may connect, and the events each side sends.
-// - lib/voice-endpoint.ts: listening, from audio frames to a queued utterance.
-// - lib/voice-turn.ts: one utterance as a b turn, spoken as it is written.
-// - lib/voice-playback.ts: speaking, and being cut off.
-// - lib/voice-speculation.ts: replies prepared before they are known to be needed.
-// - lib/voice-words.ts: what counts as speech, an acknowledgement, a sentence, a hang-up.
+// - lib/voice/voice-protocol.ts: who may connect, and the events each side sends.
+// - lib/voice/voice-endpoint.ts: listening, from audio frames to a queued utterance.
+// - lib/voice/voice-turn.ts: one utterance as a b turn, spoken as it is written.
+// - lib/voice/voice-playback.ts: speaking, and being cut off.
+// - lib/voice/voice-speculation.ts: replies prepared before they are known to be needed.
+// - lib/voice/voice-words.ts: what counts as speech, an acknowledgement, a sentence, a hang-up.
 
 export default defineChannel({
   routes: [

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { emptySessionView, foldEvents } from "eve/events";
-import { THINKING_STORED, thinkingFor } from "../agent/lib/worker-thinking.ts";
+import { THINKING_STORED, thinkingFor } from "../agent/lib/workers/worker-thinking.ts";
 
 const at = (seconds: number) => new Date(Date.UTC(2026, 11, 12, 0, 0, seconds)).toISOString();
 

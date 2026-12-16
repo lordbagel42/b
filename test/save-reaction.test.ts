@@ -6,7 +6,7 @@ import { beforeEach, test } from "node:test";
 const OWNER = "U_OWNER";
 process.env.B_OWNER_SLACK_ID = OWNER;
 
-const { handleSaveReaction, handleSaveShortcut, saveReactionTarget } = await import("../agent/lib/save-reaction.ts");
+const { handleSaveReaction, handleSaveShortcut, saveReactionTarget } = await import("../agent/lib/slack/save-reaction.ts");
 
 let responses: Record<string, (body: Record<string, unknown>) => unknown> = {};
 let sent: { message: string; options: Record<string, any> }[] = [];

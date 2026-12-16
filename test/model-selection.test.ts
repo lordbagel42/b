@@ -23,7 +23,7 @@ import {
   selectModel,
   ultrafastOffUntilFromEnv,
   ultrafastSwitch,
-} from "../agent/lib/model-selection.ts";
+} from "../agent/lib/models/model-selection.ts";
 
 test("no switch -> ultrafast; guest-shaped call (no owner field at all) -> ultrafast", () => {
   assert.equal(selectModel({}).ultrafast, true);

@@ -1,7 +1,7 @@
 import { defineChannel, GET, POST } from "eve/channels";
 
-import { appResponse } from "../lib/page-app.js";
-import { detailPanel, displayScript, displayStyle } from "../lib/display-web.js";
+import { appResponse } from "../lib/pages/page-app.js";
+import { detailPanel, displayScript, displayStyle } from "../lib/pages/display-web.js";
 import { escapeHtml as esc } from "../lib/html.js";
 import {
   closePage,
@@ -17,7 +17,7 @@ import {
   submitDisplay,
   type Page,
   type PageElement,
-} from "../lib/pages.js";
+} from "../lib/pages/pages.js";
 
 async function lookupResponse(id: string, action: string) {
   const lookup = await lookupResult(id, action);
@@ -258,7 +258,7 @@ export default defineChannel({
   routes: [
     // Files b hosts for apps that refuse attachments; the name segment is only for the link's looks.
     GET("/eve/v1/f/:id/:name", async (_request, { params }) => {
-      const { hostedFile } = await import("../lib/hosted-files.js");
+      const { hostedFile } = await import("../lib/photon/hosted-files.js");
       const file = await hostedFile(params.id!);
       if (!file) return new Response("This link has expired.", { status: 404 });
       const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
@@ -375,7 +375,7 @@ export default defineChannel({
         if (e.type !== "secret") continue;
         const value = String(form.get(`f_${e.id}`) ?? "").trim();
         if (!value) return html(page, `<p class="muted">Paste the value first.</p>${pageBody(page)}`, 400);
-        const { saveCredential } = await import("../lib/credentials.js");
+        const { saveCredential } = await import("../lib/atlas/credentials.js");
         try {
           await saveCredential({ name: e.credential, description: e.description, hosts: e.hosts, value });
         } catch (error) {
@@ -412,7 +412,7 @@ export default defineChannel({
           return html(page, `<p class="muted">${kept} couldn't be reached just now. Tap again in a minute.</p>${pageBody(page)}`, 503);
         }
         if (saved.length) {
-          const { resolveNotice } = await import("../lib/credential-notice.js");
+          const { resolveNotice } = await import("../lib/cards/credential-notice.js");
           await resolveNotice(page.id, "saved");
           return html(
             page,
@@ -423,7 +423,7 @@ export default defineChannel({
       }
       await recordTap(page.id, button.label);
       if (saved.length) {
-        const { resolveNotice } = await import("../lib/credential-notice.js");
+        const { resolveNotice } = await import("../lib/cards/credential-notice.js");
         await resolveNotice(page.id, "saved");
       }
       return html(page, pageBody({ ...page, closedAt: page.once ? new Date() : page.closedAt }, button.label));

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cardDue, CARD_HEARTBEAT_MS, progressView, renderGroup, renderWorker, stopRequested } from "../agent/lib/worker-card.ts";
-import { slackCardTarget } from "../agent/lib/slack-bot.ts";
-import { parseSlackThreadId } from "../agent/lib/slack-thread.ts";
-import { workerTitle } from "../agent/lib/step-labels.ts";
-import { workerRow } from "../agent/lib/workers.ts";
+import { cardDue, CARD_HEARTBEAT_MS, progressView, renderGroup, renderWorker, stopRequested } from "../agent/lib/workers/worker-card.ts";
+import { slackCardTarget } from "../agent/lib/slack/slack-bot.ts";
+import { parseSlackThreadId } from "../agent/lib/slack/slack-thread.ts";
+import { workerTitle } from "../agent/lib/cards/step-labels.ts";
+import { workerRow } from "../agent/lib/workers/workers.ts";
 
 const row = (fields: Record<string, unknown>) =>
   workerRow({

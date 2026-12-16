@@ -8,7 +8,7 @@ async function ownerLine() {
   if (cached && Date.now() - cached.at < 6 * 60 * 60 * 1000) return cached.text;
   const { ownerSlackId } = await import("../lib/owner.js");
   if (!ownerSlackId) return null;
-  const { slackRequest } = await import("../lib/slack-api.js");
+  const { slackRequest } = await import("../lib/slack/slack-api.js");
   const data = await slackRequest<{
     user?: { name?: string; profile?: { display_name?: string; real_name?: string; pronouns?: string } };
   }>("users.info", { user: ownerSlackId }, { timeoutMs: 3_000 });

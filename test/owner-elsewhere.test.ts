@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ownerElsewhere } from "../agent/lib/transcripts";
+import { ownerElsewhere } from "../agent/lib/memory/transcripts";
 
 test("delegates, unverified SMS and unknown apps cannot read automatic private context", async () => {
   // An aborted signal makes any attempt to reach the database fail offline.

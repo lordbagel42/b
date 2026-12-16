@@ -5,6 +5,6 @@ import { defineSchedule } from "eve/schedules";
 export default defineSchedule({
   cron: "*/5 * * * *",
   run({ waitUntil }) {
-    waitUntil(import("../lib/source-listener.js").then((l) => l.superviseListeners()));
+    waitUntil(import("../lib/satellites/source-listener.js").then((l) => l.superviseListeners()));
   },
 });

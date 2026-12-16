@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { postCardWithFallback } from "../agent/lib/card-post.ts";
+import { postCardWithFallback } from "../agent/lib/cards/card-post.ts";
 
 type LogEntry = { message: string; detail?: unknown };
 

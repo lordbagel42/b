@@ -2,7 +2,7 @@
 // streams and nothing else, so a notice DMed outside a turn (the bug report notice, report
 // r_6814ea63ba) left the next turn answering blind: raygen replied to it and b didn't know what they
 // were replying to ("i want ALL messages your account sends included in your context").
-// lib/slack-outbound.ts keeps those posts in Postgres under their Slack ts and hands the unread ones
+// lib/slack/slack-outbound.ts keeps those posts in Postgres under their Slack ts and hands the unread ones
 // back as `history` plus one `context` line on the next inbound message. These checks pin the record
 // and the claim; the db helper is stubbed in memory, so nothing touches Postgres or Slack.
 import assert from "node:assert/strict";
@@ -135,10 +135,10 @@ registerHooks({
   },
 });
 
-const { cardText, forgetPost, postedText, rememberPost, revisePost, unreadTurns } = await import("../agent/lib/slack-outbound.ts");
-const { parseSlackThreadId } = await import("../agent/lib/slack-thread.ts");
+const { cardText, forgetPost, postedText, rememberPost, revisePost, unreadTurns } = await import("../agent/lib/slack/slack-outbound.ts");
+const { parseSlackThreadId } = await import("../agent/lib/slack/slack-thread.ts");
 const { post } = await import("../agent/lib/outbound.ts");
-const { handleBugReaction } = await import("../agent/lib/bug-reaction.ts");
+const { handleBugReaction } = await import("../agent/lib/slack/bug-reaction.ts");
 
 const DM = "D0CQMLNKJN9";
 const CHANNEL = "C08T6CY7S10";
@@ -165,7 +165,7 @@ test("a thread id names the channel and the thread it posts into", () => {
 });
 
 test("the bug notice DMed to raygen is in the DM's next turn, with the ts it was given", async () => {
-  // Exactly what lib/bug-reaction.ts does after chat.postMessage returns.
+  // Exactly what lib/slack/bug-reaction.ts does after chat.postMessage returns.
   await rememberPost({ threadId: `slack:${DM}:`, ts: "1796973139.817189", text: NOTICE, source: "the bug report notice" });
   assert.deepEqual(rows(), [
     { channel_id: DM, thread_ts: "", message_ts: "1796973139.817189", text: NOTICE, source: "the bug report notice" },

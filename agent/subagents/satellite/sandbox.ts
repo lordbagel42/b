@@ -1,6 +1,6 @@
 import { defineSandbox } from "eve/sandbox";
-import { SatelliteSandbox } from "../../lib/satellite-sandbox.js";
-import { boundSatellite } from "../../lib/satellites.js";
+import { SatelliteSandbox } from "../../lib/satellites/satellite-sandbox.js";
+import { boundSatellite } from "../../lib/satellites/satellites.js";
 
 export const environment = SatelliteSandbox.environment();
 
