@@ -28,7 +28,7 @@ export function turnText(input: NonNullable<DynamicModelContext["turn"]>["input"
   if (!tags) return text || null;
   if (tags.join("") !== "<content></content>") return null;
   const slack = text.startsWith("<slack_message>\n") && text.endsWith("</content>\n</slack_message>");
-  const spoken = text.includes("just said:]\n<content>\n") && text.endsWith("\n</content>");
+  const spoken = /just said( \([^)\n]*\))?:\]\n<content>\n/.test(text) && text.endsWith("\n</content>");
   if (!slack && !spoken) return null;
   return unwrapped(text).trim() || null;
 }
