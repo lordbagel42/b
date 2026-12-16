@@ -19,10 +19,8 @@ const MAX_SUMMARY = 20_000;
 
 const input = z.object({
   task: z.string().min(1).describe("The full coding job: goal, context, constraints, and how to check it works."),
-  repo: z
-    .string()
-    .describe('GitHub repo as "owner/name", cloned (or updated) for the job. Pass "" to work in a scratch folder.'),
-  resume: z.string().describe("A session id from an earlier code result, to continue that conversation. Pass \"\" for a new one."),
+  repo: z.string().describe('GitHub repo as "owner/name", cloned (or updated) for the job. Pass "" to work in a scratch folder.'),
+  resume: z.string().describe('A session id from an earlier code result, to continue that conversation. Pass "" for a new one.'),
 });
 type Input = z.infer<typeof input>;
 
@@ -33,7 +31,13 @@ export const code = defineWorkflowTool({
 
 It runs in the background: wait for its result with eve__task_wait. The result has fx's own account of what it did, the branch, and its commits. Its account is a claim: look at the diff and the checks before you report it as done. To ask for changes, call again with the same repo and the result's sessionId as resume.`,
   inputSchema: input,
-  label: { start: ({ repo, task }) => `Coding${repo ? ` in ${repo}` : ""}: ${task.trim().split(/(?<=[.!?])\s|\n/)[0]!.slice(0, 100)}` },
+  label: {
+    start: ({ repo, task }) =>
+      `Coding${repo ? ` in ${repo}` : ""}: ${task
+        .trim()
+        .split(/(?<=[.!?])\s|\n/)[0]!
+        .slice(0, 100)}`,
+  },
   async task(job, ctx) {
     "use workflow";
     const done = createWebhook();
@@ -51,21 +55,16 @@ It runs in the background: wait for its result with eve__task_wait. The result h
 
 type Run = { dir: string; workdir: string };
 
-async function githubToken() {
-  const { getToken } = await import("@vercel/connect");
-  const t = await getToken("github/cyclamen-island", { subject: { type: "app" } });
-  return typeof t === "string" ? t : (t as { token: string }).token;
-}
-
 // What fx's processes see. The GitHub token reaches git through a credential helper that reads it
 // from the environment, so it's never written to the sandbox's disk. fx runs repo code with full
 // access, so it gets an AI Gateway key, never the deployment's OIDC token, which can do far more.
 async function fxEnv(): Promise<Record<string, string> | null> {
   const key = process.env.AI_GATEWAY_API_KEY;
   if (!key) return null;
+  // Imported here, inside what only steps call: the workflow driver can't bundle what Vercel Connect pulls in.
+  const { githubToken } = await import("../lib/github-rest.js");
   return { AI_GATEWAY_API_KEY: key, GH_TOKEN: await githubToken(), FX_PROVIDER: "gateway", FX_AUTO_UPGRADE: "0", NO_COLOR: "1" };
 }
-
 
 // The folder for one call: fx's prompt, output, exit status, and process group. channels/workers.ts
 // finds it the same way to stop a cancelled run.
@@ -92,8 +91,8 @@ async function start(ctx: WorkflowStepToolContext, job: Input, callback: string)
     `[ -x ~/.local/bin/fx ] || curl -fsSL https://fx.sh/setup.sh | bash -s -- ${FX_VERSION} >/dev/null`,
     `mkdir -p ${quote(root)}; touch "$GIT_CONFIG_GLOBAL"`,
     `git config --global credential.https://github.com.helper '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'`,
-    'git config --global user.name b-the-agent',
-    'git config --global user.email b-the-agent@users.noreply.github.com',
+    "git config --global user.name b-the-agent",
+    "git config --global user.email b-the-agent@users.noreply.github.com",
     `mkdir -p ${quote(dir)} ${quote(workdir)}`,
     repo
       ? `cd ${quote(workdir)}; if [ ! -d .git ]; then git clone -q https://github.com/${repo}.git .; else git fetch -q origin;${
@@ -157,7 +156,8 @@ async function check(ctx: WorkflowStepToolContext, run: Run) {
   } catch {}
   const git = await sandbox.run({
     // The branch, anything left uncommitted, and the commits it adds to the default branch.
-    command: "git branch --show-current; git status --short | head -20; git log --oneline -n 15 origin/HEAD..HEAD 2>/dev/null || git log --oneline -n 5",
+    command:
+      "git branch --show-current; git status --short | head -20; git log --oneline -n 15 origin/HEAD..HEAD 2>/dev/null || git log --oneline -n 5",
     workingDirectory: run.workdir,
   });
   const summary = String(result.final_output || result.output || "");

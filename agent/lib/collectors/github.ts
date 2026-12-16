@@ -1,15 +1,13 @@
 import type { Found } from "../atlas.js";
+import { github } from "../github-rest.js";
 
 const OWNER = "lordbagel42";
 
 /** The owner's repos, as b-the-agent sees them. */
 export async function collect(): Promise<Found[]> {
-  const { getToken } = await import("@vercel/connect");
-  const token = await getToken("github/cyclamen-island", { subject: { type: "app" } });
-  const headers = { authorization: `Bearer ${typeof token === "string" ? token : (token as any).token}`, "user-agent": "b" };
   const found: Found[] = [];
   for (let page = 1; ; page++) {
-    const res = await fetch(`https://api.github.com/users/${OWNER}/repos?per_page=100&page=${page}&type=owner`, { headers });
+    const res = await github(`/users/${OWNER}/repos?per_page=100&page=${page}&type=owner`);
     if (!res.ok) throw new Error(`GitHub repos: ${res.status} ${(await res.text()).slice(0, 200)}`);
     const repos = (await res.json()) as any[];
     for (const r of repos) {
