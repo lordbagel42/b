@@ -58,7 +58,7 @@ Most modules bootstrap their own schema through [db.ts](../agent/lib/db.ts), onc
 | Messaging | `b_message`, `photon_chat`, `b_slack_outbound`, `b_slack_thread_control`, `b_bug_reaction` | `lib/messages.ts`, `photon-chats.ts`, `slack-outbound.ts`, `channels/slack.ts`, `lib/bug-reaction.ts` |
 | Attention and follow-up | `b_notification_policy`, `b_notice`, `b_commitment_interaction` | `lib/notifications.ts`, `commitments.ts` |
 | Devices, atlas and credentials | `satellite`, `satellite_binding`, `satellite_activity`, `satellite_helper`, `satellite_trace`, `atlas_*`, `b_credential`, `b_connect_token` | `lib/satellites.ts`, `satellite-live.ts`, `atlas.ts`, `credentials.ts`, `connect-tokens.ts`; `lib/mc.ts` also bootstraps activity and message tables |
-| Reports, files and operations | `b_report`, `b_repair`, `b_file`, `b_page`, `b_performance`, legacy `b_task` and `b_task_migrated` | `lib/reports.ts`, `hosted-files.ts`, `pages.ts`, `performance.ts`, `board.ts` |
+| Reports, files and operations | `b_report`, `b_self_improvement_report`, retired `b_repair`, `b_file`, `b_page`, `b_performance`, legacy `b_task` and `b_task_migrated` | `lib/reports.ts`, `hosted-files.ts`, `pages.ts`, `performance.ts`, `board.ts` |
 
 ## Eve patch inventory
 
