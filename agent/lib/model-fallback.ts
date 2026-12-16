@@ -1,9 +1,11 @@
 import { gateway } from "ai";
 
+import { demoteSession, noteTtftTrip } from "./model-selection.js";
+import { DEEPSEEK_MODEL_ID, FIREWORKS_MODEL_ID } from "./models.js";
+
 // A watchdog wrapper around a primary language model with a fallback: try the primary
-// (Fireworks Nexus, "vmc/fireworks") first, but if it errors, or no model output
-// arrives within the budget, run the same request on the fallback
-// (DeepSeek, "deepseek/deepseek-v4.1-flash") and stream its parts instead. If the primary
+// (Fireworks Nexus) first, but if it errors, or no model output arrives within the budget,
+// run the same request on the fallback (DeepSeek) and stream its parts instead. If the primary
 // has already delivered a part and then fails, the error propagates instead: a second
 // model cannot continue a half-written reply.
 //
@@ -12,10 +14,10 @@ import { gateway } from "ai";
 // prompts, so 4 s only trips on pathological spikes (one production call was measured at
 // 31.7 s TTFT). When it does trip, production measured 5.9-10.5 s end to end once the
 // fallback runs (measured 2026-12-11). Scheduled runs skip the TTFT budget entirely
-// (ttftBudgetMs: null in agent.ts): nobody is waiting on their first token there, and a
-// trip would hand a long background run to the paid fallback for no benefit.
-export const PRIMARY_MODEL_ID = "vmc/fireworks";
-export const FALLBACK_MODEL_ID = "deepseek/deepseek-v4.1-flash";
+// (ttftBudgetMs: null in ultrafastModel below): nobody is waiting on their first token there,
+// and a trip would hand a long background run to the paid fallback for no benefit.
+export const PRIMARY_MODEL_ID = FIREWORKS_MODEL_ID;
+export const FALLBACK_MODEL_ID = DEEPSEEK_MODEL_ID;
 export const TTFT_BUDGET_MS = 4000;
 
 export type FallbackReason = "error" | "ttft";
@@ -428,4 +430,30 @@ export function createUltrafastFallbackModel(options: CreateUltrafastFallbackMod
     createModel(options.fallbackId ?? FALLBACK_MODEL_ID),
     options,
   );
+}
+
+// The ultrafast model for one step of a conversation: Fireworks behind the watchdog, with the
+// fallback's consequences wired in. `rootId` keys the demotion (model-selection.ts).
+export function ultrafastModel(step: {
+  rootId: string | undefined;
+  sessionId: string | undefined;
+  turnId: string | undefined;
+  scheduled: boolean;
+}): LanguageModelLike {
+  return createUltrafastFallbackModel({
+    ttftBudgetMs: step.scheduled ? null : undefined,
+    onFallback: ({ reason, stage, primary, fallback, budgetMs, elapsedMs }) => {
+      // An `error` fallback demotes at once. A `ttft` fallback demotes only when it is the second
+      // trip inside the demotion window (noteTtftTrip): a lone stall leaves the session on
+      // ultrafast. One epoch-ms `now` for both calls keeps the expiry identical either way.
+      const now = Date.now();
+      if (reason === "error" || noteTtftTrip(step.rootId, now)) demoteSession(step.rootId, now);
+      console.log(`model_fallback ${JSON.stringify({ reason, stage, primary, fallback, session: step.rootId, budgetMs, elapsedMs })}`);
+    },
+    // Time to first token per streamed call, for the latency dashboards in Axiom. `session` here
+    // is the session's own id, where model_fallback logs the root's: the dashboards read both as
+    // they are, so neither can change to match the other.
+    onFirstOutput: ({ model, ms, fellBack }) =>
+      console.log(`model_ttft ${JSON.stringify({ model, ms, fellBack, session: step.sessionId, turn: step.turnId })}`),
+  });
 }

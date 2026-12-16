@@ -2,9 +2,10 @@
 // conversation, the most recent `ultrafast` tool call opts in or out
 // (`on: false` is the only opt-out), a fallback demotion lasts five minutes, a
 // global `B_ULTRAFAST_OFF_UNTIL` kill switch can turn ultrafast off everywhere
-// until a deadline, and background workers always stay on DeepSeek. The clock is injected, so no
-// waiting. Demotion clearing is exercised with real message arrays, mirroring
-// the agent.ts wiring: only an `ultrafast(on: true)` in the current turn clears.
+// until a deadline. Background workers never reach this logic: agent.ts returns DeepSeek for
+// them first (test/model-select.test.ts). The clock is injected, so no waiting. Demotion
+// clearing is exercised with real message arrays, mirroring decideUltrafast: only an
+// `ultrafast(on: true)` in the current turn clears.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -20,43 +21,37 @@ import {
   rememberUltrafastSwitch,
   rootSessionId,
   selectModel,
-  selectUltrafast,
   ultrafastOffUntilFromEnv,
   ultrafastSwitch,
 } from "../agent/lib/model-selection.ts";
 
 test("no switch -> ultrafast; guest-shaped call (no owner field at all) -> ultrafast", () => {
-  assert.equal(selectUltrafast({}), true);
-  assert.equal(selectUltrafast({ lastUltrafastOn: undefined, now: 0 }), true);
+  assert.equal(selectModel({}).ultrafast, true);
+  assert.equal(selectModel({ lastUltrafastOn: undefined, now: 0 }).ultrafast, true);
   // There is no owner input any more: a bare call with only a switch is the
   // guest shape, and it defaults (and switches on) exactly like any other.
-  assert.equal(selectUltrafast({ lastUltrafastOn: true }), true);
+  assert.equal(selectModel({ lastUltrafastOn: true }).ultrafast, true);
 });
 
 test("last switch on:false -> deepseek", () => {
-  assert.equal(selectUltrafast({ lastUltrafastOn: false }), false);
+  assert.equal(selectModel({ lastUltrafastOn: false }).ultrafast, false);
 });
 
 test("on:false then on:true -> ultrafast", () => {
-  // agent.ts reads the most recent ultrafast call with .at(-1); mirror that here.
+  // ultrafastSwitch reads the most recent ultrafast call with .at(-1); mirror that here.
   const switches: boolean[] = [false, true];
-  assert.equal(selectUltrafast({ lastUltrafastOn: switches.at(-1), now: 0 }), true);
-  assert.equal(selectUltrafast({ lastUltrafastOn: [true, false].at(-1), now: 0 }), false);
+  assert.equal(selectModel({ lastUltrafastOn: switches.at(-1), now: 0 }).ultrafast, true);
+  assert.equal(selectModel({ lastUltrafastOn: [true, false].at(-1), now: 0 }).ultrafast, false);
 });
 
 test("demotion applies until it expires", () => {
   // Even with the last switch on:true, an unexpired demotion wins: clearing happens
   // only via a same-turn on:true (see the message-array test below), not here.
-  assert.equal(selectUltrafast({ demotedUntil: 10_000, now: 9_999 }), false);
-  assert.equal(selectUltrafast({ lastUltrafastOn: true, demotedUntil: 10_000, now: 9_999 }), false);
+  assert.equal(selectModel({ demotedUntil: 10_000, now: 9_999 }).ultrafast, false);
+  assert.equal(selectModel({ lastUltrafastOn: true, demotedUntil: 10_000, now: 9_999 }).ultrafast, false);
   // Expired at the boundary (injected clock), ultrafast is back.
-  assert.equal(selectUltrafast({ demotedUntil: 10_000, now: 10_000 }), true);
-  assert.equal(selectUltrafast({ demotedUntil: 10_000, now: 10_001 }), true);
-});
-
-test("worker -> deepseek, even with an on:true switch", () => {
-  assert.equal(selectUltrafast({ via: "worker" }), false);
-  assert.equal(selectUltrafast({ via: "worker", lastUltrafastOn: true, now: 0 }), false);
+  assert.equal(selectModel({ demotedUntil: 10_000, now: 10_000 }).ultrafast, true);
+  assert.equal(selectModel({ demotedUntil: 10_000, now: 10_001 }).ultrafast, true);
 });
 
 test("off-until: before the deadline -> deepseek, even with an on:true switch and no demotion", () => {
@@ -67,20 +62,17 @@ test("off-until: before the deadline -> deepseek, even with an on:true switch an
     reason: "off-until",
   });
   // The gate is checked before demotion and the per-conversation opt-out.
-  assert.deepEqual(
-    selectModel({ offUntil, lastUltrafastOn: false, demotedUntil: 20_000, now: 9_999 }),
-    { ultrafast: false, reason: "off-until" },
-  );
-  assert.equal(selectUltrafast({ offUntil, lastUltrafastOn: true, now: 9_999 }), false);
-  // Workers are already DeepSeek; the gate does not change their reason.
-  assert.deepEqual(selectModel({ via: "worker", offUntil, now: 9_999 }), { ultrafast: false, reason: "worker" });
-  assert.equal(selectUltrafast({ via: "worker", offUntil, now: 9_999 }), false);
+  assert.deepEqual(selectModel({ offUntil, lastUltrafastOn: false, demotedUntil: 20_000, now: 9_999 }), {
+    ultrafast: false,
+    reason: "off-until",
+  });
+  assert.equal(selectModel({ offUntil, lastUltrafastOn: true, now: 9_999 }).ultrafast, false);
 });
 
 test("off-until: exactly at and after the deadline -> ultrafast again, no deploy needed", () => {
   const offUntil = 10_000;
   assert.deepEqual(selectModel({ offUntil, now: 10_000 }), { ultrafast: true, reason: "default" });
-  assert.equal(selectUltrafast({ offUntil, now: 10_001 }), true);
+  assert.equal(selectModel({ offUntil, now: 10_001 }).ultrafast, true);
   // And the gates below it still work once the kill switch has expired.
   assert.deepEqual(selectModel({ offUntil, lastUltrafastOn: false, now: 10_000 }), {
     ultrafast: false,
@@ -98,7 +90,7 @@ test("off-until unset or empty -> unchanged (ultrafast default)", () => {
   assert.equal(parseUltrafastOffUntil("  \t "), undefined);
   assert.equal(parseUltrafastOffUntil("not a timestamp at all"), undefined);
   assert.deepEqual(selectModel({ now: 0 }), { ultrafast: true, reason: "default" });
-  assert.equal(selectUltrafast({ offUntil: parseUltrafastOffUntil(""), now: 0 }), true);
+  assert.equal(selectModel({ offUntil: parseUltrafastOffUntil(""), now: 0 }).ultrafast, true);
 });
 
 test("off-until parses ISO 8601 and epoch-ms strings to the same instant", () => {
@@ -124,7 +116,7 @@ test("off-until env helper: garbage warns once and behaves as if unset", () => {
     assert.equal(warnings.length, 1);
     assert.match(warnings[0]!, /B_ULTRAFAST_OFF_UNTIL/);
     // Unchanged behaviour: no gate, so the default still applies.
-    assert.equal(selectUltrafast({ offUntil: ultrafastOffUntilFromEnv(), now: 0 }), true);
+    assert.equal(selectModel({ offUntil: ultrafastOffUntilFromEnv(), now: 0 }).ultrafast, true);
     assert.equal(warnings.length, 1);
   } finally {
     console.warn = previousWarn;
@@ -175,7 +167,7 @@ test("demotion map: demote, expire, and clear", () => {
 });
 
 // --- TTFT demotion: a lone stall does not pin, a second trip in the window does ---
-// Mirrors the demotion decision in agent.ts's onFallback: an `error` fallback always
+// Mirrors the demotion decision in ultrafastModel's onFallback (model-fallback.ts): an `error` fallback always
 // demotes; a `ttft` fallback demotes only when noteTtftTrip says this is the second
 // trip inside DEMOTION_MS. The clock is injected, so no waiting.
 
@@ -187,7 +179,7 @@ test("first ttft trip does not demote the session", () => {
   const rootId = "sel-ttft-first";
   assert.equal(noteTtftTrip(rootId, 10_000), false);
   assert.equal(getDemotionExpiry(rootId, 10_000), undefined);
-  // The mirrored agent.ts handler agrees: still no demotion after one trip.
+  // The mirrored handler agrees: still no demotion after one trip.
   fallbackDemote("ttft", "sel-ttft-first-handler", 10_000);
   assert.equal(getDemotionExpiry("sel-ttft-first-handler", 10_000), undefined);
 });
@@ -255,7 +247,7 @@ test("rootSessionId: root keys on itself, delegated keys on its root", () => {
   assert.equal(rootSessionId(undefined), undefined);
 });
 
-// --- Demotion clearing from message arrays (mirrors the agent.ts wiring) ---
+// --- Demotion clearing from message arrays (mirrors decideUltrafast) ---
 
 const userMessage = (text: string) => ({ role: "user" as const, content: text });
 const assistantUltrafast = (on: boolean) => ({
@@ -268,7 +260,7 @@ const toolResult = () => ({
 });
 const assistantText = (text: string) => ({ role: "assistant" as const, content: [{ type: "text" as const, text }] });
 
-// The same steps agent.ts takes per step: read the switch state, remember it when
+// The same steps decideUltrafast takes, with the clock injected: read the switch state, remember it when
 // history has one (an `on: true` clears the memory), fall back to the remembered
 // value when history has none (the post-compaction case), clear the demotion only
 // when told to, then select.
@@ -280,11 +272,11 @@ function selectForMessages(messages: Parameters<typeof ultrafastSwitch>[0], root
   return {
     lastUltrafastOn,
     clearsDemotion,
-    ultrafast: selectUltrafast({
+    ultrafast: selectModel({
       lastUltrafastOn,
       demotedUntil: getDemotionExpiry(rootId, now),
       now,
-    }),
+    }).ultrafast,
   };
 }
 
@@ -303,13 +295,7 @@ test("ultrafast(on:true) from an earlier turn does NOT clear a demotion", () => 
   demoteSession(rootId, 1_000);
   // The on:true is in the previous turn; the current turn has a new user message
   // and no ultrafast call yet.
-  const messages = [
-    userMessage("faster please"),
-    assistantUltrafast(true),
-    toolResult(),
-    assistantText("done"),
-    userMessage("and again"),
-  ];
+  const messages = [userMessage("faster please"), assistantUltrafast(true), toolResult(), assistantText("done"), userMessage("and again")];
   const result = selectForMessages(messages, rootId, 1_000);
   assert.equal(result.lastUltrafastOn, true);
   assert.equal(result.clearsDemotion, false);
@@ -350,16 +336,12 @@ test("no ultrafast call yet in the current turn clears nothing; a same-turn on:t
   assert.equal(result.ultrafast, true);
 });
 
-// --- Remembered switch across compaction (mirrors the agent.ts wiring) ---
+// --- Remembered switch across compaction (mirrors decideUltrafast) ---
 
 test("opt-out seen, then history compacted so the call is gone: still deepseek", () => {
   const rootId = "sel-compacted-1";
   clearUltrafastSwitchMemory(rootId);
-  const before = selectForMessages(
-    [userMessage("slow down"), assistantUltrafast(false), toolResult()],
-    rootId,
-    1_000,
-  );
+  const before = selectForMessages([userMessage("slow down"), assistantUltrafast(false), toolResult()], rootId, 1_000);
   assert.equal(before.lastUltrafastOn, false);
   assert.equal(before.ultrafast, false);
   assert.equal(rememberedUltrafastOn(rootId), false);
@@ -377,11 +359,7 @@ test("opt-out seen, then history compacted so the call is gone: still deepseek",
 test("opt-out seen, then on:true in a later turn: ultrafast, and the remembered value is cleared", () => {
   const rootId = "sel-compacted-2";
   clearUltrafastSwitchMemory(rootId);
-  const optedOut = selectForMessages(
-    [userMessage("slow down"), assistantUltrafast(false), toolResult()],
-    rootId,
-    1_000,
-  );
+  const optedOut = selectForMessages([userMessage("slow down"), assistantUltrafast(false), toolResult()], rootId, 1_000);
   assert.equal(optedOut.lastUltrafastOn, false);
   assert.equal(optedOut.ultrafast, false);
   assert.equal(rememberedUltrafastOn(rootId), false);
