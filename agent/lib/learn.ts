@@ -11,11 +11,12 @@
 //    run counts as a failure, so a second strike retires the ability.
 
 import type { AbilityCall } from "./abilities.js";
+import { DEEPSEEK_MODEL_ID } from "./models.js";
 
 type Part = { type?: string; toolCallId?: string; toolName?: string; input?: unknown; output?: { type?: string; value?: unknown } };
 type Message = { role: string; content: unknown };
 
-const MODEL = "deepseek/deepseek-v4.1-flash";
+const MODEL = DEEPSEEK_MODEL_ID;
 
 export type Ran = { name: string; input: unknown; ok: boolean; result: string; output: unknown };
 

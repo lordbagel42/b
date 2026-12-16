@@ -1,4 +1,5 @@
 import selfImprovement from "@eve/self-improvement";
+import { DEEPSEEK_MODEL_ID } from "../lib/models.js";
 
 // b's one loop that turns what went wrong into code. Every morning its own app schedule reads Agent
 // Runs, its minimized tool observations and every open report_issue record (lib/reports.ts), reproduces
@@ -18,7 +19,7 @@ export default selfImprovement({
   // Models b already uses, through its AI Gateway credential: DeepSeek V4.1 Flash for chat and Kimi K3.1
   // Pro (1M tokens) for the dream.
   models: {
-    analyst: "deepseek/deepseek-v4.1-flash",
+    analyst: DEEPSEEK_MODEL_ID,
     maintainer: { model: "moonshotai/kimi-k3.1-pro", modelContextWindowTokens: 1_000_000 },
   },
   // After the optimizer (05:45) has filed its finding for the day.

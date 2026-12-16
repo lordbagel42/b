@@ -4,10 +4,12 @@
 // what failed and why. One long-context call reads the history about to be compacted and appends
 // what's worth keeping to journal/<date>.md, which the dream folds into notes.
 
+import { DEEPSEEK_MODEL_ID } from "./models.js";
+
 type Part = { type?: string; text?: string; toolName?: string; input?: unknown; output?: { value?: unknown } };
 type Message = { role: string; content: unknown };
 
-const MODEL = "deepseek/deepseek-v4.1-flash";
+const MODEL = DEEPSEEK_MODEL_ID;
 // About 200K tokens: the newest end of the history, where the unsaved work is.
 const MAX_CHARS = 800_000;
 // Hard ceiling on generation length. Eight production fires of 2026-12-12 04:57-05:23Z produced
@@ -51,10 +53,10 @@ async function lastFlushMs(sessionId: string): Promise<number | undefined> {
 async function armFlushCooldown(sessionId: string) {
   try {
     const pool = await flushPool();
-    await pool.query(
-      `insert into journal_flush (session_id, at) values ($1, $2) on conflict (session_id) do update set at = excluded.at`,
-      [sessionId, new Date(Date.now())],
-    );
+    await pool.query(`insert into journal_flush (session_id, at) values ($1, $2) on conflict (session_id) do update set at = excluded.at`, [
+      sessionId,
+      new Date(Date.now()),
+    ]);
   } catch {
     // Best effort only: a lost arm just means the next compaction may flush again.
   }
@@ -138,7 +140,11 @@ export async function flush(session: { id: string; who: string }, messages: read
     }
     const { generateText } = await import("ai");
     modelStartedAt = Date.now();
-    const { text: found, usage, finishReason: doneFinishReason } = await generateText({
+    const {
+      text: found,
+      usage,
+      finishReason: doneFinishReason,
+    } = await generateText({
       model: MODEL,
       maxOutputTokens: MAX_OUTPUT_TOKENS,
       abortSignal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(90_000)]),
@@ -172,7 +178,9 @@ One self-contained bullet per fact, with enough context to make sense alone. No 
     // Two sessions can compact at once; a stale sha means re-read and append again.
     for (let attempt = 0; attempt < 3; attempt++) {
       const file = await repo.readFile(path, signal);
-      const content = file ? `${file.content.trimEnd()}\n${entry}` : `# Journal ${day}\n\nWhat long sessions found before compaction. The dream folds these into notes.\n${entry}`;
+      const content = file
+        ? `${file.content.trimEnd()}\n${entry}`
+        : `# Journal ${day}\n\nWhat long sessions found before compaction. The dream folds these into notes.\n${entry}`;
       try {
         const saved = await repo.writeFile(path, content, `Journal: what session ${session.id} found before compaction`, file?.sha, signal);
         writeMs = Date.now() - writeStartedAt;

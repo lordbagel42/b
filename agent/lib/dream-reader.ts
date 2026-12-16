@@ -1,6 +1,7 @@
 import type { TranscriptWindow } from "./dream.js";
+import { DEEPSEEK_MODEL_ID } from "./models.js";
 
-export const alternateModel = "deepseek/deepseek-v4.1-flash";
+export const alternateModel = DEEPSEEK_MODEL_ID;
 
 // The workflow driver can run this without importing pg. A fresh child for each slice
 // keeps a previous window out of the next child's context. Bound spend per run.

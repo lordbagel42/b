@@ -1,4 +1,5 @@
 import { generateText } from "ai";
+import { DEEPSEEK_MODEL_ID } from "./models.js";
 
 // Only standalone conversation. The full agent owns follow-ups, personal context,
 // changing facts and anything that might request an action.
@@ -32,7 +33,7 @@ export function phoneChat(text: string) {
 // This is a complete answer, unlike the first-sentence prediction for ordinary turns.
 export async function chatReply(text: string, signal?: AbortSignal) {
   const result = await generateText({
-    model: "deepseek/deepseek-v4.1-flash",
+    model: DEEPSEEK_MODEL_ID,
     reasoning: "none",
     system:
       "You're b, pronounced bee, on the phone. Answer in one short, natural spoken sentence. React to a compliment in a few words. No follow-up questions. Say SKIP for actions or if you need context, tools or current information.",
