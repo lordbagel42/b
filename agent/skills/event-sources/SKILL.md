@@ -29,6 +29,8 @@ The contract:
 - `typescript` runs under bun, with `fetch` and `WebSocket` built in and no npm installs. `python` runs `python3 -u` with only the standard library unless you installed more on that Satellite. `bash` is good for `curl -N` or `mosquitto_sub` piped through `jq -c`.
 - Keep events as the service sends them, and drop only pure noise. Filters do the narrowing later.
 
+Never make something happen to get a test event. Don't toggle a light, call a service, or publish an event unless your owner asked for that change. A listener only reads. If nothing arrives while you test, wait longer or ask your owner to trigger something.
+
 Always try the listener with `satellite_exec` first. Run it under `timeout 20`, and pass the same credentials. Check that stdout is one JSON object per line before you `create` it.
 
 Particle's whole event stream, in TypeScript:
