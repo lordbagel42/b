@@ -2,7 +2,7 @@
 // optional fields, details and buttons. A notice is a card spec ({ root, elements }), the same spec
 // show_card builds, so it goes through the same path: repairSpec, toCard, then the Slack adapter's
 // cardToBlockKit. Callers that post through the Chat SDK post noticeCard(); callers that post with
-// chat.postMessage or chat.update directly (the factory, routine, ability and worker cards) send
+// chat.postMessage or chat.update directly (the routine, ability and worker cards) send
 // noticeMessage()'s { text, blocks }.
 //
 // The title is bold text in a section, never a header block: a header renders as a huge title and

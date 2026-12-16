@@ -32,7 +32,7 @@ const daytona = defineTool({
     "GET /organization/{org}/usage/sandbox?from=&to= (the same per sandbox id); GET /organization/{org}/usage/chart?from=&to=; GET /organization/{org}/sandbox/{sandboxId}/usage?from=&to=. Usage lands minutes after it happens. " +
     "The wallet balance, invoices, and payment methods need a dashboard login, not this key: send your owner to https://app.daytona.io/dashboard for those. " +
     "Yours are labeled app=b. eve=session sandboxes are conversations, named eve-<hash of the session id>: each stops after going idle (or 60 idle minutes at most), keeps its disk, archives after 7 days stopped, and is deleted when its session ends. " +
-    "eve=template ones briefly build eve-tpl-* snapshots during deploys; eve=repair ones are short-lived repair-factory checks. Each session sandbox is 2 vCPU, 4 GiB, 10 GiB. " +
+    "eve=template ones briefly build eve-tpl-* snapshots during deploys. Each session sandbox is 2 vCPU, 4 GiB, 10 GiB. " +
     "Rates: $0.0504 per vCPU-hour and $0.0162 per GiB-hour of memory while started (about $0.166/hour for one of yours), disk $0.000108 per GiB-hour past 5 free GiB even while stopped, archived free. " +
     "Never stop or delete a session sandbox that is in use without your owner asking: it holds that conversation's files.",
   inputSchema: z.object({
