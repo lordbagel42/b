@@ -1,18 +1,13 @@
 import { streamText } from "ai";
 
 import { FALLBACK_MODEL_ID } from "./model-fallback.js";
+import { plainWords } from "./voice-words.js";
 
 type Exchange = { role: "user" | "assistant"; content: string };
 
 /** Differs only in case or punctuation, so the prepared audio says the same words. */
 export function soundsSame(a: string, b: string) {
-  const words = (s: string) =>
-    s
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N} ]/gu, "")
-      .replace(/\s+/g, " ")
-      .trim();
-  return words(a) === words(b);
+  return plainWords(a) === plainWords(b);
 }
 
 // No Eve session, tools or writes. Only the confirmed agent can decide what to say.
