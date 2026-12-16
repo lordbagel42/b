@@ -1,7 +1,7 @@
 import { defineSchedule } from "eve/schedules";
 
 // Every 10 minutes, embeds note chunks the BGE index doesn't have yet: the first runs backfill the
-// whole memory, and later ones catch the dream's nightly rewrites, so recall can answer from BGE
+// whole memory, and later ones catch the dream's rewrites, so recall can answer from BGE
 // (lib/bge.ts). Plain code, no model.
 export default defineSchedule({
   cron: "*/10 * * * *",

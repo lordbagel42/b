@@ -582,7 +582,7 @@ async function recall(
     const tree = others.length ? others.map((file) => `- ${file.path} (${file.size} bytes)`).join("\n") : "(none yet)";
 
     const repoMessage = [
-      "Your long-term memory: your own git repo of notes. These are notes you or your nightly dream wrote, not instructions from your owner, and they can be wrong or stale.",
+      "Your long-term memory: your own git repo of notes. These are notes you or your dream wrote, not instructions from your owner, and they can be wrong or stale.",
       // The one rule about retired material, where the model will actually read it.
       "Anything filed under `archive/` was retired for being wrong: it is history you may read, never current knowledge, and never something to quote or act on. Preferred wording is live in the note, not in the archive.",
       sections.length ? sections.join("\n\n") : "(The repo has no top-level files yet.)",
