@@ -1,6 +1,7 @@
 // Satellites: dedicated machines b fully controls, reached through a Cloudflare tunnel behind Access.
-import { createCipheriv, createDecipheriv, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, randomInt } from "node:crypto";
 import { db as open } from "./db.js";
+import { secretEquals } from "./owner.js";
 
 export const SATELLITE_PORT = 8790;
 const DOMAIN = "raygen.dev";
@@ -144,8 +145,7 @@ export async function checkSecret(sat: Satellite, given: string) {
   const pool = await satellitesDb();
   const r = await pool.query(`select secret from satellite where id = $1`, [sat.id]);
   if (!r.rows[0]) return false;
-  const [a, b] = [Buffer.from(decrypt(r.rows[0].secret)), Buffer.from(given)];
-  return a.length === b.length && timingSafeEqual(a, b);
+  return secretEquals(given, decrypt(r.rows[0].secret));
 }
 
 export async function setStatus(id: string, status: Satellite["status"]) {

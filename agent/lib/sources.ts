@@ -2,9 +2,10 @@
 // listener it writes and keeps running on a Satellite (an SSE stream, a websocket, a poll loop). Every
 // source posts to /eve/v1/sources/<name> (channels/sources.ts). b keeps its recent events, and
 // conversations subscribe to them through eve__subscribe with a filter, so a new source needs no code change.
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 
 import { db as open } from "./db.js";
+import { secretEquals } from "./owner.js";
 import { publicBase } from "./public-url.js";
 
 export const SOURCE_NAME = /^[a-z][a-z0-9-]{0,39}$/;
@@ -173,9 +174,7 @@ export function sourceToken(name: string, nonce: string) {
 }
 
 export function tokenMatches(name: string, nonce: string, given: string) {
-  const a = Buffer.from(given);
-  const b = Buffer.from(sourceToken(name, nonce));
-  return a.length === b.length && timingSafeEqual(a, b);
+  return secretEquals(given, sourceToken(name, nonce));
 }
 
 export const ingestUrl = (name: string) => `${publicBase()}/eve/v1/sources/${name}`;

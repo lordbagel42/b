@@ -1,9 +1,8 @@
-import { timingSafeEqual } from "node:crypto";
-
 import { DELETE, GET, PATCH, POST, PUT, defineChannel } from "eve/channels";
 import { inspector } from "@vercel/board/inspect";
 
 import { team } from "../lib/board.js";
+import { secretEquals } from "../lib/owner.js";
 
 // The Vercel Board inspector, served by b so the owner can open the team's board from any browser.
 // Every request acts as b's deployment, so only the owner gets in: opening
@@ -13,13 +12,7 @@ const BASE = "/eve/v1/inspect";
 const COOKIE = "b_inspect";
 const key = () => process.env.B_BOARD_INSPECTOR_KEY ?? "";
 
-const same = (given: string) => {
-  const secret = key();
-  if (!secret || !given) return false;
-  const a = Buffer.from(given);
-  const b = Buffer.from(secret);
-  return a.length === b.length && timingSafeEqual(a, b);
-};
+const same = (given: string) => secretEquals(given, key());
 
 const cookie = (request: Request) =>
   request.headers
