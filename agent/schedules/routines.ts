@@ -8,8 +8,9 @@ import type { RoutinePayload } from "../lib/routines";
 
 // Routines: the owner asks b to do something on a schedule, from replaying a saved ability (no model
 // call: lib/dispatch.ts runs it) to a full turn that can do anything b can. Each routine is its own
-// Vercel Schedule, so a new one needs no deploy. A fire starts a fresh turn on the routines channel,
-// which posts the reply where the routine was made (agent/channels/routine-runs.ts).
+// Vercel Schedule, so a new one needs no deploy. A fire starts a fresh turn on the routines channel
+// (agent/channels/routine-runs.ts). Nothing posts its final reply: it is only a log line, and the
+// task tells b what to send with send_message.
 
 // Every argument is required, with "" or {} for the ones that don't apply: DeepSeek drops optional ones.
 const input = z
@@ -18,7 +19,9 @@ const input = z
     task: z.string().describe('What to do each time, as a full instruction to yourself. "" when ability is set and its reply is enough.'),
     ability: z.string().describe('A saved ability slug to replay with no model call, like "lights-on". "" for a full turn that runs task.'),
     args: z.record(z.string(), z.unknown()).describe("The ability's arguments, or {}."),
-    quiet: z.boolean().describe("true: post only when something needs the owner's attention. Failures always post."),
+    quiet: z
+      .boolean()
+      .describe("true: message the owner only when something needs their attention. Failures and pauses still notify them."),
   })
   .strict();
 
@@ -30,7 +33,7 @@ export default defineDynamicSchedules({
     "When the job already has a saved ability (a do_ tool), set ability and args: it then costs no model call. If you just did it by hand, grow the ability first.",
     "Otherwise leave ability empty and write task as a full instruction; each run is a fresh conversation with no memory of this one.",
     'A task can phone your owner: "call my cell with start_call, flow b-voice, message: <what to say>". Calling their own phones needs no approval, so it works unattended.',
-    "Results post where the routine was made. Three consecutive failures trigger a pause. Use routine_history for status, debugging, pause/resume, run now and retry (not raw invoke).",
+    "A run's final reply is not posted anywhere: it is only kept as a log line. If the owner should be told something, the task says so and b sends it with send_message. Three consecutive failures pause the routine and notify the owner. Use routine_history for status, debugging, pause/resume, run now and retry (not raw invoke).",
   ].join(" "),
   inputSchema: input,
   tool: "deferred",
@@ -54,11 +57,7 @@ export default defineDynamicSchedules({
       if (!found?.run.length)
         throw new Error(`No saved ability ${payload.ability} with calls to replay. Grow it first, or use a task instead.`);
     }
-    const { currentChat } = await import("../lib/outbound.js");
-    const destination: RoutinePayload["destination"] = await currentChat(context.session.auth.current, context.channel?.metadata).catch(
-      () => null,
-    );
-    const prepared = { ...payload, task: payload.task.trim(), destination };
+    const prepared = { ...payload, task: payload.task.trim() };
     const { remember } = await import("../lib/routines.js");
     await remember(context.name, prepared);
     return prepared;
@@ -91,14 +90,10 @@ export default defineDynamicSchedules({
       }
       const { post } = await import("../lib/outbound.js");
       const text = `I paused the routine *${display}*: its last ${FAILURES_TO_PAUSE} runs failed. Latest error: ${failing}`;
-      const dmOwner = async () => {
-        const { ownerSlackId } = await import("../lib/owner.js");
-        const { slackBot } = await import("../lib/slack-bot.js");
-        const dm = await (await slackBot()).openDM(ownerSlackId!);
-        await post("slack", dm.id, text);
-      };
-      if (payload.destination) await post(payload.destination.app, payload.destination.threadId, text).catch(dmOwner);
-      else await dmOwner();
+      const { ownerSlackId } = await import("../lib/owner.js");
+      const { slackBot } = await import("../lib/slack-bot.js");
+      const dm = await (await slackBot()).openDM(ownerSlackId!);
+      await post("slack", dm.id, text);
       await pauseNotified(occurrence.name, occurrence.executionId);
       return;
     }
@@ -112,7 +107,7 @@ export default defineDynamicSchedules({
       return;
     }
     // Recorded once; a provider retry sends again, and eve dedupes that by the idempotency key.
-    await started(occurrence.executionId, occurrence.name, display, payload.destination);
+    await started(occurrence.executionId, occurrence.name, display);
     console.log(
       `routine_run ${JSON.stringify({ routine: display, execution: occurrence.executionId, state: "started", kind: payload.ability ? "ability" : "turn" })}`,
     );
@@ -121,10 +116,10 @@ export default defineDynamicSchedules({
       ? `${header}\n${ROUTINE_ABILITY} ${payload.ability} ${JSON.stringify(payload.args)}`
       : [
           header,
-          "Your owner set this up to run on its own. Nobody is in this conversation: just do it, and your final reply is posted to them.",
+          "Your owner set this up to run on its own. Nobody is in this conversation: just do it. Your final reply is not posted anywhere; it is only kept as a log line.",
           payload.quiet
-            ? "It's a quiet routine: unless something needs their attention, end with exactly: nothing open (that reply is dropped)."
-            : "Keep the reply short, like a text.",
+            ? "It's a quiet routine: don't message your owner unless something needs their attention."
+            : "If your owner should be told something, the task says so and you send it with send_message.",
           "",
           payload.task,
         ].join("\n");
@@ -132,8 +127,8 @@ export default defineDynamicSchedules({
       routine: occurrence.name,
       display: display,
       executionId: occurrence.executionId,
-      destination: payload.destination,
-      quietAbility: payload.quiet ? payload.ability : "",
+      destination: null,
+      postReply: false,
     }).send(message, { idempotencyKey: `routine:${occurrence.executionId}`, title: display });
   },
 });

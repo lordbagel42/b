@@ -1,6 +1,6 @@
 // Routines: things the owner asked b to do on a schedule (agent/schedules/routines.ts). Each fire is
-// a turn on the routines channel (agent/channels/routine-runs.ts), which posts the reply where the
-// routine was made. This file keeps the record: what each routine is and how its runs went.
+// a turn on the routines channel (agent/channels/routine-runs.ts), which keeps the reply as a log
+// line and posts nothing. This file keeps the record: what each routine is and how its runs went.
 import { db as open } from "./db.js";
 
 export type Destination = { app: "slack" | "whatsapp" | "imessage" | "sms"; threadId: string } | null;
@@ -11,7 +11,6 @@ export type RoutinePayload = {
   ability: string;
   args: Record<string, unknown>;
   quiet: boolean;
-  destination: Destination;
 };
 
 /** The line an ability routine's turn carries; lib/dispatch.ts replays it with no model call. */
@@ -45,15 +44,14 @@ export async function remember(display: string, payload: RoutinePayload) {
   ]);
 }
 
-/** Records a fire once; a provider retry of the same occurrence is ignored. */
-export async function started(executionId: string, routine: string, display: string, destination: Destination) {
+/** Records a fire once; a provider retry of the same occurrence is ignored. New runs have no destination. */
+export async function started(executionId: string, routine: string, display: string) {
   const r = await (
     await tables()
-  ).query(`insert into b_routine_run (execution_id, routine, display, destination) values ($1, $2, $3, $4) on conflict do nothing`, [
+  ).query(`insert into b_routine_run (execution_id, routine, display, destination) values ($1, $2, $3, null) on conflict do nothing`, [
     executionId,
     routine,
     display,
-    JSON.stringify(destination),
   ]);
   return (r.rowCount ?? 0) > 0;
 }

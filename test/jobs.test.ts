@@ -32,6 +32,7 @@ const channel = (await import("../agent/channels/routine-runs.ts")).default as a
 const schedule = (await import("../agent/schedules/routines.ts")).default as any;
 const { overview } = await import("../agent/lib/routines.ts");
 const { finishTurn } = await import("../agent/lib/workers.ts");
+const { startOwnerRun } = await import("../agent/lib/owner-run.ts");
 
 let status: string;
 let pausedBy: string | undefined;
@@ -123,21 +124,28 @@ for (const outcome of ["send error", "read error", "ignored", "refused", "failed
   });
 }
 
-async function fire(executionId: string, quiet = true, threadId = "home") {
+async function fireRun(executionId: string, quiet = true, payload: Record<string, unknown> = {}) {
   let target: object | undefined;
+  let message: string | undefined;
   await schedule.run({
-    payload: { ability: "lights-on", quiet, args: {}, destination: { app: "slack", threadId } },
+    payload: { ability: "", task: "Do the thing.", quiet, args: {}, ...payload },
     occurrence: { executionId, name: "lights--unique", displayName: "lights", scheduledAt: new Date().toISOString() },
     schedule: { disable: async () => assert.equal(failures, 3) },
     to: (_channel: unknown, state: object) => ({
-      async send() {
+      async send(text: string) {
+        message = text;
         target = state;
       },
     }),
   });
   if (!target) return;
   const ctx = { channel: { state: { ...channel.state, ...target } } };
-  return (name: string, data: unknown) => channel.events[name]({ data }, ctx);
+  const emit = (name: string, data: unknown) => channel.events[name]({ data }, ctx);
+  return { emit, target: target as any, state: ctx.channel.state, message: message! };
+}
+
+async function fire(executionId: string, quiet = true) {
+  return (await fireRun(executionId, quiet, { ability: "lights-on", args: {} }))?.emit;
 }
 
 test("a pause consumes the streak, and retrying that occurrence doesn't run the job", async () => {
@@ -152,45 +160,95 @@ test("a pause consumes the streak, and retrying that occurrence doesn't run the 
   assert.equal(await fire("pause-again"), undefined);
 });
 
-test("a pause retries just the notice and falls back to the owner DM", async () => {
+test("a pause notifies the owner DM, and a notice that failed is retried", async () => {
   failures = 3;
   Object.assign(globalThis, { dmOffline: true });
-  await assert.rejects(fire("pause", true, "unreachable"), /offline/);
+  await assert.rejects(fire("pause"), /offline/);
   Object.assign(globalThis, { dmOffline: false });
-  assert.equal(await fire("pause", true, "unreachable"), undefined);
-  assert.equal(await fire("pause", true, "unreachable"), undefined);
+  assert.equal(await fire("pause"), undefined);
+  assert.equal(await fire("pause"), undefined);
   assert.equal(posts.length, 1);
   assert.match(posts[0], /paused.*broken/);
 });
 
 const reply = { kind: "text", phase: "reply", value: "Lights on" };
-test("quiet replay saves the reply without announcing success, but still reports failure", async () => {
-  const emit = (await fire("quiet"))!;
-  await emit("call.settled", { outcome: "completed", output: { slug: "lights-on", ok: true } });
-  await emit("content.completed", reply);
-  await emit("turn.settled", { outcome: "completed" });
-  assert.deepEqual(files, ["routines/lights/quiet.md"]);
+test("an owner routine's final reply is saved as a log line and never posted", async () => {
+  const run = (await fireRun("plain", false))!;
+  assert.equal(run.target.postReply, false);
+  assert.equal(run.target.destination, null);
+  await run.emit("content.completed", reply);
+  await run.emit("turn.settled", { outcome: "completed" });
+  assert.deepEqual(files, ["routines/lights/plain.md"]);
   assert.deepEqual(posts, []);
-  assert.deepEqual(finished, ["quiet", true, null]);
-  const fail = (await fire("broken"))!;
-  await fail("turn.settled", { outcome: "failed", error: { message: "unavailable" } });
+  assert.equal(run.state.sent, false);
+  assert.equal(run.state.deliveryError, "");
+  assert.deepEqual(finished, ["plain", true, null]);
+  // What the task sends itself is untouched: only the reply is dropped.
+  const fail = (await fireRun("broken"))!;
+  await fail.emit("turn.settled", { outcome: "failed", error: { message: "unavailable" } });
   assert.match(posts[0], /failed: unavailable/);
 });
 
-test("failed replay can still explain the problem in a quiet routine", async () => {
-  const emit = (await fire("fallback"))!;
-  await emit("call.settled", { outcome: "completed", output: { slug: "lights-on", ok: false } });
-  await emit("content.completed", { ...reply, value: "Check the hub" });
-  assert.match(posts[0], /Check the hub/);
+test("the routine prompt says the final reply is a log line, and quiet means don't message", async () => {
+  const normal = (await fireRun("prompt", false))!;
+  assert.match(normal.message, /final reply is not posted anywhere/);
+  assert.match(normal.message, /send_message/);
+  assert.match(normal.message, /Do the thing\./);
+  const quiet = (await fireRun("prompt-quiet", true))!;
+  assert.match(quiet.message, /don't message your owner unless something needs their attention/);
+  const ability = (await fireRun("ability", true, { ability: "lights-on", args: {} }))!;
+  assert.match(ability.message, /^\[replay ability\] lights-on \{\}$/m);
+});
+
+test("a failed turn still notifies the owner DM even with a quiet routine", async () => {
+  const run = (await fireRun("quietfail", true))!;
+  await run.emit("turn.settled", { outcome: "failed", error: { message: "ping failed" } });
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], /failed: ping failed/);
+});
+
+test("a code schedule through startOwnerRun still posts its final reply to the owner DM", async () => {
+  let target: any;
+  await startOwnerRun(
+    ((_channel: unknown, state: object) => ({
+      async send() {
+        target = state;
+      },
+    })) as any,
+    "b:curiosity",
+    "Curiosity",
+    "Look around.",
+    false,
+  );
+  assert.equal(target.postReply, true);
+  const ctx = { channel: { state: { ...channel.state, ...target } } };
+  await channel.events["content.completed"]({ data: { ...reply, value: "Found a new speaker" } }, ctx);
+  await channel.events["turn.settled"]({ data: { outcome: "completed" } }, ctx);
+  assert.deepEqual(posts, ["Found a new speaker"]);
+  assert.match(files[0], /^routines\/Curiosity\/b:curiosity:/);
+  assert.equal(ctx.channel.state.sent, true);
 });
 
 test("failed result delivery survives a completed turn and history identifies the stored reply", async () => {
-  const emit = (await fire("run42", false, "unreachable"))!;
-  await emit("call.settled", { outcome: "completed", output: { slug: "lights-on", ok: true } });
-  await emit("content.completed", reply);
-  await emit("turn.settled", { outcome: "completed" });
+  let target: any;
+  await startOwnerRun(
+    ((_channel: unknown, state: object) => ({
+      async send() {
+        target = state;
+      },
+    })) as any,
+    "b:home",
+    "Home check",
+    "Check the house.",
+  );
+  const ctx = { channel: { state: { ...channel.state, ...target } } };
+  Object.assign(globalThis, { dmOffline: true });
+  await channel.events["content.completed"]({ data: reply }, ctx);
+  Object.assign(globalThis, { dmOffline: false });
+  await channel.events["turn.settled"]({ data: { outcome: "completed" } }, ctx);
+  assert.equal(finished[1], false);
   const run = (await overview("lights"))[0].runs[0];
   assert.equal(run.ok, false);
   assert.match(run.error!, /Delivery failed: offline/);
-  assert.equal(files[0], `routines/lights/${run.executionId}.md`);
+  assert.equal(files[0], `routines/Home check/${finished[0]}.md`);
 });

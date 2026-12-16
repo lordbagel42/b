@@ -119,7 +119,6 @@ async function routine(name) {
       ability: "",
       args: {},
       quiet: false,
-      destination: { app: "slack", threadId: "DDEMO" },
     },
     to: (_, target) => ({
       async send(message, options) {

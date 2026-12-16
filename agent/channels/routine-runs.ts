@@ -4,9 +4,11 @@ import { NOTHING_OPEN } from "../lib/call-ends";
 import { postRoutine as post } from "../lib/routine-post";
 import type { Destination } from "../lib/routines";
 
-// Where routine runs happen (agent/schedules/routines.ts): one session per fire, with nobody in it.
-// b's final reply is posted to the chat the routine was made in, or the owner's Slack DM when it
-// has none. A quiet routine ends with "nothing open", which is dropped; a failed run always speaks up.
+// Where routine runs happen: one session per fire, with nobody in it. Owner routines
+// (agent/schedules/routines.ts) post nothing: their final reply is kept as a log line and in Blob,
+// and anything the owner should hear comes from the task itself via send_message. Code schedules
+// (agent/lib/owner-run.ts) set postReply and their reply goes to the owner's Slack DM, or to
+// `destination` when one is given. A failed run always speaks up in the owner's Slack DM.
 
 // `header: false` posts the reply with no bold title above it, for runs that read as b talking.
 type Target = {
@@ -14,7 +16,7 @@ type Target = {
   display: string;
   executionId: string;
   destination: Destination;
-  quietAbility: string;
+  postReply: boolean;
   header?: boolean;
 };
 
@@ -37,9 +39,8 @@ export default defineChannel({
     display: "",
     executionId: "",
     destination: null as Destination,
-    quietAbility: "",
+    postReply: true,
     header: true,
-    replayed: false,
     sent: false,
     deliveryError: "",
   },
@@ -53,22 +54,13 @@ export default defineChannel({
     return await from(`routine:${routine.executionId}`).send(message, { ...send, state: routine } as never);
   },
   events: {
-    "call.settled"({ data }, ctx) {
-      // Only silence a successful replay. If dispatch falls back to the model, its reply
-      // may explain a failure that still needs the owner's attention.
-      const state = ctx.channel.state;
-      const output = data.output as { slug?: unknown; ok?: unknown } | undefined;
-      if (state.quietAbility && output?.slug === state.quietAbility) {
-        state.replayed = data.outcome === "completed" && output.ok === true;
-      }
-    },
     async "content.completed"(event, ctx) {
       const { data } = event;
       if (data.kind !== "text" || data.phase !== "reply" || typeof data.value !== "string") return;
       const text = data.value.trim();
       if (!text || NOTHING_OPEN.test(text)) return;
       const state = ctx.channel.state;
-      // The full output goes to Blob; the run record keeps a pointer, not the text.
+      // The full output goes to Blob; the run record keeps a pointer, not the text. Nothing is posted.
       const { put } = await import("@vercel/blob");
       await put(`routines/${state.display}/${state.executionId}.md`, data.value, {
         access: "private",
@@ -76,7 +68,7 @@ export default defineChannel({
         addRandomSuffix: false,
         allowOverwrite: true,
       }).catch((error) => console.error("routine output save failed", error));
-      if (state.replayed) return;
+      if (!state.postReply) return;
       try {
         if (!(await notify(state, false))) return;
         await post(state.destination, state.header === false ? text : `*${state.display}*\n${text}`);
