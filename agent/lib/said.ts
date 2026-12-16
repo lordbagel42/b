@@ -35,11 +35,15 @@ export function turnText(input: NonNullable<DynamicModelContext["turn"]>["input"
 
 // Slack wraps the words in IDs and metadata that would match every note and never repeat.
 export function saidIn(input: readonly unknown[]) {
-  return (input as Message[])
-    .filter((m) => m.role === "user")
-    .map((m) => unwrapped(textOf(m)))
-    .join("\n")
-    .slice(-2_000);
+  return (
+    (input as Message[])
+      .filter((m) => m.role === "user")
+      .map((m) => unwrapped(textOf(m)))
+      .join("\n")
+      .slice(-2_000)
+      // A turn of images or files has no text: "\n" would pass every `said ?` check and reach the embedder blank.
+      .trim()
+  );
 }
 
 /** The one plain-text message a turn started with, or null when it had several or carried files. */
