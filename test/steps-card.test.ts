@@ -51,8 +51,8 @@ test("titles map known tools to present-continuous phrases", () => {
     atlas: "Checking what you have",
     ability: "Checking saved abilities",
     memory__search_notes: "Searching b's notes",
-    memory__search_conversations: "Searching b's notes",
-    memory__read: "Updating b's notes",
+    memory__search_conversations: "Searching past conversations",
+    memory__read: "Reading b's notes",
     memory__write: "Updating b's notes",
     memory__edit: "Updating b's notes",
     on_satellite: "Starting a job on a Satellite",
@@ -63,8 +63,8 @@ test("titles map known tools to present-continuous phrases", () => {
     routine_history: "Checking routines",
     schedule__routines: "Checking routines",
     start_call: "Making a phone call",
-    get_call: "Making a phone call",
-    hang_up_call: "Making a phone call",
+    get_call: "Checking a phone call",
+    hang_up_call: "Hanging up a phone call",
     semoji: "Picking an emoji",
     publish_page: "Publishing a page",
     report_issue: "Filing a report",
@@ -83,7 +83,10 @@ test("titles keep eve's label for unmapped tools and strip one leading verb for 
   assert.equal(titleFor({ name: "slack_read", label: "" }), "Reading conversation history");
   assert.equal(titleFor({ name: "slack_read", label: "Reading conversation history" }), "Reading conversation history");
   assert.equal(titleFor({ name: "web_search", label: "search the cat cafe menu" }), "Searching the web: the cat cafe menu");
-  assert.equal(titleFor({ name: "satellite_fetch", label: "Fetch rest.device/list" }), "Reaching a device from a Satellite: rest.device/list");
+  assert.equal(
+    titleFor({ name: "satellite_fetch", label: "Fetch rest.device/list" }),
+    "Reaching a device from a Satellite: rest.device/list",
+  );
   assert.equal(titleFor({ name: "read_file" }), "read file");
   assert.equal(titleFor({ name: "some_helper", kind: "agent", label: "Whatever eve called it" }), "Starting a helper");
 });
@@ -120,7 +123,10 @@ test("resultLine shows exit codes, prefers stderr on failure, and prefixes the d
 
 test("resultLine handles errors, plain text, other objects, and no output at all", () => {
   const base = { startedAt: at(0), endedAt: at(3) };
-  assert.equal(resultLine(call({ callId: "e1", state: "failed", ...base, error: { message: "boom\nwent the job" } })), "Failed in 3s: boom went the job");
+  assert.equal(
+    resultLine(call({ callId: "e1", state: "failed", ...base, error: { message: "boom\nwent the job" } })),
+    "Failed in 3s: boom went the job",
+  );
   assert.equal(resultLine(call({ callId: "e2", state: "failed", error: { message: "boom" } })), "Failed: boom");
   assert.equal(resultLine(call({ callId: "s1", ...base, output: "hello\n  wide   world" })), "Done in 3s: hello wide world");
   assert.equal(resultLine(call({ callId: "o1", ...base, output: { ok: true, count: 2 } })), 'Done in 3s: {"ok":true,"count":2}');
@@ -179,7 +185,10 @@ test("buildSteps orders model, reasoning, calls by start time, then the reply", 
       call({ callId: "nostart" }),
     ],
   });
-  assert.deepEqual(steps.map((s) => s.id), ["model", "reasoning", "early", "agent", "late", "nostart", "reply"]);
+  assert.deepEqual(
+    steps.map((s) => s.id),
+    ["model", "reasoning", "early", "agent", "late", "nostart", "reply"],
+  );
   assert.deepEqual(steps[0], { id: "model", title: "Model: some/model-1", status: "complete" });
   assert.equal(steps[1].title, "Reasoning");
   assert.equal(steps[1].status, "complete");
@@ -261,10 +270,7 @@ test("planMessage titles running, done, and failed turns with formatted duration
 });
 
 test("planMessage builds one plan block of task cards with rich-text details and output", () => {
-  const steps = [
-    step(1, { status: "in_progress", details: "the input\npreview", output: "still\nrunning" }),
-    step(2),
-  ];
+  const steps = [step(1, { status: "in_progress", details: "the input\npreview", output: "still\nrunning" }), step(2)];
   const { text, blocks } = planMessage(steps, { ms: 3000, running: true, failed: false });
   assert.equal(blocks.length, 1);
   const block = blocks[0] as { type: string; title: string; tasks: Record<string, any>[] };
@@ -296,8 +302,10 @@ test("planMessage caps shown rows at 30, with the dropped count first", () => {
   assert.equal(block.tasks[1].task_id, "s6");
   assert.equal(block.tasks.at(-1)?.task_id, "s35");
 
-  const exact = planMessage(Array.from({ length: 30 }, (_, i) => step(i + 1)), { ms: 1000, running: true, failed: false })
-    .blocks[0] as { tasks: Record<string, any>[] };
+  const exact = planMessage(
+    Array.from({ length: 30 }, (_, i) => step(i + 1)),
+    { ms: 1000, running: true, failed: false },
+  ).blocks[0] as { tasks: Record<string, any>[] };
   assert.equal(exact.tasks.length, 30);
   assert.equal(exact.tasks[0].task_id, "s1");
 });
@@ -354,7 +362,10 @@ test("a working row counts the tokens so far, and a finished one reads as it doe
   const working = planTitle(steps, { ms: 12_000, running: true, failed: false }, tokens);
   assert.equal(working, "2 steps · working · 12s · 12.3k in / 812 out so far / 81 tok/s");
   assert.ok(working.length <= 150);
-  assert.equal(planTitle(steps, { ms: 12_000, running: false, failed: false }, tokens), "2 steps · done in 12s · 12.3k in / 812 out / 81 tok/s");
+  assert.equal(
+    planTitle(steps, { ms: 12_000, running: false, failed: false }, tokens),
+    "2 steps · done in 12s · 12.3k in / 812 out / 81 tok/s",
+  );
 });
 
 test("a projection that can't be read costs the row its numbers, never the row", () => {
@@ -370,7 +381,11 @@ test("a projection that can't be read costs the row its numbers, never the row",
   assert.equal(warnings.length, 1);
   assert.match(String(warnings[0][0]), /model runs/);
   // No runs means no usage, so the row keeps its steps and simply goes without numbers.
-  const chunks = planChunks([{ id: "c1", title: "Running a command", status: "in_progress" }], { ms: 5000, running: true, failed: false }, turnTokens([]));
+  const chunks = planChunks(
+    [{ id: "c1", title: "Running a command", status: "in_progress" }],
+    { ms: 5000, running: true, failed: false },
+    turnTokens([]),
+  );
   assert.deepEqual(chunks, [
     { type: "plan_update", title: "1 step · working · 5s" },
     { type: "task_update", id: "c1", title: "Running a command", status: "in_progress" },
@@ -397,7 +412,14 @@ test("planChunks puts the title first, then one plain-text chunk row per step", 
   const chunks = planChunks(steps, { ms: 5000, running: true, failed: false });
   assert.deepEqual(chunks[0], { type: "plan_update", title: "4 steps · working · 5s" });
   assert.deepEqual(chunks[1], { type: "task_update", id: "model", title: "Model: test/model", status: "complete" });
-  assert.deepEqual(chunks[2], { type: "task_update", id: "c1", title: "Running a command", status: "in_progress", details: "df -h", output: "Done in 3s" });
+  assert.deepEqual(chunks[2], {
+    type: "task_update",
+    id: "c1",
+    title: "Running a command",
+    status: "in_progress",
+    details: "df -h",
+    output: "Done in 3s",
+  });
   // A chunk has no pending status: a queued row shows as in progress until it settles.
   assert.equal(chunks[3].status, "in_progress");
   assert.equal(chunks[4].status, "in_progress");
