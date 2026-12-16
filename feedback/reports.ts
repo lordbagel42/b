@@ -166,13 +166,22 @@ export const words = (text: string) =>
       ?.filter((w) => !STOP.has(w)) ?? [],
   );
 
-/** Reports whose title and summary share the most words with `query`, best first. */
+/**
+ * Reports whose title and summary are most like `query`, best first, scored from 0 to 1 (cosine similarity). Each word
+ * counts by how rare it is among `reports`, so words most of them use, such as a product's name, count for almost nothing.
+ */
 export function similar(reports: Report[], query: string, limit = 5): Array<{ report: Report; score: number }> {
   const wanted = words(query);
+  const docs = reports.map((report) => words(`${report.title} ${report.summary}`));
+  const weight = (w: string) => Math.log((reports.length + 1) / Math.max(1, docs.filter((have) => have.has(w)).length)) ** 2;
+  const norm = (set: Set<string>) => Math.sqrt([...set].reduce((sum, w) => sum + weight(w), 0));
+  const wantedNorm = norm(wanted);
   return reports
-    .map((report) => {
-      const have = words(`${report.title} ${report.summary}`);
-      return { report, score: [...wanted].filter((w) => have.has(w)).length };
+    .map((report, i) => {
+      const have = docs[i]!;
+      const shared = [...wanted].filter((w) => have.has(w)).reduce((sum, w) => sum + weight(w), 0);
+      const score = shared && shared / (wantedNorm * norm(have));
+      return { report, score: Math.round(score * 100) / 100 };
     })
     .filter((match) => match.score > 0)
     .sort((a, b) => b.score - a.score || b.report.id - a.report.id)

@@ -144,7 +144,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       others.filter((r) => r.product === report.product),
       `${report.title} ${report.summary}`,
     )
-      .filter((m) => m.score >= 3)
+      // Reworded copies of the same problem score 0.4 and up; different problems about the same feature stay under 0.3.
+      .filter((m) => m.score >= 0.35)
       .map(({ report: r }) => brief(r));
     console.log(`report #${report.id} filed by ${source}: ${report.product} ${report.kind}`);
     return json(res, 201, {
