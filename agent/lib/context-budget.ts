@@ -1,5 +1,7 @@
 import { textCompaction, type CompactionStrategy } from "eve/experimental/compaction";
 
+import { DEEPSEEK_MODEL_ID } from "./models.js";
+
 // Every chat is one session per person (a Slack DM routes by channel, WhatsApp by address) and a
 // worker is one long turn, so nothing ever ends the context; only compaction shrinks it. With
 // `compaction.threshold` a fraction of a 1M-token window, every model call carried up to ~500K
@@ -21,7 +23,7 @@ export function contextBudgetFromEnv(raw = process.env.B_CONTEXT_BUDGET_TOKENS):
 // The summary is written by DeepSeek V4.1 Flash, which the Token Pass covers, instead of whatever
 // model the turn is on (ultrafast would bill Fireworks for it). B_COMPACTION_MODEL sets it
 // (default DEFAULT_COMPACTION_MODEL); "off" or "" omits the option, so eve picks the turn's model.
-export const DEFAULT_COMPACTION_MODEL = "deepseek/deepseek-v4.1-flash";
+export const DEFAULT_COMPACTION_MODEL = DEEPSEEK_MODEL_ID;
 
 export function compactionModelFromEnv(raw = process.env.B_COMPACTION_MODEL): string | undefined {
   if (raw === undefined) return DEFAULT_COMPACTION_MODEL;
