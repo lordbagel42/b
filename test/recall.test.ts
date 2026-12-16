@@ -7,6 +7,9 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 
+// The stubbed runtime stands in for a packaged model.
+process.env.B_MEMORY_EMBEDDING = "bge";
+
 type StubConfig = {
   // BGE cosine per requested chunk, in order.
   bge?: number[];

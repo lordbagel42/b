@@ -1,5 +1,8 @@
 // The only embedding model memory recall uses, for every app: local, so no recall turn pays for an API call.
 async function runtime(): Promise<typeof import("../../scripts/bge-runtime.js")> {
+  // Only Vercel builds package the model (scripts/package-bge.mjs); elsewhere recall uses keywords unless
+  // asked, so tests never start a real ONNX worker from a cached download.
+  if (!process.env.VERCEL && process.env.B_MEMORY_EMBEDDING !== "bge") throw new Error("BGE is not packaged here");
   const { pathToFileURL } = await import("node:url");
   const dir = process.env.VERCEL ? "bge" : "node_modules/.cache/bge-base-v1.5";
   return import(pathToFileURL(`${process.cwd()}/${dir}/runtime.mjs`).href);
