@@ -107,7 +107,9 @@ export default defineDynamicSchedules({
     await started(occurrence.executionId, occurrence.name, display);
     // preparePayload only knows the label at creation, so the payload mirror is keyed by the unique
     // name here, where two routines with the same label can't overwrite each other.
-    await remember(occurrence.name, payload).catch((error) => console.error("routine payload mirror failed", error));
+    await remember(occurrence.name, payload, occurrence.displayName).catch((error) =>
+      console.error("routine payload mirror failed", error),
+    );
     console.log(
       `routine_run ${JSON.stringify({ routine: display, execution: occurrence.executionId, state: "started", kind: payload.ability ? "ability" : "turn" })}`,
     );

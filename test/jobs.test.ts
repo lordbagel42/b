@@ -82,6 +82,10 @@ const mirrored: string[] = [];
     mirrored.push(String(args[0]));
     return {};
   }
+  if (sql.startsWith("delete from b_routine where display")) {
+    mirrored.push(`-${String(args[0])}`);
+    return {};
+  }
   if (sql.startsWith("update b_routine_run")) {
     finished = args;
     return {};
@@ -189,8 +193,9 @@ const reply = { kind: "text", phase: "reply", value: "Lights on" };
 test("an owner routine's final reply is saved as a log line and never posted", async () => {
   const run = (await fireRun("plain", false))!;
   assert.equal(run.target.postReply, false);
-  // The payload mirror is keyed by eve's unique name, so two routines with one label stay apart.
-  assert.deepEqual(mirrored, ["lights--unique"]);
+  // The payload mirror is keyed by eve's unique name, so two routines with one label stay apart, and
+  // the row creation wrote under the label goes, so the routine isn't listed twice.
+  assert.deepEqual(mirrored, ["lights--unique", "-lights"]);
   await run.emit("content.completed", reply);
   await run.emit("turn.settled", { outcome: "completed" });
   assert.deepEqual(files, ["routines/lights/plain.md"]);

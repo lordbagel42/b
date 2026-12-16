@@ -35,15 +35,16 @@ const tables = () =>
 /**
  * Mirrors a routine's payload, because eve's schedule list returns none. Keyed by eve's unique name
  * once the routine has run; a routine that has never run is keyed by its label, the only name it has
- * at creation (lib/routines/routine-control.ts looks up both).
+ * at creation (lib/routines/routine-control.ts looks up both). A run passes the `label` too, so the
+ * creation-time row is dropped and the routine isn't listed twice.
  */
-export async function remember(display: string, payload: RoutinePayload) {
-  await (
-    await tables()
-  ).query(`insert into b_routine (display, payload) values ($1, $2) on conflict (display) do update set payload = $2, updated_at = now()`, [
-    display,
-    JSON.stringify(payload),
-  ]);
+export async function remember(display: string, payload: RoutinePayload, label?: string) {
+  const pool = await tables();
+  await pool.query(
+    `insert into b_routine (display, payload) values ($1, $2) on conflict (display) do update set payload = $2, updated_at = now()`,
+    [display, JSON.stringify(payload)],
+  );
+  if (label && label !== display) await pool.query(`delete from b_routine where display = $1`, [label]);
 }
 
 /** Records a fire once; a provider retry of the same occurrence is ignored. */
