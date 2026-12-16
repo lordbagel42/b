@@ -5,6 +5,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 import { db as open } from "./db.js";
+import { publicBase } from "./public-url.js";
 
 export const SOURCE_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 /** Events kept per source for peeking and for the catalog's list of event names. */
@@ -175,13 +176,6 @@ export function tokenMatches(name: string, nonce: string, given: string) {
   const a = Buffer.from(given);
   const b = Buffer.from(sourceToken(name, nonce));
   return a.length === b.length && timingSafeEqual(a, b);
-}
-
-export function publicBase() {
-  const { B_PUBLIC_URL, VERCEL_ENV, VERCEL_URL } = process.env;
-  return (
-    B_PUBLIC_URL || (VERCEL_ENV === "production" ? "https://b.raygen.dev" : VERCEL_URL ? `https://${VERCEL_URL}` : "https://b.raygen.dev")
-  );
 }
 
 export const ingestUrl = (name: string) => `${publicBase()}/eve/v1/sources/${name}`;

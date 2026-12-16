@@ -2,6 +2,7 @@ import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { ownerApproval } from "../lib/owner.js";
+import { pageUrl } from "../lib/public-url.js";
 
 // Every argument is required: DeepSeek leaves optional fields out.
 const credentials = defineTool({
@@ -107,8 +108,7 @@ const credentials = defineTool({
       once: true,
       hours: 24,
     });
-    const base = process.env.B_PUBLIC_URL ?? "https://b.raygen.dev";
-    const url = `${base}/eve/v1/p/${id}`;
+    const url = pageUrl(id);
     // Posted here by the tool, with a pending line that's edited when the page is saved, replaced, or
     // expires, so your owner sees its state in the message itself.
     const { currentChat } = await import("../lib/outbound.js");

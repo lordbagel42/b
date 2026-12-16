@@ -12,6 +12,7 @@ import {
   type DisplayStep,
   type Selection,
 } from "./live-display.js";
+import { pageUrl } from "./public-url.js";
 
 export type PageApp = {
   type: "app";
@@ -251,7 +252,7 @@ export async function createPage(p: {
 
 export async function publishApp(sessionId: string, auth: unknown, title: string, app: PageApp, hours: number) {
   const id = await createPage({ sessionId, auth, title, elements: [app], once: false, hours });
-  return { id, url: `${process.env.B_PUBLIC_URL ?? "https://b.raygen.dev"}/eve/v1/p/${id}` };
+  return { id, url: pageUrl(id) };
 }
 
 export async function getPage(id: string) {

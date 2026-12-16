@@ -8,6 +8,7 @@ import { applyEdits, editInput } from "../lib/memory-edit";
 import * as repo from "../lib/memory-repo";
 import { rememberPersonName } from "../lib/slack-mentions";
 import { isOwner } from "../lib/owner";
+import { publicBase } from "../lib/public-url.js";
 import { onlyText, saidIn, textOf } from "../lib/said";
 import { MAX_CHARS, guardSql } from "../lib/sql-guard";
 import * as transcripts from "../lib/transcripts";
@@ -134,7 +135,7 @@ async function learn(ctx: {
   if (!usedConnection && !correctable) return;
   const { enqueue } = await import("../lib/learn-queue");
   await enqueue(ctx.operationId, now, correctable ? previous : null);
-  await fetch(`${process.env.B_PUBLIC_URL ?? "https://b.raygen.dev"}/eve/v1/learn`, {
+  await fetch(`${publicBase()}/eve/v1/learn`, {
     method: "POST",
     signal: AbortSignal.timeout(2_000),
   }).catch(
