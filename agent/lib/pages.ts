@@ -317,6 +317,11 @@ export async function closePage(id: string, sessionId?: string) {
   return (r.rowCount ?? 0) > 0;
 }
 
+/** Takes a page a tap just closed back to open, when that tap never reached its conversation. */
+export async function reopenPage(id: string) {
+  await (await db()).query(`update b_page set closed_at = null where id = $1 and expires_at > now()`, [id]);
+}
+
 /** Stamps closed_at on pages past their deadline, so a stale row says why it stopped taking taps. */
 export async function closeExpiredPages() {
   const r = await (await db()).query(`update b_page set closed_at = expires_at where closed_at is null and expires_at <= now()`);

@@ -12,6 +12,7 @@ import {
   isOpen,
   lookupResult,
   recordTap,
+  reopenPage,
   startLookup,
   submitDisplay,
   type Page,
@@ -400,7 +401,16 @@ export default defineChannel({
           `[someone tapped the "${button.label}" button (id "${button.id}") on your page "${page.title}" (page ${page.id})]${detail}`,
           { auth: page.auth as never },
         );
-      } catch {
+      } catch (error) {
+        // Only a conversation that is gone for good ends the page. Anything else is a failed send:
+        // a one-shot page opens again, so the tap can be repeated instead of being lost.
+        const { sessionGone } = await import("../lib/session-gone.js");
+        if (!sessionGone(error)) {
+          console.error("page tap delivery failed", page.id, error);
+          if (page.once) await reopenPage(page.id).catch((e) => console.error("page reopen failed", page.id, e));
+          const kept = saved.length ? `Saved ${saved.join(", ")}, but b` : "b";
+          return html(page, `<p class="muted">${kept} couldn't be reached just now. Tap again in a minute.</p>${pageBody(page)}`, 503);
+        }
         if (saved.length) {
           const { resolveNotice } = await import("../lib/credential-notice.js");
           await resolveNotice(page.id, "saved");
