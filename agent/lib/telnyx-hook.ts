@@ -2,8 +2,8 @@
 // WhatsApp. This module never replies by SMS and never starts a chat session. The WhatsApp and
 // database imports stay lazy inside forwardToOwnerWhatsApp, so importing this file is cheap and
 // opens nothing.
-import { timingSafeEqual } from "node:crypto";
 
+import { secretEquals } from "./owner.js";
 import { verifyTelnyx } from "./telnyx.js";
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -90,10 +90,7 @@ export function hookTokenMatches(request: Request, expected: string | undefined 
       return false;
     }
   }
-  if (!given) return false;
-  const a = Buffer.from(given);
-  const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
+  return secretEquals(given, expected);
 }
 
 /** Forwards one summary to the owner's WhatsApp chat, which they must have opened by messaging b first. */
@@ -139,7 +136,8 @@ export async function handleTelnyxHook(request: Request, deps: HookDeps = {}): P
 
   const summary = telnyxSummary(parsed);
   // The event type alone, never the text: this line is what proves a delivery in the logs.
-  const type = isRecord(parsed) && isRecord(parsed.data) && typeof parsed.data.event_type === "string" ? parsed.data.event_type : "unknown event";
+  const type =
+    isRecord(parsed) && isRecord(parsed.data) && typeof parsed.data.event_type === "string" ? parsed.data.event_type : "unknown event";
   try {
     await (deps.forward ?? forwardToOwnerWhatsApp)(summary);
     console.info("telnyx forward sent", { type, chars: summary.length });

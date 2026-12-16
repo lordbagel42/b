@@ -30,13 +30,17 @@ export function delegateAuth(via: Delegate, device?: "speaker" | "phone") {
   return { ...auth, attributes: { ...attributes, via, ...(device && { device }) } };
 }
 
-// Constant-time check of a shared secret from env against `Authorization: Bearer …`.
-export function bearerMatches(request: Request, secret: string | undefined, fallback?: string | null) {
-  const given = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || fallback || "";
-  if (!secret || !given) return false;
+/** Constant-time comparison of a secret someone sent with the one b holds. Empty on either side never matches. */
+export function secretEquals(given: string | null | undefined, expected: string | null | undefined) {
+  if (!given || !expected) return false;
   const a = Buffer.from(given);
-  const b = Buffer.from(secret);
+  const b = Buffer.from(expected);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+// A shared secret from env against `Authorization: Bearer …`.
+export function bearerMatches(request: Request, secret: string | undefined, fallback?: string | null) {
+  return secretEquals(request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || fallback, secret);
 }
 
 // The owner's own handles on each Photon platform: their WhatsApp number in E.164, such as
