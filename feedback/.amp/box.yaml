@@ -1,0 +1,6 @@
+# Dependency-free: Node runs the TypeScript and SQLite directly, so there is nothing to build.
+source: false
+artifacts: [package.json, AGENTS.md, server.ts, oauth.ts, reports.ts, ui.ts]
+services:
+  web:
+    command: node server.ts
