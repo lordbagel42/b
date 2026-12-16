@@ -81,12 +81,13 @@ function viewForTurn(turnId = TURN): SessionView {
 type Sent = { op: string; body: Record<string, any> };
 
 /** A stub Slack that records every call and hands out a new ts for each message it opens. */
-function harness(rejectAppend = false, dm?: { via?: string }) {
+function harness(rejectAppend = false, dm?: { via?: string }, failing: string[] = []) {
   const sent: Sent[] = [];
   let messages = 0;
   const request = async (op: string, body: unknown) => {
     sent.push({ op, body: body as Record<string, any> });
     if (rejectAppend && op === "chat.appendStream") throw new Error("rate limited");
+    if (failing.includes(op)) throw new Error(`${op} refused`);
     if (op === "chat.startStream" || op === "chat.postMessage") {
       messages += 1;
       return { ok: true, ts: `1700000000.0002${messages}` };
@@ -291,6 +292,18 @@ test("a reply that arrives without deltas still lands in the step message", asyn
   assert.match(JSON.stringify(stops[0]!.body.chunks ?? stops[0]!.body), /disk is fine/);
   assert.equal(run.opened().length, 1);
   assert.equal(run.nexts(), before, "eve posts nothing of its own: the reply is already in the message");
+});
+
+test("a streamed reply Slack won't finish or rewrite is dropped and handed to eve, not left half written", async () => {
+  const run = harness(false, undefined, ["chat.stopStream", "chat.update"]);
+  await run.fire("model.settled", {});
+  const before = run.nexts();
+  await run.fire("content.completed", { partId: "p-reply", kind: "text", value: "df says the disk is fine.", phase: "reply" });
+  assert.deepEqual(
+    run.sent.filter((one) => one.op === "chat.delete").map((one) => one.body.ts),
+    ["1700000000.00021"],
+  );
+  assert.equal(run.nexts(), before + 1, "eve posts the reply, or its own notice that it could not");
 });
 
 test("a model event after the reply went out opens nothing new", async () => {

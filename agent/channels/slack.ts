@@ -273,7 +273,7 @@ export async function accept(ctx: SlackInboundMessageContext, message: SlackMess
       const delivery = await ctx.end({ reason: leave ? "owner left the thread" : "owner reset" });
       await delivery.result();
     } catch (error) {
-      if (!(error instanceof SessionNotActiveError)) throw error;
+      if (!SessionNotActiveError.is(error)) throw error;
     }
     await ctx.thread.post(
       leave
@@ -382,8 +382,6 @@ function forEve<T extends { data: { kind: string; value?: unknown } }>(event: T)
   if (event.data.kind !== "text" || typeof value !== "string") return event;
   return { ...event, data: { ...event.data, value: slackLinks(mentioned(value)) } } as T;
 }
-
-const slackCall = callSlack;
 
 // The turn's steps (lib/steps-card.ts), in the two shapes Slack takes them: `plan_update` and
 // `task_update` chunks for a stream that opened in chunks mode, and a plan block for a message that
@@ -612,10 +610,7 @@ export const nativeStreaming = defineSlackRenderer({
   // "Thinking..." writes stack. turn.started shows it moments later, so skip the one on receipt.
   received() {},
   events: {
-    // eve re-sends the status at every model call to keep it from expiring, and it forces the re-send
-    // whenever its in-memory "turn just started" mark is gone, which happens because each workflow step
-    // rebuilds the channel state. threadStatus may not be saved yet either, since eve writes the status
-    // in the background. So record the turn's start in state ourselves and refresh at most every 90s.
+    // Records when the turn started, which model.started below reads to pace status refreshes.
     async "turn.started"(event, ctx, next) {
       const state = ctx.channel.state as StreamState;
       state.statusShownAt = Date.now();
@@ -711,7 +706,7 @@ export const nativeStreaming = defineSlackRenderer({
       stream.raw = `${stream.raw ?? stream.text}${delta}`;
       stream.text = stableSlackText(mentioned(stream.raw.replace(/<@?[A-Za-z0-9._-]{0,80}$/, "")));
       if (!state.bStreamOff && !stream.appendFailed && !stream.replaceNarration && slack.channelId && !NOTHING_OPEN.test(stream.text)) {
-        const call = (op: string, body: unknown) => slackCall((o, b) => slack.request(o, b), op, body);
+        const call = (op: string, body: unknown) => callSlack(slack.request, op, body);
         const sendStarted = Date.now();
         try {
           if (!stream.ts && readyToStream(stream.text)) {
@@ -764,7 +759,8 @@ export const nativeStreaming = defineSlackRenderer({
             stream.sent = stream.text.length;
             stream.lastAt = Date.now();
           }
-        } catch {
+        } catch (error) {
+          console.warn("[reply] streaming a reply failed", error);
           // This workspace or conversation can't stream; replies post whole for the rest of the session.
           if (!stream.ts) {
             markReply(state.replyClock, sendStarted, false);
@@ -880,13 +876,14 @@ export const nativeStreaming = defineSlackRenderer({
         const plan = state.bAck?.turnId === turnId ? undefined : stepPlan(ctx, turnId, true);
         const sendStarted = Date.now();
         try {
-          await slackCall((op, body) => slack.request(op, body), "chat.update", {
+          await callSlack(slack.request, "chat.update", {
             channel: slack.channelId,
             ts: stream.ts,
             ...finishedReplyBody({ text, plan }),
           });
           markReply(state.replyClock, sendStarted, true);
-        } catch {
+        } catch (error) {
+          console.warn("[reply] couldn't write the finished reply in place; handing it to eve", error);
           // Too long for one message: drop the partial and let eve post it (as a snippet if needed).
           await slack.request("chat.delete", { channel: slack.channelId, ts: stream.ts }).catch(() => undefined);
           return next(forEve(event));
@@ -910,18 +907,27 @@ export const nativeStreaming = defineSlackRenderer({
         });
         if (rewrite) {
           // One of these alone: Slack refuses `text` and `markdown_text` together (markdown_text_conflict).
-          await slackCall((op, body) => slack.request(op, body), "chat.update", {
+          await callSlack(slack.request, "chat.update", {
             channel: slack.channelId,
             ts: stream.ts,
             markdown_text: text,
           });
         }
         markReply(state.replyClock, sendStarted, true);
-      } catch {
-        await slackCall((op, body) => slack.request(op, body), "chat.update", { channel: slack.channelId, ts: stream.ts, text }).then(
-          () => markReply(state.replyClock, sendStarted, true),
-          () => markReply(state.replyClock, sendStarted, false),
-        );
+      } catch (error) {
+        console.warn("[reply] couldn't finish the streamed reply; rewriting it whole", error);
+        try {
+          await callSlack(slack.request, "chat.update", { channel: slack.channelId, ts: stream.ts, text });
+          markReply(state.replyClock, sendStarted, true);
+        } catch (failure) {
+          // The message can't be finished in place, so the person would keep half a reply and nobody
+          // would know. Drop the partial and let eve post the reply, as the non-streaming path does;
+          // if that fails too, eve says the reply couldn't be delivered.
+          console.error("[reply] couldn't rewrite the streamed reply; handing it to eve", failure);
+          markReply(state.replyClock, sendStarted, false);
+          await slack.request("chat.delete", { channel: slack.channelId, ts: stream.ts }).catch(() => undefined);
+          return next(forEve(event));
+        }
       }
     },
     async "turn.settled"(event, ctx, next) {
