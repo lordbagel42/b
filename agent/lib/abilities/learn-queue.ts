@@ -65,8 +65,9 @@ export async function queueTurn(ctx: {
   const caller = ctx.session.auth.current;
   // Imported here: the queue's workers (the /learn route, the sweep) need none of eve.
   const { isScheduleAuth } = await import("eve/schedules");
+  const { isOwnRun } = await import("../caller.js");
   if (!caller || isScheduleAuth(caller) || !isOwner(caller) || ctx.session.auth.steeredBy?.length) return;
-  if (["worker", "worker-report", "events", "eval"].includes(String(caller.attributes.via))) return;
+  if (["worker", "worker-report", "events", "eval"].includes(String(caller.attributes.via)) || isOwnRun(caller)) return;
   const messages = ctx.messages as Message[];
   const start = turnStart(messages, ctx.turn);
   const { turnOf, rememberPhrase } = await import("./learn.js");
