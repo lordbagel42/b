@@ -1,11 +1,4 @@
-import type { Chunk } from "./relevant.js";
-
-// Schedules and workers retain their OpenAI query cache.
-export function memoryMode(app?: string) {
-  if (!app || !["slack", "voice", "sms", "whatsapp", "imessage", "mcp"].includes(app)) return "openai";
-  return process.env.B_MEMORY_EMBEDDING ?? (process.env.VERCEL ? "bge" : "openai");
-}
-
+// The only embedding model memory recall uses, for every app: local, so no recall turn pays for an API call.
 async function runtime(): Promise<typeof import("../../scripts/bge-runtime.js")> {
   const { pathToFileURL } = await import("node:url");
   const dir = process.env.VERCEL ? "bge" : "node_modules/.cache/bge-base-v1.5";
@@ -13,11 +6,11 @@ async function runtime(): Promise<typeof import("../../scripts/bge-runtime.js")>
 }
 
 // Importing the runtime starts one worker per instance. Never wait for model loading on a turn.
-export function warmBge(mode: string) {
-  if (mode === "bge") void runtime().catch(() => undefined);
+export function warmBge() {
+  void runtime().catch(() => undefined);
 }
 
-// Version the table with the model. Identical chunk IDs in the OpenAI table are not compatible.
+// Version the table with the model. Identical chunk IDs in the old OpenAI table (memory_chunk) are not compatible.
 const schema = `create extension if not exists vector;
   create table if not exists memory_bge_base_v15 (id text primary key, embedding vector(768) not null)`;
 
@@ -87,7 +80,6 @@ export async function localScores(query: string, ids: string[], passages: string
 
 /** Indexes every recallable note chunk BGE hasn't embedded yet, for up to `budgetMs`. Run by agent/schedules/bge-index.ts. */
 export async function indexNotes(budgetMs: number) {
-  if (memoryMode("slack") !== "bge") return;
   const startedAt = Date.now();
   const worker = await runtime();
   while (!worker.ready && Date.now() - startedAt < 60_000) await new Promise((resolve) => setTimeout(resolve, 200));
@@ -98,17 +90,4 @@ export async function indexNotes(budgetMs: number) {
   const entries = await noteEntries(await repo.readListed(files));
   const { missing, inserted } = await backfill(entries, startedAt + budgetMs);
   console.log("memory_bge_index " + JSON.stringify({ chunks: entries.length, missing, inserted, ms: Date.now() - startedAt }));
-}
-
-// Log only agreement, not queries, paths or snippets. Agreement isn't a relevance label.
-export function comparePicks(baseline: Chunk[], local: Chunk[], ms: number, confident: boolean) {
-  console.log("memory_bge", {
-    ms,
-    confident,
-    baseline: baseline.length,
-    local: local.length,
-    sameFirst: baseline.length && local.length ? baseline[0] === local[0] : null,
-    overlap: local.filter((chunk) => baseline.includes(chunk)).length,
-    retainedFirst: baseline.length ? local.slice(0, 3).includes(baseline[0]) : null,
-  });
 }

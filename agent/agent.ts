@@ -3,7 +3,7 @@ import { defineDynamic } from "eve/models";
 import { isScheduleAuth } from "eve/schedules";
 
 import { warmSoul } from "./instructions/soul.js";
-import { memoryMode, warmBge } from "./lib/bge.js";
+import { warmBge } from "./lib/bge.js";
 import { contextBudget } from "./lib/context-budget.js";
 import { fireworksCacheProviderOptions } from "./lib/fireworks-cache.js";
 import { createUltrafastFallbackModel } from "./lib/model-fallback.js";
@@ -20,7 +20,7 @@ import {
   ultrafastSwitch,
 } from "./lib/model-selection.js";
 import { isOwner } from "./lib/owner.js";
-import { isThanks, prestartQueryEmbedding } from "./lib/recall.js";
+import { isThanks } from "./lib/recall.js";
 import { turnText } from "./lib/said.js";
 import { offsetMs, setWorkload } from "./lib/turn-clock.js";
 
@@ -182,7 +182,8 @@ export default defineAgent({
     // landing in the gap before the first model call (a trace shows a 187 ms read at +1.9 s, after
     // recall was done). A warm turn returns the cached text and makes no request at all.
     void warmSoul().catch(() => undefined);
-    // The turn clock ends at the first model call. Don't re-embed on every tool step.
+    // The turn clock ends at the first model call, so this runs once per turn, not on every tool step.
+    // Starting the local BGE worker now lets it load while the turn is set up, before recall needs it.
     const caller = ctx.session.auth.current;
     if (
       at !== undefined &&
@@ -193,9 +194,7 @@ export default defineAgent({
     ) {
       const said = turnText(ctx.turn.input);
       if (said && !isThanks(said)) {
-        const mode = memoryMode(String(caller.attributes.via ?? caller.authenticator));
-        warmBge(mode);
-        prestartQueryEmbedding(`${ctx.session.id}:${ctx.turn.id}`, said, caller.authenticator === "slack" && !caller.attributes.via);
+        warmBge();
       }
     }
     const messages = await ctx.messages();

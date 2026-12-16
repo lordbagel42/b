@@ -4,8 +4,8 @@ import { createRequire, stripTypeScriptTypes } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const mode = process.env.B_MEMORY_EMBEDDING ?? (process.env.VERCEL ? "bge" : "openai");
-if (mode === "bge") await packageBge();
+// Recall uses only BGE, so every Vercel build ships it. Local builds skip the download unless asked.
+if (process.env.VERCEL || process.env.B_MEMORY_EMBEDDING === "bge") await packageBge();
 
 async function packageBge() {
   const stage = resolve("node_modules/.cache/bge-base-v1.5");

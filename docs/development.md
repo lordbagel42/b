@@ -51,7 +51,7 @@ Most modules bootstrap their own schema through [db.ts](../agent/lib/db.ts), onc
 
 | State | Tables | Source under `agent/` |
 | --- | --- | --- |
-| Conversations and memory | `b_transcript`, `memory_chunk`, `journal_flush`, `b_dream_progress` | `lib/transcripts.ts`, `recall.ts`, `journal.ts`, `dream-progress.ts` |
+| Conversations and memory | `b_transcript`, `memory_bge_base_v15`, `journal_flush`, `b_dream_progress` | `lib/transcripts.ts`, `bge.ts`, `journal.ts`, `dream-progress.ts` |
 | Shortcuts and learning | `ability_phrase`, `ability_run`, `b_learn` | `lib/abilities.ts`, `learn-queue.ts`; procedures and notes themselves live in Git |
 | Async work | `b_worker`, `b_worker_step`, `b_worker_input`, `b_worker_report`; `b_routine`, `b_routine_run`, `b_routine_pause`, `b_routine_action` | `lib/workers.ts`, `routines.ts`; Eve owns sessions and schedule execution |
 | Calls | `b_call_end`, `b_unsent_promise`, `b_phone_opening` | `lib/call-ends.ts` |

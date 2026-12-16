@@ -2,8 +2,8 @@ import { defineMemory, defineMemoryProvider } from "eve/memory";
 import { isScheduleAuth } from "eve/schedules";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
-import { memoryMode, warmBge } from "../lib/bge";
-import type { Gathered, PastSearch, QueryEmbedding, RecallPhases } from "../lib/recall";
+import { warmBge } from "../lib/bge";
+import type { Gathered, PastSearch, RecallPhases } from "../lib/recall";
 import { applyEdits, editInput } from "../lib/memory-edit";
 import * as repo from "../lib/memory-repo";
 import { rememberPersonName } from "../lib/slack-mentions";
@@ -192,16 +192,14 @@ async function relevantNotes(
   files: { path: string; sha: string }[],
   excludeSession: string,
   signal: AbortSignal,
-  opts: { queryEmbedding?: QueryEmbedding; pastSearch?: PastSearch; phases?: RecallPhases; app?: string },
+  opts: { pastSearch?: PastSearch; phases?: RecallPhases },
 ) {
   const { recallable, gatherFor } = await import("../lib/recall");
   const searchable = files.filter((file) => recallable(file.path));
   const notes = await timedPhase(opts.phases, "folderRead", () => repo.readListed(searchable, signal));
   return gatherFor(said, notes, {
     excludeSession,
-    app: opts.app,
     signal,
-    queryEmbedding: opts.queryEmbedding,
     pastSearch: opts.pastSearch,
     // eligible shortcuts were checked before listing
     phraseLookup: Promise.resolve(null),
@@ -231,20 +229,13 @@ async function spoken(
   filesPromise: Promise<Files>,
   excludeSession: string,
   signal: AbortSignal,
-  opts: { app?: string; privateApp?: string; turn?: string; phases?: RecallPhases },
+  opts: { privateApp?: string; phases?: RecallPhases },
 ): Promise<Spoken> {
-  const { bounded, startQueryEmbedding, startPastSearch, recallDepth } = await import("../lib/recall");
+  const { bounded, startPastSearch, recallDepth } = await import("../lib/recall");
   // Leave room for keyword results when optional network work runs out of time.
   const optional = AbortSignal.any([signal, AbortSignal.timeout(opts.privateApp === "voice" ? 550 : 4_000)]);
-  const mode = memoryMode(opts.app);
-  warmBge(mode);
-  // Only background turns (scheduled: no app; routines) repeat their text, so only they use the query cache.
-  // The OpenAI shadow can finish after the foreground recall budget expires.
-  const queryEmbedding = startQueryEmbedding(said, mode === "bge" ? AbortSignal.timeout(2500) : optional, opts.phases, {
-    cache: opts.app === undefined || opts.app === "routine",
-    slack: opts.app === "slack",
-    turn: opts.turn,
-  });
+  // Every app's recall uses the local BGE model; start its worker while the notes are listed and read.
+  warmBge();
   // Past conversations need only the words, so they run while the notes are listed and read.
   const pastSearch = startPastSearch(said, excludeSession, optional, opts.phases);
   const privateApp = opts.privateApp;
@@ -257,10 +248,9 @@ async function spoken(
       : null;
   const files = await bounded(filesPromise, signal);
   const [notes, carried, version] = await Promise.all([
-    bounded(
-      relevantNotes(said, files, excludeSession, optional, { queryEmbedding, pastSearch, phases: opts.phases, app: opts.app }),
-      signal,
-    ).catch((error) => ({ error: (error as Error).message })),
+    bounded(relevantNotes(said, files, excludeSession, optional, { pastSearch, phases: opts.phases }), signal).catch((error) => ({
+      error: (error as Error).message,
+    })),
     carriedPromise,
     notesVersion(files),
   ]);
@@ -329,7 +319,7 @@ export async function recallAhead(app: string, said: string, privately: boolean)
       const { recallBudget, skipRecall, startPhraseLookup } = await import("../lib/recall");
       if (await skipRecall(said, () => startPhraseLookup(said))) return null;
       const signal = AbortSignal.timeout(recallBudget(app));
-      return spoken(said, repo.listFiles(signal), "", signal, { app, privateApp: privately ? app : undefined });
+      return spoken(said, repo.listFiles(signal), "", signal, { privateApp: privately ? app : undefined });
     })().catch(() => null);
     aheadRuns.set(key, run);
     const cache = await aheadCache();
@@ -516,8 +506,7 @@ async function recall(
     const filesPromise = timedPhase(phases, "listFiles", () => repo.listFiles(signal));
     filesPromise.catch(() => {});
     const optional = AbortSignal.any([signal, AbortSignal.timeout(privateApp === "voice" ? 550 : 4_000)]);
-    const fresh = (): Promise<Spoken> =>
-      spoken(said, filesPromise, sessionId, signal, { app, privateApp, turn: turnId && `${sessionId}:${turnId}`, phases });
+    const fresh = (): Promise<Spoken> => spoken(said, filesPromise, sessionId, signal, { privateApp, phases });
     const ahead = await aheadPromise;
     if (ahead && !ahead.alone) phases.aheadPending = 1;
     const own = ahead?.alone ? undefined : fresh();
@@ -610,7 +599,7 @@ async function recall(
   } finally {
     markRecallEnd(sessionId, turnId);
     // One line per turn so a later observability run can attribute the phases. Phases overlap
-    // (the embedding and phrase lookup run during the reads), so they need not sum to totalMs.
+    // (the past search and phrase lookup run during the reads), so they need not sum to totalMs.
     // Logged even when a phase above failed or timed out; a logging failure never breaks a turn.
     try {
       console.log("memory_recall " + JSON.stringify({ totalMs: Date.now() - startedAt, phases }));

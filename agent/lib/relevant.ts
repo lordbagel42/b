@@ -3,7 +3,7 @@
 // way; without it, a note b wrote ("strip light means light.h612d") sat in a file b never opened
 // and every call started from scratch.
 //
-// This file is the keyword half: BM25 over note chunks. lib/recall.ts adds embeddings and past
+// This file is the keyword half: BM25 over note chunks. lib/recall.ts adds BGE embeddings and past
 // conversations. A chunk is one line of a note (b writes notes as bullets) carrying its file and
 // nearest heading, so a snippet makes sense on its own; a very long line splits at sentences.
 

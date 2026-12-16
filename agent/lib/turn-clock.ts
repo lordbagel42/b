@@ -21,7 +21,6 @@ const MAX_MARKS_PER_TURN = 6;
 type TurnClock = {
   startedAt: number;
   workload?: string;
-  embedding?: { query: string; startedAt: number; promise: Promise<number[]>; phases: Record<string, number> };
   recallStart?: number;
   recallEnd?: number;
   marks?: Record<string, number>;
