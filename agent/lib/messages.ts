@@ -11,7 +11,8 @@ export type Direction = "in" | "out";
 
 const MAX_TEXT = 400;
 
-const db = () =>
+/** The pool with the message log in place. */
+export const messagesDb = () =>
   open(
     "messages",
     `create table if not exists b_message (
@@ -31,7 +32,7 @@ export async function logMessage(m: { dir: Direction; channel: string; who?: str
   if (!text) return;
   try {
     await (
-      await db()
+      await messagesDb()
     ).query(`insert into b_message (dir, channel, who, text) values ($1, $2, $3, $4)`, [
       m.dir,
       m.channel.slice(0, 40),

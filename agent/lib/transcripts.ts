@@ -1,57 +1,34 @@
 // Every finished turn, stored in Postgres so b can search what was actually said
-// and the nightly dream can check notes against the source.
+// and the dream can check notes against the source.
 
-import type { Pool } from "pg";
-
+import { db as open } from "./db.js";
 import { LOG_TABLES, runReadOnly } from "./sql-guard.js";
 
-let pool: Promise<Pool> | undefined;
-
-async function db() {
-  pool ??= (async () => {
-    const { default: pg } = await import("pg");
-    const connectionString = process.env.POSTGRES_URL;
-    if (!connectionString) throw new Error("Transcripts aren't configured (POSTGRES_URL is missing).");
-    const client = new pg.Pool({ connectionString, max: 3, idleTimeoutMillis: 5_000 });
-    // Neon closes idle connections; without a listener that error would crash the function.
-    client.on("error", (error) => console.error("transcripts pool error", error));
-    // The advisory lock stops two cold starts from racing to create the table.
-    await client.query(`
-      SELECT pg_advisory_xact_lock(hashtext('b_transcript'));
-      CREATE TABLE IF NOT EXISTS b_transcript (
-        id bigserial PRIMARY KEY,
-        operation_id text NOT NULL,
-        position int NOT NULL,
-        session_id text NOT NULL,
-        place text,
-        author text,
-        role text NOT NULL,
-        text text NOT NULL,
-        created_at timestamptz NOT NULL DEFAULT now(),
-        search tsvector GENERATED ALWAYS AS (to_tsvector('english', text)) STORED,
-        UNIQUE (operation_id, position)
-      );
-      CREATE INDEX IF NOT EXISTS b_transcript_search ON b_transcript USING gin (search);
-      CREATE INDEX IF NOT EXISTS b_transcript_created ON b_transcript (created_at);
-      CREATE INDEX IF NOT EXISTS b_transcript_session ON b_transcript (session_id, id);
-      -- Which app a line came from (slack, imessage, whatsapp, voice, ...), so b can find
-      -- "our iMessage conversation". Older rows take it from the session's speaker.
-      ALTER TABLE b_transcript ADD COLUMN IF NOT EXISTS app text;
-      UPDATE b_transcript t SET app = s.app
-        FROM (SELECT session_id, min(split_part(author, ':', 1)) AS app FROM b_transcript
-              WHERE role = 'user' AND author LIKE '%:%' GROUP BY session_id) s
-        WHERE t.app IS NULL AND t.session_id = s.session_id;
-    `).catch(async (error) => {
-      await client.end().catch(() => {});
-      throw error;
-    });
-    return client;
-  })().catch((error) => {
-    pool = undefined;
-    throw error;
-  });
-  return pool;
-}
+// The advisory lock stops two cold starts from racing to create the table. `app` is which app a line
+// came from (slack, imessage, whatsapp, voice, ...), so b can find "our iMessage conversation".
+const db = () =>
+  open(
+    "transcripts",
+    `SELECT pg_advisory_xact_lock(hashtext('b_transcript'));
+     CREATE TABLE IF NOT EXISTS b_transcript (
+       id bigserial PRIMARY KEY,
+       operation_id text NOT NULL,
+       position int NOT NULL,
+       session_id text NOT NULL,
+       place text,
+       author text,
+       role text NOT NULL,
+       text text NOT NULL,
+       created_at timestamptz NOT NULL DEFAULT now(),
+       search tsvector GENERATED ALWAYS AS (to_tsvector('english', text)) STORED,
+       app text,
+       UNIQUE (operation_id, position)
+     );
+     CREATE INDEX IF NOT EXISTS b_transcript_search ON b_transcript USING gin (search);
+     CREATE INDEX IF NOT EXISTS b_transcript_created ON b_transcript (created_at);
+     CREATE INDEX IF NOT EXISTS b_transcript_session ON b_transcript (session_id, id);
+     ALTER TABLE b_transcript ADD COLUMN IF NOT EXISTS app text;`,
+  );
 
 export type TranscriptLine = { role: string; text: string; author?: string };
 
@@ -65,7 +42,16 @@ export async function saveTurn(
   const client = await db();
   const values: unknown[] = [];
   const rows = turn.lines.map((line, position) => {
-    values.push(turn.operationId, position, turn.sessionId, turn.place ?? null, turn.app ?? null, line.author ?? null, line.role, line.text);
+    values.push(
+      turn.operationId,
+      position,
+      turn.sessionId,
+      turn.place ?? null,
+      turn.app ?? null,
+      line.author ?? null,
+      line.role,
+      line.text,
+    );
     const n = values.length;
     return `(${Array.from({ length: 8 }, (_, i) => `$${n - 7 + i}`).join(", ")})`;
   });
@@ -100,10 +86,7 @@ function hit(row: Record<string, unknown>): TranscriptHit {
 
 // Keyword search ranked by relevance, newest first on ties. Accepts web-style queries: "exact phrase", or, -word.
 // When no line has every word, it falls back to lines with any of them, so a long query still finds something.
-export async function search(
-  query: { text: string; app?: string; since?: string; until?: string; limit: number },
-  signal?: AbortSignal,
-) {
+export async function search(query: { text: string; app?: string; since?: string; until?: string; limit: number }, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const client = await db();
   const run = async (text: string) =>

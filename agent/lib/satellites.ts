@@ -28,7 +28,8 @@ export interface Satellite {
   createdAt: Date;
 }
 
-const db = () =>
+/** The pool with the Satellite tables in place. Other modules that read them open it through here. */
+export const satellitesDb = () =>
   open(
     "satellites",
     `create table if not exists satellite (
@@ -109,7 +110,7 @@ export function slug(name: string) {
 
 /** Records a pairing request from a new Satellite. Returns null when too many requests are pending. */
 export async function requestPairing(input: { name: string; secret: string; info: SatelliteInfo }) {
-  const pool = await db();
+  const pool = await satellitesDb();
   await pool.query(
     `update satellite set status = 'declined' where status = 'pending' and created_at < now() - interval '${PAIRING_TTL_MS / 1000} seconds'`,
   );
@@ -125,7 +126,7 @@ export async function requestPairing(input: { name: string; secret: string; info
 }
 
 export async function getSatellite(idOrName: string) {
-  const pool = await db();
+  const pool = await satellitesDb();
   const r = await pool.query(
     `select * from satellite where id = $1 or (name = $1 and status = 'paired') order by created_at desc limit 1`,
     [idOrName],
@@ -134,13 +135,13 @@ export async function getSatellite(idOrName: string) {
 }
 
 export async function listSatellites() {
-  const pool = await db();
+  const pool = await satellitesDb();
   const r = await pool.query(`select * from satellite where status = 'paired' order by name`);
   return r.rows.map(row);
 }
 
 export async function checkSecret(sat: Satellite, given: string) {
-  const pool = await db();
+  const pool = await satellitesDb();
   const r = await pool.query(`select secret from satellite where id = $1`, [sat.id]);
   if (!r.rows[0]) return false;
   const [a, b] = [Buffer.from(decrypt(r.rows[0].secret)), Buffer.from(given)];
@@ -148,13 +149,13 @@ export async function checkSecret(sat: Satellite, given: string) {
 }
 
 export async function setStatus(id: string, status: Satellite["status"]) {
-  const pool = await db();
+  const pool = await satellitesDb();
   await pool.query(`update satellite set status = $2 where id = $1`, [id, status]);
 }
 
 /** Creates the Satellite's tunnel, Access app, and DNS record, then marks it paired. */
 export async function approvePairing(sat: Satellite) {
-  const pool = await db();
+  const pool = await satellitesDb();
   const claimed = await pool.query(`update satellite set status = 'pairing' where id = $1 and status = 'pending'`, [sat.id]);
   if (!claimed.rowCount) throw new Error("that pairing request already closed");
   const hostname = `sat-${sat.name}.${DOMAIN}`;
@@ -233,12 +234,12 @@ async function cf(path: string, method: string, body?: unknown) {
 
 /** Binds a workflow tool call to the Satellite its helper should run on. */
 export async function bindCall(callId: string, satelliteId: string) {
-  const pool = await db();
+  const pool = await satellitesDb();
   await pool.query(`insert into satellite_binding (call_id, satellite_id) values ($1, $2) on conflict do nothing`, [callId, satelliteId]);
 }
 
 export async function boundSatellite(callId: string) {
-  const pool = await db();
+  const pool = await satellitesDb();
   const r = await pool.query(`select s.* from satellite_binding b join satellite s on s.id = b.satellite_id where b.call_id = $1`, [
     callId,
   ]);
@@ -247,7 +248,7 @@ export async function boundSatellite(callId: string) {
 
 /** Calls a Satellite's API with b's Access service token and the Satellite's bearer secret. */
 export async function callSatellite(sat: Satellite, path: string, init: { body?: unknown; signal?: AbortSignal } = {}) {
-  const pool = await db();
+  const pool = await satellitesDb();
   const r = await pool.query(`select secret from satellite where id = $1`, [sat.id]);
   if (!sat.hostname || !r.rows[0]) throw new Error(`Satellite ${sat.name} is not paired`);
   return fetch(`https://${sat.hostname}${path}`, {
@@ -277,7 +278,7 @@ export async function pingSatellite(sat: Satellite) {
 /** Records a helper command as it starts. Best-effort: logging never blocks or fails the command. */
 export async function logCommandStart(satelliteId: string, callId: string | undefined, command: string) {
   try {
-    const pool = await db();
+    const pool = await satellitesDb();
     const r = await pool.query(`insert into satellite_activity (satellite_id, call_id, command) values ($1, $2, $3) returning id`, [
       satelliteId,
       callId ?? null,
@@ -292,7 +293,7 @@ export async function logCommandStart(satelliteId: string, callId: string | unde
 export async function logCommandEnd(id: string | null, exitCode: number, outputTail: string) {
   if (!id) return;
   try {
-    const pool = await db();
+    const pool = await satellitesDb();
     await pool.query(`update satellite_activity set finished_at = now(), exit_code = $2, output_tail = $3 where id = $1`, [
       id,
       exitCode,
@@ -303,7 +304,7 @@ export async function logCommandEnd(id: string | null, exitCode: number, outputT
 
 /** The newest helper commands on a Satellite, newest first. */
 export async function recentActivity(satelliteId: string, limit: number) {
-  const pool = await db();
+  const pool = await satellitesDb();
   const r = await pool.query(
     `select call_id, command, started_at, finished_at, exit_code, output_tail
        from satellite_activity where satellite_id = $1 order by id desc limit $2`,
