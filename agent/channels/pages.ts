@@ -2,6 +2,7 @@ import { defineChannel, GET, POST } from "eve/channels";
 
 import { appResponse } from "../lib/page-app.js";
 import { detailPanel, displayScript, displayStyle } from "../lib/display-web.js";
+import { escapeHtml as esc } from "../lib/html.js";
 import {
   closePage,
   finishLookup,
@@ -22,8 +23,6 @@ async function lookupResponse(id: string, action: string) {
   const lookup = await lookupResult(id, action);
   return Response.json(lookup ?? null, { status: lookup ? 200 : 410, headers: { "cache-control": "no-store" } });
 }
-
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 function field(e: PageElement): string {
   switch (e.type) {

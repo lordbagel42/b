@@ -2,6 +2,7 @@
 import { db } from "./db.js";
 import { activityName, activityResult } from "./satellite-card.js";
 import { slackApi } from "./slack-api.js";
+import { clip } from "./step-labels.js";
 
 type Job = "working" | "completed" | "failed" | "cancelled";
 
@@ -326,11 +327,6 @@ function describe(task: ReturnType<typeof row>) {
 
 function richText(text: string) {
   return { type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text: clip(text, 420) }] }] };
-}
-
-function clip(text: string, max: number) {
-  const flat = text.trim().replace(/\s+/g, " ");
-  return flat.length <= max ? flat : `${flat.slice(0, max - 1).trimEnd()}…`;
 }
 
 function duration(ms: number) {
