@@ -157,7 +157,8 @@ export function stepList(steps: string): string[] {
 }
 
 const STOP = new Set("the and for with when from that this does not into then than have has are was its can cant doesnt dont".split(" "));
-const words = (text: string) =>
+/** The words `similar` matches on: three or more characters, minus stopwords. */
+export const words = (text: string) =>
   new Set(
     text
       .toLowerCase()

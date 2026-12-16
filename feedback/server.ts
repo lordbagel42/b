@@ -14,6 +14,7 @@ import {
   openBugs,
   openDb,
   similar,
+  words,
   validate,
   validateBug,
   type Bug,
@@ -125,7 +126,10 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const product = url.searchParams.get("product") ?? "";
     const q = url.searchParams.get("q") ?? "";
     const reports = all().filter((r) => !product || r.product === product);
-    const found = q ? similar(reports, q, 20).map(({ report, score }) => ({ ...brief(report), score })) : reports.slice(0, 50).map(brief);
+    // A query with no searchable words, such as "the", lists everything like no query does.
+    const found = words(q).size
+      ? similar(reports, q, 20).map(({ report, score }) => ({ ...brief(report), score }))
+      : reports.slice(0, 50).map(brief);
     return json(res, 200, { reports: found });
   }
 
