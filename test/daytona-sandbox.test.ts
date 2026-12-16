@@ -199,25 +199,6 @@ test("prepare builds one template snapshot from the image and seeds it", async (
   assert.match(logs.join("\n"), /building Daytona template eve-tpl-deadbeef/);
 });
 
-test("prepare runs the authored prepare hook inside the template, before the snapshot", async () => {
-  const fake = fakeDaytona();
-  const { ctx } = prepareContext();
-  const ran: string[] = [];
-  const artifact = await provider(fake, {
-    prepare: async (session) => {
-      const result = await session.run({ command: "npm install -g agent-browser@0.45.0" });
-      ran.push(`${result.exitCode}:${result.stdout}`);
-    },
-  }).prepare(ctx);
-
-  const build = fake.sandboxes.get(String(fake.created[0].name))!;
-  // The hook runs in the workspace, as a login shell, so it sees the same PATH a session does.
-  assert.ok(build.record.commands.some((command) => command.includes("exec bash -lc 'npm install -g agent-browser@0.45.0' 2>&1")));
-  assert.deepEqual(ran, ["0:"]);
-  assert.deepEqual(build.record.snapshots, ["eve-tpl-deadbeef"]);
-  assert.deepEqual(artifact, { snapshotId: "eve-tpl-deadbeef" });
-});
-
 test("the prepare key belongs to the template name, so a new browser rebuilds it", async () => {
   const seen: Record<string, unknown>[] = [];
   await provider(fakeDaytona(), { prepareKey: "agent-browser@0.45.0" }).prepare(prepareContext("deadbeef", seen).ctx);
@@ -365,6 +346,38 @@ test("kill ends the session so the command's processes stop", async () => {
   await process.kill();
   assert.deepEqual(await process.wait(), { exitCode: 137 });
   assert.ok(sandbox.record.sessionsDeleted >= 1);
+});
+
+test("aborting the call's signal kills the command the same way", async () => {
+  const fake = fakeDaytona();
+  fake.snapshots.add("eve-tpl-deadbeef");
+  const { connection } = await provider(fake).start(sessionContext, undefined, { snapshotId: "eve-tpl-deadbeef" });
+  const sandbox = fake.sandboxes.get(sessionName("session-1"))!;
+  sandbox.control.hang = true;
+
+  const abort = new AbortController();
+  const process = await connection.spawn({ command: "sleep 1000", env: {}, workingDirectory: "/workspace", signal: abort.signal });
+  abort.abort();
+  assert.deepEqual(await process.wait(), { exitCode: 137 });
+  assert.ok(sandbox.record.sessionsDeleted >= 1);
+});
+
+test("cleanup that Daytona refuses is reported, and a sandbox already gone is not a failure", async () => {
+  const fake = fakeDaytona();
+  fake.snapshots.add("eve-tpl-deadbeef");
+  const env = provider(fake);
+  await env.start(sessionContext, undefined, { snapshotId: "eve-tpl-deadbeef" });
+  const sandbox = fake.sandboxes.get(sessionName("session-1"))!;
+  const state = { name: sessionName("session-1") };
+
+  sandbox.delete = async () => {
+    throw Object.assign(new Error("quota service unavailable"), { status: 503 });
+  };
+  await assert.rejects(env.onSessionEnd(sessionContext, state), /quota service unavailable/);
+  sandbox.delete = async () => {
+    throw Object.assign(new Error("sandbox not found"), { status: 404 });
+  };
+  await env.onSessionEnd(sessionContext, state);
 });
 
 test("readFile answers null only for a missing path", async () => {

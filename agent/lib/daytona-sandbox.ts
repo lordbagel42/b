@@ -94,15 +94,6 @@ export interface DaytonaSandboxHandle {
   createSnapshot(name: string, timeout?: number): Promise<unknown>;
 }
 
-/** The bit of a sandbox session a prepare hook needs: one shell command, its output, its exit code. */
-export interface ShellRunner {
-  run(options: { readonly signal?: AbortSignal; readonly command: string }): PromiseLike<{
-    readonly exitCode?: number;
-    readonly stdout?: string;
-    readonly stderr?: string;
-  }>;
-}
-
 export interface DaytonaSandboxOptions {
   /** Base image the template snapshot is built from. Defaults to B_DAYTONA_IMAGE, then node:22-bookworm. */
   readonly image?: string;
@@ -117,11 +108,9 @@ export interface DaytonaSandboxOptions {
   /** Tests, and anything with its own client, pass one; production loads @daytona/sdk on first use. */
   readonly client?: () => Promise<DaytonaClient>;
   /**
-   * Runs inside the template, after the workspace and skills are in place, such as installing
-   * agent-browser and its Chromium.
+   * Goes into the template name, so a changed prepare (a new agent-browser) rebuilds the snapshot.
+   * The prepare itself never reaches this provider: eve keeps it and runs it inside ctx.populate.
    */
-  readonly prepare?: (session: ShellRunner) => Promise<void> | void;
-  /** Goes into the template name, so a changed prepare (a new agent-browser) rebuilds the snapshot. */
   readonly prepareKey?: string;
 }
 
@@ -198,10 +187,9 @@ export function daytonaEnvironment(options: DaytonaSandboxOptions = {}) {
       try {
         await ensureSudo(build);
         await ensureWorkspace(build, root);
-        // Seeding the workspace and skills, then the authored prepare, over one connection is what
-        // makes the snapshot something a session can start from.
+        // populate seeds the workspace and skills and then runs the authored prepare, over one
+        // connection, which is what makes the snapshot something a session can start from.
         await ctx.populate(connect(build, root));
-        if (options.prepare) await options.prepare(shellOf(build, root));
         await build.createSnapshot(template, 1800);
         return { snapshotId: template };
       } finally {
@@ -257,18 +245,20 @@ export function daytonaEnvironment(options: DaytonaSandboxOptions = {}) {
       return connect(sandbox, root);
     },
 
-    // Stop the compute, keep the disk. Never start or create anything here.
+    // Stop the compute, keep the disk. Never start or create anything here. A failure is thrown so
+    // eve logs it: a sandbox that silently keeps running is how the disk quota fills.
     async onSessionIdle(ctx: SandboxSessionContext, state: State | null): Promise<void> {
       const sandbox = await find(await client(), state?.name ?? nameFor(ctx.session.id));
       if (!sandbox || !running(await stateOf(sandbox))) return;
-      await sandbox.stop(120).catch(() => undefined);
+      await sandbox.stop(120).catch(unlessMissing);
     },
 
-    // Idempotent by contract: eve retries this, and the sandbox may never have existed.
+    // Idempotent by contract: the sandbox may never have existed, and one already gone is success.
+    // Any other failure is thrown, because eve only retries a cleanup it knows failed.
     async onSessionEnd(ctx: SandboxSessionContext, state: State | null): Promise<void> {
       const sandbox = await find(await client(), state?.name ?? nameFor(ctx.session.id));
       if (!sandbox) return;
-      await sandbox.delete(120, true).catch(() => undefined);
+      await sandbox.delete(120, true).catch(unlessMissing);
     },
   };
 }
@@ -311,9 +301,14 @@ function connect(sandbox: DaytonaSandboxHandle, root: string): SandboxConnection
       // code, so the log stream never closes and the call hangs.
       const script = [...prelude, `cd ${q(workingDirectory)} && bash -lc ${q(command)}`].join("\n");
 
-      let aborted = false;
-      signal?.addEventListener("abort", () => void (aborted = true), { once: true });
       const sessionId = `eve-${randomBytes(6).toString("hex")}`;
+      // A session owns its command's process tree, so deleting it is what kills the command.
+      let aborted = false;
+      const kill = async () => {
+        aborted = true;
+        await sandbox.process.deleteSession(sessionId).catch(() => undefined);
+      };
+      signal?.addEventListener("abort", () => void kill(), { once: true });
       const started = await execute(async () => {
         await sandbox.process.createSession(sessionId);
         // No timeout of its own: the command is bounded by the sandbox's life, not by this call.
@@ -354,6 +349,7 @@ function connect(sandbox: DaytonaSandboxHandle, root: string): SandboxConnection
           // Daytona reports a running command's exit code as missing or null.
           let done = await sandbox.process.getSessionCommand(sessionId, started.cmdId);
           for (let delay = 100; done.exitCode == null; delay = Math.min(delay * 1.5, 1000)) {
+            if (aborted) throw new Error("The command was cancelled.");
             await new Promise((resolve) => setTimeout(resolve, delay));
             done = await sandbox.process.getSessionCommand(sessionId, started.cmdId);
           }
@@ -390,11 +386,7 @@ function connect(sandbox: DaytonaSandboxHandle, root: string): SandboxConnection
             }
           : {}),
         wait: () => exit,
-        // A session owns its command's process tree, so deleting it is what kills the command.
-        kill: async () => {
-          aborted = true;
-          await sandbox.process.deleteSession(sessionId).catch(() => undefined);
-        },
+        kill,
       };
     },
     async readFile({ path }) {
@@ -466,19 +458,6 @@ async function wake(sandbox: DaytonaSandboxHandle): Promise<void> {
   await sandbox.start(180);
 }
 
-/**
- * A blocking shell for the prepare hook: `executeCommand` waits for the command and hands back the
- * combined output, which is all an install needs. Everything on the connection path streams instead.
- */
-function shellOf(sandbox: DaytonaSandboxHandle, root: string): ShellRunner {
-  return {
-    async run({ command }) {
-      const result = await sandbox.process.executeCommand(`cd ${q(root)}\nexec bash -lc ${q(command)} 2>&1`, undefined, undefined, 3600);
-      return { exitCode: result.exitCode ?? 0, stdout: result.result ?? "", stderr: "" };
-    },
-  };
-}
-
 // Daytona runs plain images such as node:22-bookworm as root without sudo, and agent-browser's install
 // (like b's own commands) starts with `sudo apt-get`, so the template gets the real thing.
 async function ensureSudo(sandbox: DaytonaSandboxHandle): Promise<void> {
@@ -519,6 +498,11 @@ function missing(error: unknown): boolean {
   const code = shaped?.status ?? shaped?.statusCode ?? shaped?.response?.status ?? shaped?.response?.statusCode;
   if (code === 404) return true;
   return /not found|does not exist|no such (file|directory|sandbox)|no sandbox|404/i.test(message(error));
+}
+
+/** For cleanup: a sandbox that is already gone is the outcome wanted, and anything else is a real failure. */
+function unlessMissing(error: unknown): void {
+  if (!missing(error)) throw error;
 }
 
 /** A command that lost its sandbox to the auto-stop backstop, which a wake and one retry fixes. */
