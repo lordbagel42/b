@@ -1,7 +1,6 @@
 // b's task board: the list behind the TUI's NEXT UP panel, the thing b promises itself, and what
 // subagents read and write. It is the team's real Vercel Board (channel `work`), reached with the
-// deployment's OIDC token, so there is no secret to store. The Postgres b_task table it replaced is
-// read once, to move what it still held, and then never again.
+// deployment's OIDC token, so there is no secret to store.
 
 import { BoardError, board, type MessageView, type ThreadSummaryView } from "@vercel/board";
 
@@ -83,62 +82,15 @@ export function toTask(t: ThreadSummaryView): Task {
 
 const byPriority = (a: Task, b: Task) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt);
 
-/**
- * The Postgres table this board replaced, and the map from each old id to the board message that
- * took it over, so an id b wrote down before the move still names its task.
- */
-const LEGACY = `create table if not exists b_task (
-  id text primary key,
-  title text not null,
-  detail text,
-  status text not null default 'next',
-  priority int not null default 3,
-  source text,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  done_at timestamptz
-);
-create table if not exists b_task_migrated (old_id text primary key, board_id text not null);`;
-
-let moved: Promise<void> | undefined;
-
-/** Move what the old store still held onto the board, once per process. */
-function legacy() {
-  moved ??= copyLegacyTasks().catch((error) => {
-    // A move that fails leaves those tasks where they were, and the next process tries again.
-    console.error("board: copying b_task onto the Vercel board failed:", error);
-  });
-  return moved;
-}
-
-async function copyLegacyTasks() {
-  const pool = await open("board", LEGACY);
-  const { rows } = await pool.query(
-    `select t.* from b_task t left join b_task_migrated m on m.old_id = t.id
-      where m.old_id is null and t.status <> 'done'
-      order by t.priority asc, t.created_at asc`,
-  );
-  for (const r of rows) {
-    const { task } = await call(() =>
-      team.tasks.create(CHANNEL, {
-        text: body(r.title, r.detail),
-        labels: { priority: String(clampPriority(Number(r.priority))) },
-        // The old id where a retried post would reuse it: a crash mid-move lands on the same task.
-        id: `b-task-${r.id}`,
-      }),
-    );
-    await pool.query(
-      `insert into b_task_migrated (old_id, board_id) values ($1, $2) on conflict (old_id) do nothing`,
-      [r.id, task.id],
-    );
-  }
-}
+// The map from each id in the Postgres b_task table this board replaced to the board message that
+// took it over, so an id b wrote down before the move still names its task. The move itself is done
+// (every row was copied by 2026-12-16), so nothing reads b_task any more.
+const MIGRATED = `create table if not exists b_task_migrated (old_id text primary key, board_id text not null);`;
 
 /** A board message id, or the board message an id from the old store became. */
 async function resolveId(id: string): Promise<string> {
   if (id.startsWith("msg_")) return id;
-  await legacy();
-  const pool = await open("board", LEGACY);
+  const pool = await open("board", MIGRATED);
   const { rows } = await pool.query(`select board_id from b_task_migrated where old_id = $1`, [id]);
   return rows[0]?.board_id ?? id;
 }
@@ -147,23 +99,18 @@ async function resolveId(id: string): Promise<string> {
 export async function listTasks(opts: { status?: BoardStatus | "open"; limit?: number } = {}) {
   const want = opts.status ?? "open";
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
-  await legacy();
-  const page = await call(() =>
-    team.tasks.list({ channel: `${CHANNEL}/`, state: want === "done" ? "all" : "open", limit: 200 }),
-  );
+  const page = await call(() => team.tasks.list({ channel: `${CHANNEL}/`, state: want === "done" ? "all" : "open", limit: 200 }));
   const tasks = page.tasks.map(toTask);
   return (want === "open" ? tasks : tasks.filter((t) => t.status === want)).sort(byPriority).slice(0, limit);
 }
 
 /** Tasks touched since `since`, newest activity last, for the mission log. */
 export async function recentTasks(since: string, limit = 20) {
-  await legacy();
   const page = await call(() => team.tasks.list({ channel: `${CHANNEL}/`, state: "all", latest: true, limit }));
   return page.tasks.map(toTask).filter((t) => t.updatedAt > since);
 }
 
-const body = (title: string, detail?: string | null) =>
-  detail?.trim() ? `${title.trim()}\n\n${detail.trim()}` : title.trim();
+const body = (title: string, detail?: string | null) => (detail?.trim() ? `${title.trim()}\n\n${detail.trim()}` : title.trim());
 
 let channel: Promise<unknown> | undefined;
 
@@ -203,10 +150,7 @@ export async function findTask(id: string): Promise<Task | null> {
 }
 
 /** Patch a task. Anything not given stays. */
-export async function updateTask(
-  id: string,
-  patch: { title?: string; detail?: string | null; status?: BoardStatus; priority?: number },
-) {
+export async function updateTask(id: string, patch: { title?: string; detail?: string | null; status?: BoardStatus; priority?: number }) {
   const taskId = await resolveId(id);
   const current = await thread(taskId);
   if (!current) return null;
