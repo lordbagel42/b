@@ -12,10 +12,12 @@ const vercel_feedback = defineTool({
     "including in your own runtime (eve, AI Gateway errors, model routing). Only file what someone else could reproduce from the report alone: " +
     "two or more concrete steps, the exact expected and actual result, versions and model IDs, and the error text or request ID as evidence. " +
     'Search first (action "search" with a few keywords) and skip anything already filed. Never include secrets, private messages or personal details. ' +
-    "Filing only makes a draft; nothing reaches Vercel until your owner sends it.",
+    "Filing only makes a draft; nothing reaches Vercel until your owner sends it. " +
+    'When this tool or the inbox itself misbehaves (an error, a wrong rejection, a broken page), use action "report_bug" with the same fields ' +
+    '(product, kind and environment may be ""); an Amp thread starts to fix it.',
   // All required: DeepSeek drops optional arguments. Pass "" for fields a search doesn't use.
   inputSchema: z.object({
-    action: z.enum(["search", "file"]),
+    action: z.enum(["search", "file", "report_bug"]),
     product: z.enum(["fx", "eve", "ai-sdk", "ai-gateway", "token-pass", "vercel", ""]).describe('"" searches every product.'),
     kind: z.enum(["bug", "docs", "rough-edge", "idea", ""]),
     title: z
@@ -37,7 +39,7 @@ const vercel_feedback = defineTool({
             headers,
             signal,
           })
-        : await fetch(`${URL_BASE}/api/reports`, {
+        : await fetch(`${URL_BASE}/api/${action === "file" ? "reports" : "bugs"}`, {
             method: "POST",
             headers,
             body: JSON.stringify({ ...report, source_ref: `b session ${ctx.session.id}` }),

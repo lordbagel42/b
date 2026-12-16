@@ -100,6 +100,55 @@ export function validate(input: Record<string, unknown>): { ok: true; fields: Re
   return errors.length ? { ok: false, errors } : { ok: true, fields };
 }
 
+// Bugs in this inbox, b's vercel_feedback tool, or the filing-vercel-feedback skill. Each one starts an Amp thread that fixes it.
+export const BUG_FIELDS = ["title", "summary", "steps", "expected", "actual", "evidence"] as const;
+export const BUG_STATUSES = ["open", "fixing", "fixed", "wontfix"] as const;
+
+export type Bug = {
+  id: number;
+  created_at: string;
+  source: string;
+  title: string;
+  summary: string;
+  steps: string;
+  expected: string;
+  actual: string;
+  evidence: string;
+  status: string;
+  thread_url: string;
+  forwarded_at: string;
+  forward_error: string;
+};
+
+export function openBugs(db: DatabaseSync) {
+  db.exec(`create table if not exists bugs (
+    id integer primary key,
+    created_at text not null default (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    source text not null, title text not null, summary text not null, steps text not null,
+    expected text not null, actual text not null, evidence text not null default '',
+    status text not null default 'open', thread_url text not null default '',
+    forwarded_at text not null default '', forward_error text not null default '')`);
+}
+
+export function validateBug(
+  input: Record<string, unknown>,
+): { ok: true; fields: Record<string, string> } | { ok: false; errors: string[] } {
+  const errors: string[] = [];
+  const fields: Record<string, string> = {};
+  for (const name of BUG_FIELDS) {
+    const value = input[name] ?? "";
+    if (typeof value !== "string") errors.push(`${name} must be a string`);
+    fields[name] = typeof value === "string" ? value.replace(/\r\n/g, "\n").trim() : "";
+    const [min, max] = LIMITS[name]!;
+    if (fields[name]!.length > max) errors.push(`${name} is longer than ${max} characters`);
+    else if (min && fields[name]!.length < min) errors.push(`${name} needs at least ${min} characters`);
+  }
+  if (stepList(fields.steps!).length < 1) errors.push("steps needs at least one step that shows the bug");
+  for (const [name, value] of Object.entries(fields))
+    if (SECRET.some((pattern) => pattern.test(value))) errors.push(`${name} looks like it contains a credential; remove it`);
+  return errors.length ? { ok: false, errors } : { ok: true, fields };
+}
+
 export function stepList(steps: string): string[] {
   return steps
     .split("\n")

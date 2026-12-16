@@ -5,8 +5,21 @@ import { mkdirSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { authorizationURL, newTransaction, seal, signIn, unseal, type Config, type Transaction } from "./oauth.ts";
-import { EDITABLE, STATUSES, copyText, openDb, similar, validate, type Report } from "./reports.ts";
-import { layout, listPage, loginPage, newPage, reportPage } from "./ui.ts";
+import {
+  BUG_FIELDS,
+  BUG_STATUSES,
+  EDITABLE,
+  STATUSES,
+  copyText,
+  openBugs,
+  openDb,
+  similar,
+  validate,
+  validateBug,
+  type Bug,
+  type Report,
+} from "./reports.ts";
+import { bugsPage, layout, listPage, loginPage, newPage, reportPage } from "./ui.ts";
 
 const env = process.env;
 const PORT = Number(env.PORT ?? 3000);
@@ -23,6 +36,7 @@ const SESSION_DAYS = 30;
 const dataDir = env.AMP_DEPLOYMENT_DATA_DIRECTORY ?? join(import.meta.dirname, ".data");
 mkdirSync(dataDir, { recursive: true });
 const db = openDb(join(dataDir, "feedback.sqlite"));
+openBugs(db);
 
 // Each FEEDBACK_TOKEN_<NAME> admits one submitter, recorded as the report's source: FEEDBACK_TOKEN_B files as "b".
 const digest = (value: string) => createHash("sha256").update(value).digest();
@@ -116,14 +130,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   }
 
   if (req.method === "POST" && url.pathname === "/api/reports") {
-    let input: Record<string, unknown>;
-    try {
-      input = JSON.parse(await readBody(req));
-    } catch (error) {
-      if (error instanceof HttpError) throw error;
-      return json(res, 400, { error: "Body must be JSON." });
-    }
-    if (!input || typeof input !== "object" || Array.isArray(input)) return json(res, 400, { error: "Body must be a JSON object." });
+    const input = await readJson(req);
     const checked = validate(input);
     if (!checked.ok) return json(res, 422, { error: "Fix these and file again.", problems: checked.errors });
     const sourceRef = typeof input.source_ref === "string" ? input.source_ref.trim().slice(0, 500) : "";
@@ -151,8 +158,81 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const { review_note: _note, vercel_url: _link, ...shared } = report;
     return json(res, 200, { ...shared, text: copyText(report) });
   }
+  if (req.method === "POST" && url.pathname === "/api/bugs") {
+    const checked = validateBug(await readJson(req));
+    if (!checked.ok) return json(res, 422, { error: "Fix these and report again.", problems: checked.errors });
+    const bug = insertBug(checked.fields, source);
+    return json(res, 201, {
+      id: bug.id,
+      url: `${BASE}/bugs#bug-${bug.id}`,
+      next: "An Amp thread starts on this bug and fixes it; raygen approves the fix before it ships. Keep using the inbox as best you can.",
+    });
+  }
+
+  // The fixing thread records itself and its progress here.
+  const bugMatch = /^\/api\/bugs\/(\d+)$/.exec(url.pathname);
+  const bug = bugMatch && bugById(Number(bugMatch[1]));
+  if (bugMatch && !bug) return json(res, 404, { error: "No such bug." });
+  if (bug && req.method === "GET") return json(res, 200, bug);
+  if (bug && req.method === "POST") {
+    const input = await readJson(req);
+    const status = typeof input.status === "string" ? input.status : bug.status;
+    const threadURL = typeof input.thread_url === "string" ? input.thread_url.trim() : bug.thread_url;
+    if (!BUG_STATUSES.includes(status as never)) return json(res, 422, { error: `status must be one of ${BUG_STATUSES.join(", ")}` });
+    if (threadURL && !/^https:\/\/ampcode\.com\/threads\/T-[\w-]+$/.test(threadURL))
+      return json(res, 422, { error: "thread_url must be an https://ampcode.com/threads/T-... URL" });
+    db.prepare("update bugs set status=?, thread_url=? where id=?").run(status, threadURL, bug.id);
+    return json(res, 200, bugById(bug.id));
+  }
   return json(res, 404, { error: "Unknown API route." });
 }
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  let input: unknown;
+  try {
+    input = JSON.parse(await readBody(req));
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(400, "Body must be JSON.");
+  }
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpError(400, "Body must be a JSON object.");
+  return input as Record<string, unknown>;
+}
+
+// Bugs go to an Amp plugin webhook (.amp/plugins/feedback-bugs.ts) that starts a thread to fix each one.
+const BUG_HOOK = env.FEEDBACK_BUG_WEBHOOK_URL ?? "";
+const bugById = (id: number) => db.prepare("select * from bugs where id = ?").get(id) as unknown as Bug | undefined;
+
+function insertBug(fields: Record<string, string>, source: string): Bug {
+  const bug = db
+    .prepare(`insert into bugs (source, ${BUG_FIELDS.join(",")}) values (?, ${BUG_FIELDS.map(() => "?").join(",")}) returning *`)
+    .get(source, ...BUG_FIELDS.map((n) => fields[n]!)) as unknown as Bug;
+  console.log(`bug #${bug.id} reported by ${source}`);
+  void forwardBug(bug);
+  return bug;
+}
+
+async function forwardBug(bug: Bug) {
+  if (!BUG_HOOK) return db.prepare("update bugs set forward_error=? where id=?").run("FEEDBACK_BUG_WEBHOOK_URL is not set", bug.id);
+  try {
+    const response = await fetch(BUG_HOOK, {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": `vercel-feedback-bug-${bug.id}` },
+      body: JSON.stringify({ ...bug, api: `${BASE}/api/bugs/${bug.id}` }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) throw new Error(`webhook answered HTTP ${response.status}`);
+    db.prepare("update bugs set forwarded_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'), forward_error='' where id=?").run(bug.id);
+  } catch (error) {
+    db.prepare("update bugs set forward_error=? where id=?").run(error instanceof Error ? error.message : "unknown", bug.id);
+  }
+}
+
+// Retry bugs that never reached the webhook, such as while the owning orb was asleep and the request failed.
+setInterval(() => {
+  for (const bug of db.prepare("select * from bugs where forwarded_at = '' and status = 'open'").all() as unknown as Bug[])
+    void forwardBug(bug);
+}, 5 * 60_000).unref();
 
 async function auth(req: IncomingMessage, res: ServerResponse, url: URL) {
   const config = oauthConfig();
@@ -208,6 +288,15 @@ async function pages(req: IncomingMessage, res: ServerResponse, url: URL) {
   if (url.pathname === "/" && req.method === "GET") {
     const filter = { status: url.searchParams.get("status") ?? "", product: url.searchParams.get("product") ?? "" };
     return page("Vercel feedback", listPage(all(), filter));
+  }
+
+  if (url.pathname === "/bugs") {
+    const bugs = () => db.prepare("select * from bugs order by id desc").all() as unknown as Bug[];
+    if (req.method === "GET") return page("Inbox bugs", bugsPage(bugs()));
+    const body = await form(req);
+    const checked = validateBug(body);
+    if (!checked.ok) return page("Inbox bugs", bugsPage(bugs(), body, checked.errors), 422);
+    return redirect(res, `/bugs#bug-${insertBug(checked.fields, "raygen").id}`);
   }
 
   if (url.pathname === "/new") {

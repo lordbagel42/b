@@ -1,5 +1,5 @@
 // Server-rendered pages. Every value from a report goes through `esc`.
-import { CONTACT, KINDS, PRODUCTS, STATUSES, copyText, score, stepList, type Report } from "./reports.ts";
+import { CONTACT, KINDS, PRODUCTS, STATUSES, copyText, score, stepList, type Bug, type Report } from "./reports.ts";
 
 const SUBMIT_URL = "https://feedback-leaderboard.vercel.dev/submit";
 const CHANNEL_URL = "https://hackclub.enterprise.slack.com/archives/C0BT7DDU420";
@@ -32,7 +32,7 @@ h1{font-size:44px;letter-spacing:-.04em;line-height:1.05;margin:24px 0 8px}h2{fo
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:14px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 th{color:var(--mute);font-weight:400;font-size:13px}td a{text-decoration:none}td a:hover{text-decoration:underline}
 .tag{font-size:12px;border:1px solid var(--line);border-radius:999px;padding:2px 8px;white-space:nowrap;color:var(--mute)}
-.s-draft{color:var(--warn);border-color:#4d3b12}.s-ready{color:#58a6ff;border-color:#1f3a5f}.s-verified,.s-fixed{color:var(--ok);border-color:#1f4d2a}
+.s-draft,.s-open{color:var(--warn);border-color:#4d3b12}.s-ready,.s-fixing{color:#58a6ff;border-color:#1f3a5f}.s-verified,.s-fixed{color:var(--ok);border-color:#1f4d2a}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;margin:16px 0}
 .hint{color:var(--mute);font-size:14px}.note{border-left:2px solid var(--warn);padding-left:12px}
 dl{display:grid;grid-template-columns:140px 1fr;gap:10px 16px;margin:0}dt{color:var(--mute)}dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -54,7 +54,9 @@ export function layout(title: string, body: string, user?: string) {
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono&display=swap" rel="stylesheet">
 <style>${CSS}</style></head><body>
 <header><a href="/">▲ Vercel feedback</a><nav>${
-    user ? `<a href="/new">New report</a><span class="hide-sm">${esc(user)}</span><a href="/auth/signout">Sign out</a>` : ""
+    user
+      ? `<a href="/new">New report</a><a href="/bugs">Bugs</a><span class="hide-sm">${esc(user)}</span><a href="/auth/signout">Sign out</a>`
+      : ""
   }</nav></header><main>${body}</main></body></html>`;
 }
 
@@ -135,6 +137,36 @@ export function newPage(values: Partial<Report> = {}, errors: string[] = []) {
   const errorList = errors.length ? `<ul class="errors">${errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : "";
   return `<p class="hint"><a href="/">← All reports</a></p><h1 style="font-size:32px">New report</h1>
 <form class="card" method="post" action="/new">${errorList}${fieldsForm({ product: "fx", kind: "bug", ...values })}<div class="actions"><button>Save draft</button></div></form>`;
+}
+
+export function bugsPage(bugs: Bug[], values: Record<string, string> = {}, errors: string[] = []) {
+  const area = (name: string, label: string, rows = 3) =>
+    `<label for="${name}">${label}</label><textarea id="${name}" name="${name}" rows="${rows}">${esc(values[name])}</textarea>`;
+  const errorList = errors.length ? `<ul class="errors">${errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : "";
+  const rows = bugs
+    .map(
+      (
+        b,
+      ) => `<details class="card" id="bug-${b.id}"><summary><b>#${b.id} ${esc(b.title)}</b> <span class="tag s-${esc(b.status)}">${esc(b.status)}</span>
+<span class="hint"> from ${esc(b.source)} · ${esc(b.created_at.slice(0, 10))}</span></summary>
+<p class="hint">${
+        b.thread_url
+          ? `Fixing in ${linkify(b.thread_url)}`
+          : b.forward_error
+            ? `Not sent to Amp yet (${esc(b.forward_error)}); retrying every 5 minutes.`
+            : b.forwarded_at
+              ? "Sent to Amp; a thread is starting."
+              : "Sending to Amp…"
+      }</p><dl><dt>What happened</dt><dd>${esc(b.summary)}</dd><dt>Steps</dt><dd>${esc(b.steps)}</dd>
+<dt>Expected</dt><dd>${esc(b.expected)}</dd><dt>Actual</dt><dd>${esc(b.actual)}</dd>${b.evidence ? `<dt>Evidence</dt><dd>${linkify(b.evidence)}</dd>` : ""}</dl></details>`,
+    )
+    .join("");
+  return `<p class="hint"><a href="/">← All reports</a></p><h1 style="font-size:32px">Inbox bugs</h1>
+<p class="hint">Problems with this inbox, b's feedback tool, or the Amp skill. Each report starts an Amp thread that fixes it and asks you before shipping.</p>
+<form class="card" method="post" action="/bugs">${errorList}<label for="title">Title</label><input id="title" name="title" value="${esc(values.title)}">
+${area("summary", "What happened")}${area("steps", "Steps to see it, one per line")}${area("expected", "Expected", 2)}${area("actual", "Actual", 2)}
+${area("evidence", "Evidence: error text, report numbers, links", 2)}<div class="actions"><button>Report bug</button></div></form>
+${rows || `<p class="hint">No bugs reported.</p>`}`;
 }
 
 export function loginPage(message = "") {
