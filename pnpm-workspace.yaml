@@ -8,4 +8,5 @@ ignoredOptionalDependencies:
   - "@mongodb-js/zstd"
   - "node-liblzma"
 patchedDependencies:
+  '@vercel/connect@2.9.2': patches/@vercel__connect@2.9.2.patch
   eve: patches/eve.patch
