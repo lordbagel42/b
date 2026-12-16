@@ -32,7 +32,6 @@
     "@eve/self-improvement": "0.3.0",
     "@huggingface/tokenizers": "0.2.0",
     "@json-render/chat": "^0.23.2",
-    "@json-render/core": "^0.23.2",
     "@modelcontextprotocol/client": "2.5.0",
     "@photon-ai/chat-adapter": "~0.3.0",
     "@vercel/blob": "2.9.0",
