@@ -1,6 +1,8 @@
 // b's long-term memory: a GitHub repo of Markdown that b edits through the GitHub API.
 // Every write is one commit on the default branch, so git history is the audit log and the undo button.
 
+import { githubToken } from "./github-rest.js";
+
 const API = "https://api.github.com";
 
 function config() {
@@ -9,18 +11,12 @@ function config() {
   return { repo, branch: process.env.B_MEMORY_BRANCH ?? "main" };
 }
 
-// b-the-agent's GitHub token, from the Vercel Connect connector attached to this project.
-async function token() {
-  const { getToken } = await import("@vercel/connect");
-  return getToken("github/cyclamen-island", { subject: { type: "app" } });
-}
-
 async function github(path: string, init: RequestInit & { signal?: AbortSignal } = {}) {
   const response = await fetch(`${API}${path}`, {
     ...init,
     headers: {
       accept: "application/vnd.github+json",
-      authorization: `Bearer ${await token()}`,
+      authorization: `Bearer ${await githubToken()}`,
       "x-github-api-version": "2022-11-28",
       ...init.headers,
     },
@@ -174,7 +170,10 @@ export async function readListed(files: { path: string; sha: string }[], signal?
     while (!failed && next < missing.length) {
       const file = missing[next++]!;
       try {
-        const blob = await json<{ content: string }>(await github(`/repos/${repo}/git/blobs/${file.sha}`, { signal }), `Reading ${file.path}`);
+        const blob = await json<{ content: string }>(
+          await github(`/repos/${repo}/git/blobs/${file.sha}`, { signal }),
+          `Reading ${file.path}`,
+        );
         const text = Buffer.from(blob.content, "base64").toString("utf8");
         blobs.set(file.sha, text);
         fetched.push({ sha: file.sha, text });

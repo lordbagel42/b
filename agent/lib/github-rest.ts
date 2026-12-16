@@ -1,9 +1,15 @@
-// GitHub REST calls the GitHub MCP server has no tool for, as b-the-agent, with the same token as the
-// GitHub connection.
-export async function github(path: string, method = "GET", body?: object, redirect?: RequestRedirect) {
+// GitHub outside the GitHub MCP connection, as b-the-agent, with the same token that connection uses.
+
+/** b-the-agent's GitHub token, from the Vercel Connect connector attached to this project. */
+export async function githubToken(): Promise<string> {
   const { getToken } = await import("@vercel/connect");
   const t = await getToken("github/cyclamen-island", { subject: { type: "app" } });
-  const token = typeof t === "string" ? t : (t as { token: string }).token;
+  return typeof t === "string" ? t : (t as { token: string }).token;
+}
+
+/** One REST call the GitHub MCP server has no tool for. */
+export async function github(path: string, method = "GET", body?: object, redirect?: RequestRedirect) {
+  const token = await githubToken();
   return fetch(`https://api.github.com${path}`, {
     method,
     redirect,
