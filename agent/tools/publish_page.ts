@@ -2,6 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { screen, screenError, step } from "../lib/live-display.js";
+import { pageUrl } from "../lib/public-url.js";
 
 // Every argument that holds data is required: DeepSeek leaves optional object and array fields out.
 export default defineTool({
@@ -37,7 +38,6 @@ export default defineTool({
     const error = screenError(elements, steps);
     if (error) return { error };
     const { createPage, publishDisplay } = await import("../lib/pages.js");
-    const base = process.env.B_PUBLIC_URL ?? "https://b.raygen.dev";
     const caller = ctx.session.auth.current?.attributes;
     if (caller?.via === "voice" && caller.device === "phone" && caller.role === "owner") {
       const display = await publishDisplay(ctx.session.id, title, elements, steps);
@@ -45,12 +45,12 @@ export default defineTool({
       const { id, created } = display;
       if (!created) return { id, updated: true };
       const { textOwner } = await import("../lib/call-handoff.js");
-      const url = `${base}/eve/v1/p/${id}`;
+      const url = pageUrl(id);
       if (await textOwner(`From our call: ${title}\n${url}`)) return { id, sent: true };
       return { id, url, error: "Couldn't send the link. Send this URL with send_message instead." };
     }
     if (steps?.length) return { error: "Prepared steps require a live phone call." };
     const id = await createPage({ sessionId: ctx.session.id, auth: ctx.session.auth.current, title, elements, once, hours });
-    return { id, url: `${base}/eve/v1/p/${id}` };
+    return { id, url: pageUrl(id) };
   },
 });

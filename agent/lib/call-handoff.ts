@@ -4,6 +4,7 @@
 import type { InteractionOpenedData } from "eve/events";
 
 import { delegateAuth } from "./owner.js";
+import { pageUrl } from "./public-url.js";
 
 const APPS = ["imessage", "whatsapp", "slack"] as const;
 
@@ -44,7 +45,7 @@ export async function handOff(sessionId: string, data: InteractionOpenedData) {
     once: true,
     hours: 2,
   });
-  const url = `${process.env.B_PUBLIC_URL ?? "https://b.raygen.dev"}/eve/v1/p/${id}`;
+  const url = pageUrl(id);
   const prompt = request.prompt.length > 200 ? `${request.prompt.slice(0, 200)}…` : request.prompt;
   return textOwner(`From our call: ${prompt}\n${url}`);
 }
