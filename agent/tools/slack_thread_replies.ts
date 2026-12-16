@@ -1,7 +1,7 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { formatMessages, nextCursor, parsePermalink, slackApi, type SlackMessage } from "../lib/slack-read.js";
+import { formatMessages, nextCursor, parsePermalink, slackRead, type SlackMessage } from "../lib/slack-read.js";
 
 const slack_thread_replies = defineTool({
   description:
@@ -19,7 +19,7 @@ const slack_thread_replies = defineTool({
     if (!target?.channel || !target.ts) {
       return { error: permalink ? "That isn't a Slack message link." : "Pass channel and ts, or a permalink." };
     }
-    const data = await slackApi("conversations.replies", { ...target, limit: limit ?? 100, cursor }, ctx.abortSignal);
+    const data = await slackRead("conversations.replies", { ...target, limit: limit ?? 100, cursor }, ctx.abortSignal);
     return { messages: await formatMessages(data.messages as SlackMessage[], ctx.abortSignal), nextCursor: nextCursor(data) };
   },
 });

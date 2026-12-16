@@ -1,6 +1,7 @@
 // One persistent Slack message per helper job, edited as tool events arrive.
 import { db } from "./db.js";
 import { activityName, activityResult } from "./satellite-card.js";
+import { slackApi } from "./slack-api.js";
 
 type Job = "working" | "completed" | "failed" | "cancelled";
 
@@ -81,7 +82,7 @@ export async function openLive(callId: string, jobCallId: string, satellite: str
     const helper = await getHelper(callId);
     if (!helper?.slack_channel || helper.slack_ts || helper.job !== "working" || helper.job_call_id !== jobCallId) return;
     const view = render(helper, []);
-    const posted = await slack("chat.postMessage", {
+    const posted = await slackApi<{ ts?: string }>("chat.postMessage", {
       channel: helper.slack_channel,
       ...(threadTs && { thread_ts: threadTs }),
       ...view,
@@ -228,7 +229,7 @@ function refreshSoon(callId: string) {
 }
 
 /** Rewrites the message from the database and returns the job state it showed. */
-async function refresh(callId: string, request: (method: string, body: Record<string, unknown>) => Promise<unknown> = slack) {
+async function refresh(callId: string, request: (method: string, body: Record<string, unknown>) => Promise<unknown> = slackApi) {
   const helper = await getHelper(callId);
   if (!helper?.slack_channel || !helper.slack_ts) return null;
   const db = await pool();
@@ -338,24 +339,4 @@ function duration(ms: number) {
   if (wholeMs < 1000) return `${wholeMs}ms`;
   const s = Math.round(clamped / 1000);
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
-}
-
-async function slack(method: string, body: Record<string, unknown>) {
-  const { getToken } = await import("@vercel/connect");
-  const token = await getToken("slack/b", { subject: { type: "app" } });
-  for (let attempt = 1; ; attempt++) {
-    const res = await fetch(`https://slack.com/api/${method}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json; charset=utf-8" },
-      body: JSON.stringify(body),
-    });
-    // chat.update allows about one edit a second per message; wait out a rate limit once.
-    if (res.status === 429 && attempt === 1) {
-      await new Promise((resolve) => setTimeout(resolve, Number(res.headers.get("retry-after") ?? 1) * 1000));
-      continue;
-    }
-    const data = (await res.json()) as { ok?: boolean; error?: string; ts?: string };
-    if (!data.ok) throw new Error(`${method} failed: ${data.error ?? res.status}`);
-    return data;
-  }
 }

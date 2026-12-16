@@ -29,6 +29,9 @@ const calls: URL[] = [];
 globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
   const url = new URL(String(input));
   if (url.hostname === "api.vercel.com") return Response.json({ token: "xoxb-test", expiresAt: Date.now() + 3_600_000 });
+  // b's Slack calls are form-encoded POSTs (lib/slack-api.ts). Fold the form into the URL, so each
+  // call's parameters read from one place below.
+  for (const [key, value] of new URLSearchParams(String(init?.body ?? ""))) url.searchParams.set(key, value);
   calls.push(url);
   assert.equal(new Headers(init?.headers).get("authorization"), "Bearer xoxb-test");
   const method = url.pathname.slice(5);
@@ -68,8 +71,14 @@ test("channel history passes paging through and resolves each author once", asyn
   assert.equal(calls.filter((u) => u.pathname === "/api/users.info").length, 1);
   assert.equal(out.nextCursor, "dGVhbQ==");
   assert.deepEqual(out.messages[0], {
-    ts: "3.0", user: "U9", userName: "Sam Smith", text: "hi", threadTs: undefined, replyCount: undefined,
-    reactions: [{ name: "wave", count: 2 }], files: undefined,
+    ts: "3.0",
+    user: "U9",
+    userName: "Sam Smith",
+    text: "hi",
+    threadTs: undefined,
+    replyCount: undefined,
+    reactions: [{ name: "wave", count: 2 }],
+    files: undefined,
   });
   assert.equal(out.messages[1].userName, "deploybot");
   assert.equal(out.messages[1].user, "B1");
@@ -90,7 +99,10 @@ test("thread replies read by channel and ts, or from a permalink", async () => {
   assert.equal(out.messages[0].userName, "raygen");
   assert.equal(out.nextCursor, undefined);
 
-  await tool.execute({ permalink: "https://hackclub.slack.com/archives/C77/p1733800000000100?thread_ts=1733790000.000200&cid=C77" }, ctx(owner));
+  await tool.execute(
+    { permalink: "https://hackclub.slack.com/archives/C77/p1733800000000100?thread_ts=1733790000.000200&cid=C77" },
+    ctx(owner),
+  );
   await tool.execute({ permalink: "https://hackclub.slack.com/archives/C77/p1733800000000100" }, ctx(owner));
   const [, threaded, lone] = calls.filter((u) => u.pathname === "/api/conversations.replies").map((u) => u.searchParams);
   assert.equal(threaded!.get("channel"), "C77");

@@ -37,24 +37,15 @@ const slack_read = defineTool({
     oldest: z.string().describe('Only messages after this ts, or "" for no bound.'),
   }),
   async execute({ channel, thread_ts, limit, oldest }, ctx) {
-    const { connectSlackAdapter } = await import("@vercel/connect/chat");
-    const { botToken } = connectSlackAdapter("slack/b");
-    const token = typeof botToken === "function" ? await botToken() : botToken;
-    const slack = async (method: string, params: Record<string, string>) => {
-      const res = await fetch(`https://slack.com/api/${method}?${new URLSearchParams(params)}`, {
-        headers: { authorization: `Bearer ${token}` },
-        signal: ctx.abortSignal,
-      });
-      const data = await res.json();
-      if (!data.ok) throw new Error(`Slack ${method} failed: ${data.error}${data.needed ? ` (missing scope: ${data.needed})` : ""}`);
-      return data;
-    };
+    const { slackApi } = await import("../lib/slack-api.js");
+    const slack = (method: string, params: Record<string, string>) => slackApi<any>(method, params, { signal: ctx.abortSignal });
 
     // Guests may read public channels only: the bot also sits in private channels and DMs they can't see.
     if (ctx.session.auth.current?.attributes.role !== "owner") {
       const info = await slack("conversations.info", { channel: channel.trim() }).catch(() => null);
       const c = info?.channel;
-      if (!c || c.is_private || c.is_im || c.is_mpim) return { error: "For guests, only public channels can be read. This one is private or a DM." };
+      if (!c || c.is_private || c.is_im || c.is_mpim)
+        return { error: "For guests, only public channels can be read. This one is private or a DM." };
     }
 
     const params: Record<string, string> = { channel: channel.trim(), limit: String(Math.min(Math.max(limit || 50, 1), 200)) };

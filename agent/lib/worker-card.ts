@@ -152,20 +152,13 @@ export async function step(session: string, key: string, label: string | null, r
 async function publish(thread: string, ts: string | null, body: object) {
   const target = parseSlackThreadId(thread);
   if (!target) throw Error("Invalid worker card destination");
-  const { getToken } = await import("@vercel/connect");
-  const token = await getToken("slack/b", { subject: { type: "app" } });
-  const response = await fetch(`https://slack.com/api/${ts ? "chat.update" : "chat.postMessage"}`, {
-    method: "POST",
-    signal: AbortSignal.timeout(5000),
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json; charset=utf-8" },
-    body: JSON.stringify({
-      channel: target.channelId,
-      ...(ts ? { ts } : target.threadTs ? { thread_ts: target.threadTs } : {}),
-      ...body,
-    }),
-  });
-  const data = (await response.json()) as { ok: boolean; ts?: string; error?: string };
-  if (!data.ok || !data.ts) throw Error(data.error ?? "No worker message timestamp");
+  const { slackApi } = await import("./slack-api.js");
+  const data = await slackApi<{ ts?: string }>(
+    ts ? "chat.update" : "chat.postMessage",
+    { channel: target.channelId, ...(ts ? { ts } : target.threadTs ? { thread_ts: target.threadTs } : {}), ...body },
+    { timeoutMs: 5000 },
+  );
+  if (!data.ts) throw Error("No worker message timestamp");
   return data.ts;
 }
 

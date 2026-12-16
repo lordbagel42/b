@@ -41,12 +41,12 @@ export async function slackThreadId(metadata: unknown): Promise<string | null> {
   if (!channelId || channelId.includes(":")) return null;
   if (!codeChannel || !triggeringMessageTs) return `slack:${channelId}:${threadTs ?? ""}`;
   try {
-    const { getToken } = await import("@vercel/connect");
-    const token = await getToken("slack/b", { subject: { type: "app" } });
-    const url = `https://slack.com/api/conversations.replies?${new URLSearchParams({ channel: channelId, ts: triggeringMessageTs, limit: "1" })}`;
-    const data = (await (await fetch(url, { headers: { authorization: `Bearer ${token}` } })).json()) as {
-      messages?: { ts?: string; thread_ts?: string }[];
-    };
+    const { slackRequest } = await import("./slack-api.js");
+    const data = await slackRequest<{ messages?: { ts?: string; thread_ts?: string }[] }>("conversations.replies", {
+      channel: channelId,
+      ts: triggeringMessageTs,
+      limit: 1,
+    });
     const message = data.messages?.find((m) => m.ts === triggeringMessageTs) ?? data.messages?.[0];
     return `slack:${channelId}:${message?.thread_ts ?? ""}`;
   } catch (error) {

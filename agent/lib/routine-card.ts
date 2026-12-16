@@ -57,18 +57,14 @@ export function routineCard(r: Routine) {
 
 export async function sendRoutineCard(routine: Routine) {
   if (!ownerSlackId) throw Error("No Slack owner configured.");
-  const { getToken } = await import("@vercel/connect");
-  const token = await getToken("slack/b", { subject: { type: "app" } });
+  const { slackRequest } = await import("./slack-api.js");
   const card = routineCard(routine);
-  const response = await fetch("https://slack.com/api/chat.postMessage", {
-    method: "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json; charset=utf-8" },
-    body: JSON.stringify({ channel: ownerSlackId, ...card, mrkdwn: false }),
-    signal: AbortSignal.timeout(5000),
-  });
-  const posted = await response.json();
-  if (!response.ok || !posted.ok || !posted.channel?.startsWith("D") || !posted.ts)
-    throw Error("Could not send routine controls to your Slack DM.");
+  const posted = await slackRequest<{ channel?: string; ts?: string }>(
+    "chat.postMessage",
+    { channel: ownerSlackId, ...card, mrkdwn: false },
+    { timeoutMs: 5000 },
+  );
+  if (!posted.ok || !posted.channel?.startsWith("D") || !posted.ts) throw Error("Could not send routine controls to your Slack DM.");
   const { rememberPost } = await import("./slack-outbound.js");
   await rememberPost({ threadId: `slack:${posted.channel}:`, ts: posted.ts, text: card.text, source: "routine controls" });
 }

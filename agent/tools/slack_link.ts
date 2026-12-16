@@ -2,7 +2,7 @@ import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { channelMention, channelName, isChannelId, messagePermalink, normalizeTs, parseRef, userMention } from "../lib/slack-links.js";
-import { nextCursor, slackApi } from "../lib/slack-read.js";
+import { nextCursor, slackRead } from "../lib/slack-read.js";
 
 type Conversation = { id: string; name?: string; is_im?: boolean; user?: string };
 
@@ -20,7 +20,7 @@ async function findByName(name: string, role: unknown, signal?: AbortSignal): Pr
   const types = role === "owner" ? "public_channel,private_channel,mpim,im" : "public_channel";
   let cursor: string | undefined;
   for (let page = 0; page < MAX_NAME_PAGES; page++) {
-    const data = await slackApi("users.conversations", { types, exclude_archived: true, limit: 200, cursor }, signal);
+    const data = await slackRead("users.conversations", { types, exclude_archived: true, limit: 200, cursor }, signal);
     const channels = data.channels as Conversation[];
     const hit = channels.find((c) => !c.is_im && c.name?.toLowerCase() === wanted);
     if (hit) return { id: hit.id };
@@ -41,13 +41,13 @@ const slack_link = defineTool({
   inputSchema: z.object({
     channel: z
       .string()
-      .describe('Channel ID (C…, G…, or D…), a name with or without a leading # like general, a channel mention, or a permalink.'),
+      .describe("Channel ID (C…, G…, or D…), a name with or without a leading # like general, a channel mention, or a permalink."),
     ts: z.string().describe('A message ts like 1796973139.817189 (with or without the dot) or a permalink; "" for the channel alone.'),
   }),
   label: { start: ({ channel }) => `Linking ${channel.trim()}` },
   async execute({ channel, ts }, ctx) {
     const input = channel.trim();
-    if (!input) return { error: 'Give a channel ID like C08T6CY7S10, a channel name, or a link.' };
+    if (!input) return { error: "Give a channel ID like C08T6CY7S10, a channel name, or a link." };
 
     const given = ts.trim();
     let stamp = given ? normalizeTs(given) : undefined;
@@ -76,7 +76,7 @@ const slack_link = defineTool({
     let rendered = channelMention(id);
     let dm: { person: string } | undefined;
     if (id.startsWith("D")) {
-      const info = await slackApi("conversations.info", { channel: id }, ctx.abortSignal).catch(() => null);
+      const info = await slackRead("conversations.info", { channel: id }, ctx.abortSignal).catch(() => null);
       const person = (info?.channel as Conversation | undefined)?.user;
       if (person) {
         rendered = userMention(person);

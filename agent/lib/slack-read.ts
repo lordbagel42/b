@@ -1,11 +1,7 @@
-// Read-only Slack Web API calls for the owner's slack_* read tools. Same token path as
-// slack_profile: the Slack channel's bot token from Vercel Connect, resolved per call.
+// Read-only Slack Web API calls for the slack_* read tools, on b's bot token (lib/slack-api.ts).
+import { slackApi } from "./slack-api.js";
 
 type SlackResponse = {
-  ok: boolean;
-  error?: string;
-  needed?: string;
-  provided?: string;
   response_metadata?: { next_cursor?: string };
   [key: string]: unknown;
 };
@@ -23,22 +19,10 @@ export type SlackMessage = {
   files?: { name?: string; title?: string }[];
 };
 
-export async function slackApi(method: string, params: Record<string, string | number | boolean | undefined>, signal?: AbortSignal) {
-  const { connectSlackAdapter } = await import("@vercel/connect/chat");
-  const { botToken } = connectSlackAdapter("slack/b");
-  const token = typeof botToken === "function" ? await botToken() : botToken;
-
-  const query = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== "") query.set(key, String(value));
-  const response = await fetch(`https://slack.com/api/${method}?${query}`, { headers: { authorization: `Bearer ${token}` }, signal });
-  if (!response.ok) throw new Error(`Slack ${method} failed: HTTP ${response.status}`);
-
-  const data = (await response.json()) as SlackResponse;
-  if (!data.ok) {
-    const scope = data.needed ? ` (missing scope: ${data.needed}; app currently has: ${data.provided ?? "unknown"})` : "";
-    throw new Error(`Slack ${method} failed: ${data.error ?? "unknown error"}${scope}`);
-  }
-  return data;
+/** A Slack read on b's bot token. Blank and undefined parameters are left out, so tools can pass their inputs straight through. */
+export async function slackRead(method: string, params: Record<string, string | number | boolean | undefined>, signal?: AbortSignal) {
+  const body = Object.fromEntries(Object.entries(params).filter(([, value]) => value !== undefined && value !== ""));
+  return slackApi<SlackResponse>(method, body, { signal });
 }
 
 /** Display names for Slack user IDs, one users.info call per distinct ID. Unknown IDs map to undefined. */
@@ -47,7 +31,7 @@ export async function userNames(ids: Iterable<string>, signal?: AbortSignal) {
   await Promise.all(
     [...new Set(ids)].map(async (id) => {
       try {
-        const { user } = (await slackApi("users.info", { user: id }, signal)) as {
+        const { user } = (await slackRead("users.info", { user: id }, signal)) as {
           user?: { name?: string; real_name?: string; profile?: { display_name?: string; real_name?: string } };
         };
         names.set(id, user?.profile?.display_name || user?.profile?.real_name || user?.real_name || user?.name);
@@ -61,7 +45,10 @@ export async function userNames(ids: Iterable<string>, signal?: AbortSignal) {
 
 /** Messages in the shape the tools return, with each author's display name resolved. */
 export async function formatMessages(messages: SlackMessage[], signal?: AbortSignal) {
-  const names = await userNames(messages.flatMap((m) => (m.user ? [m.user] : [])), signal);
+  const names = await userNames(
+    messages.flatMap((m) => (m.user ? [m.user] : [])),
+    signal,
+  );
   return messages.map((m) => ({
     ts: m.ts,
     user: m.user ?? m.bot_id,
