@@ -27,7 +27,7 @@ The contract:
 - **Exit** when the connection drops, auth fails, or the service's keepalives stop. Don't build your own reconnect loop; the runner restarts you.
 - Read secrets from environment variables named after the saved credentials you pass, such as `PARTICLE_TOKEN` or `HOME_ASSISTANT_TOKEN`. Never write a secret into the code. If a credential is missing, ask your owner for it with `credentials` first.
 - `typescript` runs under bun, with `fetch` and `WebSocket` built in and no npm installs. `python` runs `python3 -u` with only the standard library unless you installed more on that Satellite. `bash` is good for `curl -N` or `mosquitto_sub` piped through `jq -c`.
-- Keep events as the service sends them, and drop only pure noise. Filters do the narrowing later.
+- Keep the source as broad as the service allows, whatever the current request is about. Subscribe to every event type: for Home Assistant, `subscribe_events` with no `event_type`; for Particle, the whole stream, not one event name. Don't filter, drop, or reshape events in the listener. One source serves every later subscription, so narrowing belongs in each subscription's filter, never in the source.
 
 Never make something happen to get a test event. Don't toggle a light, call a service, or publish an event unless your owner asked for that change. A listener only reads. If nothing arrives while you test, wait longer or ask your owner to trigger something.
 
