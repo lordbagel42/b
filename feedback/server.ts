@@ -4,6 +4,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
+import { answer, fieldSchema, idSchema, reportFields, text, ToolError, type Tool } from "./mcp.ts";
 import { authorizationURL, newTransaction, seal, signIn, unseal, type Config, type Transaction } from "./oauth.ts";
 import {
   BUG_FIELDS,
@@ -118,50 +119,160 @@ function insert(fields: Record<string, string>, source: string, sourceRef: strin
   return row;
 }
 
+function find(q: string, product: string, status = "") {
+  const reports = all().filter((r) => (!product || r.product === product) && (!status || r.status === status));
+  // A query with no searchable words, such as "the", lists everything like no query does.
+  return words(q).size
+    ? similar(reports, q, 20).map(({ report, score }) => ({ ...brief(report), score }))
+    : reports.slice(0, 50).map(brief);
+}
+
+/** Validates and files a draft, or returns what to fix. */
+function fileReport(input: Record<string, unknown>, source: string) {
+  const checked = validate(input);
+  if (!checked.ok) return { error: "Fix these and file again.", problems: checked.errors };
+  const sourceRef = typeof input.source_ref === "string" ? input.source_ref.trim().slice(0, 500) : "";
+  const others = all();
+  const report = insert(checked.fields, source, sourceRef);
+  const possibleDuplicates = similar(
+    others.filter((r) => r.product === report.product),
+    `${report.title} ${report.summary}`,
+  )
+    // Reworded copies of the same problem score 0.4 and up; different problems about the same feature stay under 0.3.
+    .filter((m) => m.score >= 0.35)
+    .map(({ report: r }) => brief(r));
+  console.log(`report #${report.id} filed by ${source}: ${report.product} ${report.kind}`);
+  return {
+    ...brief(report),
+    next: "Filed as a draft for raygen to review. It is not sent to Vercel until raygen sends it.",
+    possibleDuplicates,
+  };
+}
+
+// Review notes and the Vercel link stay between raygen, the review page, and reviewer tokens.
+function shared(report: Report, reviewer: boolean) {
+  const { review_note, vercel_url, ...rest } = report;
+  return { ...rest, ...(reviewer && { review_note, vercel_url }), text: copyText(report) };
+}
+
+// Sources in FEEDBACK_REVIEWERS (such as "amp") can edit reports and record review decisions over MCP, like raygen's review page.
+const REVIEWERS = (env.FEEDBACK_REVIEWERS ?? "")
+  .split(",")
+  .map((name) => name.trim().toLowerCase())
+  .filter(Boolean);
+
+function mustFind(args: Record<string, unknown>): Report {
+  const report = Number.isInteger(args.id) ? byId(args.id as number) : undefined;
+  if (!report) throw new ToolError(`No report #${String(args.id)}.`);
+  return report;
+}
+
+const TOOLS: Tool[] = [
+  {
+    name: "search_reports",
+    description:
+      "Find reports by words in their title and summary, best match first, or list the newest 50 without a query. Search before filing.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        product: reportFields.product,
+        status: { type: "string", enum: [...STATUSES] },
+      },
+      additionalProperties: false,
+    },
+    run: (args) => ({ reports: find(String(args.query ?? ""), String(args.product ?? ""), String(args.status ?? "")) }),
+  },
+  {
+    name: "get_report",
+    description: "Read one report in full, with `text`, the version to paste to Vercel.",
+    inputSchema: idSchema(),
+    run: (args, caller) => shared(mustFind(args), caller.reviewer),
+  },
+  {
+    name: "file_report",
+    description: "File a draft report for raygen to review. Only file what you reproduced, with exact commands, output, and versions.",
+    inputSchema: {
+      ...fieldSchema,
+      properties: { ...reportFields, source_ref: text("Where this came from, such as an Amp thread URL.") },
+      required: EDITABLE.filter((name) => name !== "steps" && name !== "evidence"),
+    },
+    run: (args, caller) => {
+      const filed = fileReport(args, caller.source);
+      if (filed.problems) throw new ToolError(`${filed.error}\n- ${filed.problems.join("\n- ")}`);
+      return filed;
+    },
+  },
+  {
+    name: "edit_report",
+    description: "Change some of a report's fields; the rest keep their values.",
+    inputSchema: idSchema(reportFields),
+    reviewer: true,
+    run: (args) => {
+      const report = mustFind(args);
+      const checked = validate({ ...report, ...args });
+      if (!checked.ok) throw new ToolError(`Fix these and edit again:\n- ${checked.errors.join("\n- ")}`);
+      db.prepare(
+        `update reports set ${EDITABLE.map((n) => `${n}=?`).join(",")}, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') where id=?`,
+      ).run(...EDITABLE.map((n) => checked.fields[n]!), report.id);
+      return shared(byId(report.id)!, true);
+    },
+  },
+  {
+    name: "review_report",
+    description:
+      "Record a review decision: ready (approved to send), submitted (posted to Vercel; give vercel_url, the Slack or leaderboard link), verified, fixed, rejected, or duplicate. Omitted fields keep their values.",
+    inputSchema: idSchema(
+      {
+        status: { type: "string", enum: [...STATUSES] },
+        review_note: text("Raygen's private note. Not sent to Vercel."),
+        vercel_url: text("Where it was posted, such as the Slack message link."),
+      },
+      ["status"],
+    ),
+    reviewer: true,
+    run: (args) => {
+      const report = mustFind(args);
+      if (!STATUSES.includes(args.status as never)) throw new ToolError(`status must be one of ${STATUSES.join(", ")}.`);
+      const note = typeof args.review_note === "string" ? args.review_note.slice(0, 2000) : report.review_note;
+      const link = typeof args.vercel_url === "string" ? args.vercel_url.trim().slice(0, 500) : report.vercel_url;
+      db.prepare(
+        "update reports set status=?, review_note=?, vercel_url=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') where id=?",
+      ).run(args.status as string, note, link, report.id);
+      console.log(`report #${report.id} marked ${String(args.status)} over MCP`);
+      return shared(byId(report.id)!, true);
+    },
+  },
+];
+
+async function mcp(req: IncomingMessage, res: ServerResponse) {
+  // Stateless: no sessions and no server-sent stream, so GET has nothing to offer.
+  if (req.method !== "POST") return send(res, 405, "", { allow: "POST" });
+  const source = apiSource(req);
+  if (!source) return json(res, 401, { error: "Send Authorization: Bearer <feedback token>." });
+  const message = await readJson(req);
+  const reply = answer(message, TOOLS, { source, reviewer: REVIEWERS.includes(source) });
+  if (!reply) return send(res, 202, "");
+  return json(res, 200, reply);
+}
+
 async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   const source = apiSource(req);
   if (!source) return json(res, 401, { error: "Send Authorization: Bearer <feedback token>." });
 
-  if (req.method === "GET" && url.pathname === "/api/reports") {
-    const product = url.searchParams.get("product") ?? "";
-    const q = url.searchParams.get("q") ?? "";
-    const reports = all().filter((r) => !product || r.product === product);
-    // A query with no searchable words, such as "the", lists everything like no query does.
-    const found = words(q).size
-      ? similar(reports, q, 20).map(({ report, score }) => ({ ...brief(report), score }))
-      : reports.slice(0, 50).map(brief);
-    return json(res, 200, { reports: found });
-  }
+  if (req.method === "GET" && url.pathname === "/api/reports")
+    return json(res, 200, { reports: find(url.searchParams.get("q") ?? "", url.searchParams.get("product") ?? "") });
 
   if (req.method === "POST" && url.pathname === "/api/reports") {
-    const input = await readJson(req);
-    const checked = validate(input);
-    if (!checked.ok) return json(res, 422, { error: "Fix these and file again.", problems: checked.errors });
-    const sourceRef = typeof input.source_ref === "string" ? input.source_ref.trim().slice(0, 500) : "";
-    const others = all();
-    const report = insert(checked.fields, source, sourceRef);
-    const possibleDuplicates = similar(
-      others.filter((r) => r.product === report.product),
-      `${report.title} ${report.summary}`,
-    )
-      // Reworded copies of the same problem score 0.4 and up; different problems about the same feature stay under 0.3.
-      .filter((m) => m.score >= 0.35)
-      .map(({ report: r }) => brief(r));
-    console.log(`report #${report.id} filed by ${source}: ${report.product} ${report.kind}`);
-    return json(res, 201, {
-      ...brief(report),
-      next: "Filed as a draft for raygen to review. It is not sent to Vercel until raygen sends it.",
-      possibleDuplicates,
-    });
+    const filed = fileReport(await readJson(req), source);
+    return filed.problems ? json(res, 422, filed) : json(res, 201, filed);
   }
 
   const one = /^\/api\/reports\/(\d+)$/.exec(url.pathname);
   if (req.method === "GET" && one) {
     const report = byId(Number(one[1]));
     if (!report) return json(res, 404, { error: "No such report." });
-    // Review notes stay between raygen and the review page.
-    const { review_note: _note, vercel_url: _link, ...shared } = report;
-    return json(res, 200, { ...shared, text: copyText(report) });
+    return json(res, 200, shared(report, false));
   }
   if (req.method === "POST" && url.pathname === "/api/bugs") {
     const checked = validateBug(await readJson(req));
@@ -345,6 +456,7 @@ createServer(async (req, res) => {
   try {
     url = new URL(req.url ?? "/", BASE);
     if (url.pathname === "/health") return json(res, 200, { ok: true });
+    if (url.pathname === "/mcp") return await mcp(req, res);
     if (url.pathname.startsWith("/api/")) return await api(req, res, url);
     if (url.pathname.startsWith("/auth/")) return await auth(req, res, url);
     return await pages(req, res, url);
@@ -352,7 +464,7 @@ createServer(async (req, res) => {
     const status = error instanceof HttpError ? error.status : 500;
     if (status === 500) console.error(error);
     const message = error instanceof HttpError ? error.message : "Something went wrong.";
-    return url.pathname.startsWith("/api/")
+    return url.pathname.startsWith("/api/") || url.pathname === "/mcp"
       ? json(res, status, { error: message })
       : send(res, status, layout("Error", `<p>${message}</p>`));
   }
