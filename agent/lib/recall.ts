@@ -57,8 +57,8 @@ export function recallDepth(query: string) {
 }
 // Similarity scales differ. Calibrated separately on paraphrases with competing notes.
 const MIN_SCORE = { openai: 0.27, bge: 0.47 };
-// A weaker BGE hit can support recall if the provider fails, but shouldn't replace it.
-const BGE_PRIMARY_MIN = 0.6;
+// Logged with each OpenAI comparison: how often BGE's best match is a strong one.
+const BGE_STRONG = 0.6;
 // Cache-fill slices: embed at most this many values, or this many characters of chunk text,
 // per embedMany call, and insert the slice before starting the next (see similarity).
 const SLICE_VALUES = 32;
@@ -121,6 +121,14 @@ async function chunkId(chunk: Chunk) {
 async function queryId(query: string) {
   const { createHash } = await import("node:crypto");
   return createHash("sha256").update(`${EMBEDDING_MODEL}\0${query}`).digest("hex").slice(0, 32);
+}
+
+/** Every note chunk's index ID and embedded text, as recall scores them; the BGE backfill indexes exactly these. */
+export async function noteEntries(notes: { path: string; content: string }[]) {
+  const { chunks } = await import("./relevant.js");
+  const all = notes.flatMap((note) => chunks(note.path, note.content));
+  const ids = await Promise.all(all.map(chunkId));
+  return all.map((chunk, i) => ({ id: ids[i]!, text: asText(chunk) }));
 }
 
 const asText = (chunk: Chunk) => `${chunk.path}${chunk.heading ? ` › ${chunk.heading}` : ""}: ${chunk.text}`;
@@ -463,7 +471,9 @@ export async function matchNotes(
       const lexical = keywordWeight(keyword[i]);
       // A freshly written fact must be discoverable before its background embedding lands.
       // Adding generic keyword overlap to BGE favored distractors over paraphrases.
-      const relevance = score === null ? lexical : model === "bge" ? score : 0.9 * score + 0.1 * lexical;
+      // An unembedded chunk needs the same keyword strength whichever model's floor applies.
+      const relevance =
+        score === null ? lexical + MIN_SCORE[model] - MIN_SCORE.openai : model === "bge" ? score : 0.9 * score + 0.1 * lexical;
       return relevance + (exact ? MIN_SCORE[model] : 0);
     });
     return pick(all, combined, { limit, budget, min: MIN_SCORE[model] });
@@ -471,14 +481,13 @@ export async function matchNotes(
   const local = async (stop: AbortSignal) => {
     const ids = await Promise.all(all.map(chunkId));
     const scores = await localScores(query, ids, all.map(asText), stop);
-    return scores && { picked: rank(scores, "bge"), confident: scores.some((score) => score >= BGE_PRIMARY_MIN) };
+    return scores && { picked: rank(scores, "bge"), confident: scores.some((score) => score !== null && score >= BGE_STRONG) };
   };
   const signal = AbortSignal.any([opts.signal, AbortSignal.timeout(VECTOR_TIMEOUT_MS)]);
   const vectorStartedAt = Date.now();
   const deadlineAt = vectorStartedAt + VECTOR_TIMEOUT_MS;
   const fill: FillProgress = { missing: 0, embedded: 0, inserted: 0, chars: 0 };
   let vector: (number | null)[] | null = null;
-  let backup: Chunk[] | undefined;
   if (opts.vectors) {
     try {
       const adaptive = mode === "bge" && all.length > 0;
@@ -489,18 +498,20 @@ export async function matchNotes(
       if (adaptive) {
         const stop = AbortSignal.any([signal, AbortSignal.timeout(400)]);
         const candidate = await bounded(local(stop), stop).catch(() => null);
-        if (opts.phases) opts.phases.bge = candidate?.confident ? 1 : 0;
-        if (candidate?.confident && candidate.picked.length) {
+        // BGE answers whenever its index covers the notes and the worker replies in time; OpenAI runs
+        // behind it to keep the rollback index current and log how often the two agree.
+        if (opts.phases) opts.phases.bge = candidate ? 1 : 0;
+        // An empty pick isn't an answer: OpenAI and keywords get their chance below.
+        if (candidate?.picked.length) {
           const { waitUntil } = await import("@vercel/functions");
           const shadow = async () => {
             const result = await bounded(similarity(query, all, remoteSignal, { queryEmbedding }), remoteSignal);
-            comparePicks(rank(result.scores, "openai"), candidate.picked, Date.now() - vectorStartedAt, true);
+            comparePicks(rank(result.scores, "openai"), candidate.picked, Date.now() - vectorStartedAt, candidate.confident);
             await result.background?.();
           };
           waitUntil(shadow().catch(() => console.warn("memory_bge OpenAI comparison failed")));
           return { picked: candidate.picked, hybrid: true };
         }
-        backup = candidate?.picked;
       }
       const result = await bounded(
         similarity(query, all, signal, {
@@ -529,11 +540,8 @@ export async function matchNotes(
       if (opts.phases) opts.phases.vector = Date.now() - vectorStartedAt;
     }
   }
-  if (!vector && backup?.length) return { picked: backup, hybrid: true };
   if (!vector) return { picked: pick(all, keyword, { limit, budget, min: 0 }), hybrid: false };
-  const picked = rank(vector, "openai");
-  if (backup) comparePicks(picked, backup, Date.now() - vectorStartedAt, false);
-  return { picked, hybrid: true };
+  return { picked: rank(vector, "openai"), hybrid: true };
 }
 
 type PastLine = { at: string; sessionId: string; app: string | null; role: string; text: string };
@@ -550,11 +558,60 @@ export type Gathered = {
   reach: { sessions: number; latest: string | null; newest?: { session: string; latest: string | null }[] } | null;
 };
 
+export type PastSearch = { past: Promise<PastLine[]>; reach: Promise<Gathered["reach"]> };
+
+/**
+ * The past-conversation half of recall: matching lines and how deep the record goes. It needs only
+ * the words, not the notes, so callers start it before listing and reading notes (see gatherFor).
+ */
+export function startPastSearch(said: string, excludeSession: string, signal: AbortSignal, phases?: RecallPhases): PastSearch {
+  const { past: pastLimit } = recallDepth(said);
+  const cleaned = pastText(said, pastLimit);
+  const past = (async (): Promise<PastLine[]> => {
+    const limit = excludeSession ? pastLimit : pastLimit * 2;
+    if (!limit) return [];
+    const pastStartedAt = Date.now();
+    try {
+      const { related } = await import("./transcripts.js");
+      // related requires every meaningful term. Remove history scaffolding so a
+      // question about "porch lights last time" can find the original request.
+      const lines = await bounded(related({ text: cleaned, excludeSession, limit }, signal), signal);
+      return lines.map(({ at, sessionId, app, role, text }) => ({ at, sessionId, app, role, text }));
+    } catch (error) {
+      (timedOut(error) ? console.warn : console.error)("past-conversation recall failed", error);
+      return [];
+    } finally {
+      if (phases) phases.past = Date.now() - pastStartedAt;
+    }
+  })();
+  // the depth check runs beside the other recall work, because waiting for it afterwards would add its whole latency to the turn.
+  const reach = (async () => {
+    if (!pastLimit) return null;
+    const { words: meaningful } = await import("./relevant.js");
+    const terms = [...new Set(meaningful(cleaned))];
+    if (terms.length < 2) return null;
+    const reachStartedAt = Date.now();
+    try {
+      const { reach } = await import("./transcripts.js");
+      return await bounded(
+        reach({ text: cleaned, excludeSession, terms: terms.join(" ") }),
+        AbortSignal.any([signal, AbortSignal.timeout(VECTOR_TIMEOUT_MS)]),
+      );
+    } catch {
+      return null;
+    } finally {
+      if (phases) phases.reach = Date.now() - reachStartedAt;
+    }
+  })();
+  return { past, reach };
+}
+
 /**
  * The message's matches from notes and past conversations. With excludeSession "", the session is
  * left in and twice the past lines are fetched, so renderRecall can drop the session's own.
  * opts.phraseLookup / opts.queryEmbedding are the turn-start pre-started promises (see
- * startPhraseLookup / startQueryEmbedding); without them, both start here as before.
+ * startPhraseLookup / startQueryEmbedding); without them, both start here as before. opts.pastSearch
+ * is startPastSearch already running; without it, the search starts here once the phrase is ruled out.
  */
 export async function gatherFor(
   said: string,
@@ -565,52 +622,18 @@ export async function gatherFor(
     signal: AbortSignal;
     queryEmbedding?: QueryEmbedding;
     phraseLookup?: PhraseLookup;
+    pastSearch?: PastSearch;
     phases?: RecallPhases;
   },
 ): Promise<Gathered> {
-  const { chunks, words: meaningful } = await import("./relevant.js");
+  const { chunks } = await import("./relevant.js");
   const phraseLookup = opts.phraseLookup ?? startPhraseLookup(said, opts.phases);
   const all = notes.flatMap((note) => chunks(note.path, note.content));
   // A known command runs its ability without a model, so the slower recall would go unread.
   // The lookup started at turn start where the caller pre-started it, so this await no longer
   // waits for the files to be read first; chunking above already ran while it was in flight.
   const known = await phraseLookup;
-  const { past: pastLimit } = recallDepth(said);
-  const cleaned = pastText(said, pastLimit);
-  const pastPromise = (async (): Promise<PastLine[]> => {
-    const limit = opts.excludeSession ? pastLimit : pastLimit * 2;
-    if (known || !limit) return [];
-    const pastStartedAt = Date.now();
-    try {
-      const { related } = await import("./transcripts.js");
-      // related requires every meaningful term. Remove history scaffolding so a
-      // question about "porch lights last time" can find the original request.
-      return await bounded(related({ text: cleaned, excludeSession: opts.excludeSession, limit }, opts.signal), opts.signal);
-    } catch (error) {
-      (timedOut(error) ? console.warn : console.error)("past-conversation recall failed", error);
-      return [];
-    } finally {
-      if (opts.phases) opts.phases.past = Date.now() - pastStartedAt;
-    }
-  })();
-  // the depth check runs beside the other recall work, because waiting for it afterwards would add its whole latency to the turn.
-  const reachPromise = (async () => {
-    if (known || !pastLimit) return null;
-    const terms = [...new Set(meaningful(cleaned))];
-    if (terms.length < 2) return null;
-    const reachStartedAt = Date.now();
-    try {
-      const { reach } = await import("./transcripts.js");
-      return await bounded(
-        reach({ text: cleaned, excludeSession: opts.excludeSession, terms: terms.join(" ") }),
-        AbortSignal.any([opts.signal, AbortSignal.timeout(VECTOR_TIMEOUT_MS)]),
-      );
-    } catch {
-      return null;
-    } finally {
-      if (opts.phases) opts.phases.reach = Date.now() - reachStartedAt;
-    }
-  })();
+  const search = known ? undefined : (opts.pastSearch ?? startPastSearch(said, opts.excludeSession, opts.signal, opts.phases));
   const [{ picked, hybrid }, past, reach] = await Promise.all([
     matchNotes(said, all, {
       vectors: !known,
@@ -619,16 +642,10 @@ export async function gatherFor(
       phases: opts.phases,
       app: opts.app,
     }),
-    pastPromise,
-    reachPromise,
+    search?.past ?? [],
+    search?.reach ?? null,
   ]);
-  return {
-    picked,
-    hybrid,
-    past: past.map(({ at, sessionId, app, role, text }) => ({ at, sessionId, app, role, text })),
-    pastLimit,
-    reach,
-  };
+  return { picked, hybrid, past, pastLimit: recallDepth(said).past, reach };
 }
 
 /** The recall message for one session: what gatherFor found, without that session's own lines. */

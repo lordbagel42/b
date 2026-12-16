@@ -3,7 +3,7 @@ import { isScheduleAuth } from "eve/schedules";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { memoryMode, warmBge } from "../lib/bge";
-import type { Gathered, QueryEmbedding, RecallPhases } from "../lib/recall";
+import type { Gathered, PastSearch, QueryEmbedding, RecallPhases } from "../lib/recall";
 import { applyEdits, editInput } from "../lib/memory-edit";
 import * as repo from "../lib/memory-repo";
 import { rememberPersonName } from "../lib/slack-mentions";
@@ -192,7 +192,7 @@ async function relevantNotes(
   files: { path: string; sha: string }[],
   excludeSession: string,
   signal: AbortSignal,
-  opts: { queryEmbedding?: QueryEmbedding; phases?: RecallPhases; app?: string },
+  opts: { queryEmbedding?: QueryEmbedding; pastSearch?: PastSearch; phases?: RecallPhases; app?: string },
 ) {
   const { recallable, gatherFor } = await import("../lib/recall");
   const searchable = files.filter((file) => recallable(file.path));
@@ -202,10 +202,20 @@ async function relevantNotes(
     app: opts.app,
     signal,
     queryEmbedding: opts.queryEmbedding,
+    pastSearch: opts.pastSearch,
     // eligible shortcuts were checked before listing
     phraseLookup: Promise.resolve(null),
     phases: opts.phases,
   });
+}
+
+/** Which version of every recallable note a recall read, so an early result made from older notes is never used. */
+async function notesVersion(files: Files) {
+  const { recallable } = await import("../lib/recall");
+  const { createHash } = await import("node:crypto");
+  const hash = createHash("sha256");
+  for (const file of files) if (recallable(file.path)) hash.update(`${file.path}\0${file.sha}\n`);
+  return hash.digest("hex").slice(0, 32);
 }
 
 type Files = Awaited<ReturnType<typeof repo.listFiles>>;
@@ -214,7 +224,7 @@ type Files = Awaited<ReturnType<typeof repo.listFiles>>;
  * owner's latest conversation on another app (null when it doesn't apply, false when it failed).
  * Nothing in it is written for one session yet, so it can be found before the session is known.
  */
-type Spoken = { notes: Gathered | { error: string }; elsewhere: TranscriptHit[] | null | false };
+type Spoken = { notes: Gathered | { error: string }; elsewhere: TranscriptHit[] | null | false; version?: string };
 
 async function spoken(
   said: string,
@@ -223,7 +233,7 @@ async function spoken(
   signal: AbortSignal,
   opts: { app?: string; privateApp?: string; turn?: string; phases?: RecallPhases },
 ): Promise<Spoken> {
-  const { bounded, startQueryEmbedding, recallDepth } = await import("../lib/recall");
+  const { bounded, startQueryEmbedding, startPastSearch, recallDepth } = await import("../lib/recall");
   // Leave room for keyword results when optional network work runs out of time.
   const optional = AbortSignal.any([signal, AbortSignal.timeout(opts.privateApp === "voice" ? 550 : 4_000)]);
   const mode = memoryMode(opts.app);
@@ -235,20 +245,26 @@ async function spoken(
     slack: opts.app === "slack",
     turn: opts.turn,
   });
-  const files = await bounded(filesPromise, signal);
+  // Past conversations need only the words, so they run while the notes are listed and read.
+  const pastSearch = startPastSearch(said, excludeSession, optional, opts.phases);
   const privateApp = opts.privateApp;
-  const [notes, carried] = await Promise.all([
-    bounded(relevantNotes(said, files, excludeSession, optional, { queryEmbedding, phases: opts.phases, app: opts.app }), signal).catch(
-      (error) => ({ error: (error as Error).message }),
-    ),
+  const carriedPromise =
     privateApp && recallDepth(said).past > 0
       ? bounded(
           timedPhase(opts.phases, "elsewhere", () => elsewhere(excludeSession, privateApp, optional)),
           optional,
         ).catch(() => false as const)
-      : null,
+      : null;
+  const files = await bounded(filesPromise, signal);
+  const [notes, carried, version] = await Promise.all([
+    bounded(
+      relevantNotes(said, files, excludeSession, optional, { queryEmbedding, pastSearch, phases: opts.phases, app: opts.app }),
+      signal,
+    ).catch((error) => ({ error: (error as Error).message })),
+    carriedPromise,
+    notesVersion(files),
   ]);
-  return { notes, elsewhere: carried };
+  return { notes, elsewhere: carried, version };
 }
 
 /** What spoken() found, written for one session: that session's own lines leave the past and the other conversation. */
@@ -511,8 +527,14 @@ async function recall(
       ? Promise.race([
           ...(own ? [own.then((result) => ({ result, early: false }))] : []),
           ahead.found.then((result) => (result ? { result, early: true } : (own ?? fresh()).then((r) => ({ result: r, early: false })))),
-        ]).then(({ result, early }) => {
-          if (early) phases.ahead = 1;
+        ]).then(async ({ result, early }) => {
+          if (!early) return written(result, sessionId);
+          // A note written since the early run, such as by the turn just before, makes it stale.
+          if (result.version !== (await notesVersion(await filesPromise))) {
+            phases.aheadStale = 1;
+            return written(await (own ?? fresh()), sessionId);
+          }
+          phases.ahead = 1;
           return written(result, sessionId);
         })
       : said

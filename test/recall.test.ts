@@ -14,6 +14,8 @@ import { test } from "node:test";
 
 type StubConfig = {
   bge?: number[];
+  // How many of the requested chunks the BGE index holds; all by default.
+  bgeIndexed?: number;
   reach?: { sessions: number; latest: string | null };
   // Every requested chunk id is already in memory_chunk, with this embedding.
   haveAll?: boolean;
@@ -73,6 +75,11 @@ export async function db() {
   const s = globalThis.__recallStub;
   return {
     async query(sql, params = []) {
+      if (sql.includes("select id from memory_bge_base_v15")) {
+        const ids = params[0];
+        return { rows: ids.slice(0, s.cfg.bgeIndexed ?? ids.length).map((id) => ({ id })) };
+      }
+      if (sql.includes("insert into memory_bge_base_v15")) return { rows: [] };
       if (sql.includes("from memory_bge_base_v15")) {
         const ids = params.at(-1);
         return { rows: ids.map((id, i) => ({ id, score: s.cfg.bge[i] })) };
@@ -288,13 +295,14 @@ async function flushFill() {
 
 const noteChunk = (i: number) => ({ path: `notes/note-${i}.md`, heading: "Lanterns", text: `lanterns note ${i}`, line: i + 1 });
 
-test("BGE skips cold starts, trusts strong paraphrases and defers weak matches to OpenAI", async () => {
+test("BGE answers once warm and indexed, and OpenAI answers on a cold start or a thin index", async () => {
   resetStub({ haveAll: true, bge: [0.59, 0.6] });
   const previous = process.env.B_MEMORY_EMBEDDING;
   process.env.B_MEMORY_EMBEDDING = "bge";
   try {
     const all = [noteChunk(0), { ...noteChunk(1), text: "Porch lighting" }];
     const run = () => matchNotes("lanterns", all, { app: "voice", signal: new AbortController().signal, vectors: true });
+    // Cold worker: OpenAI, which ranks the literal lanterns note first.
     assert.equal((await run()).picked[0], all[0]);
     assert.equal(state.embedCalls.length, 1);
     const runtime = "recall-test:bge";
@@ -310,13 +318,45 @@ test("BGE skips cold starts, trusts strong paraphrases and defers weak matches t
     gate.resolve();
     await settle(() => state.cache.size === 2);
     assert.equal(state.cache.size, 2);
+    // A weaker best match is still BGE's answer: the paraphrase, not OpenAI's literal match.
     state.cfg.bge = [0.48, 0.599];
-    assert.equal((await run()).picked[0], all[0]);
+    assert.equal((await run()).picked[0], all[1]);
+    // The OpenAI comparison still runs behind every BGE answer.
     assert.equal(state.embedCalls.length, 4);
+    // Nothing clears BGE's floor: OpenAI answers instead of an empty recall.
+    state.cfg.bge = [0.3, 0.2];
+    assert.equal((await run()).picked[0], all[0]);
+    assert.equal(state.embedCalls.length, 5);
+    // With half the chunks unindexed BGE doesn't answer, so OpenAI does.
+    state.cfg.bgeIndexed = 1;
+    assert.equal((await run()).picked[0], all[0]);
+    assert.equal(state.embedCalls.length, 6);
+    state.cfg.bgeIndexed = undefined;
     process.env.B_MEMORY_EMBEDDING = "openai";
     state.cfg.bge = [0.59, 0.9];
     assert.equal((await run()).picked[0], all[0]);
-    assert.equal(state.embedCalls.length, 5);
+  } finally {
+    if (previous === undefined) delete process.env.B_MEMORY_EMBEDDING;
+    else process.env.B_MEMORY_EMBEDDING = previous;
+  }
+});
+
+test("under BGE, a note not indexed yet is found by its words as easily as under OpenAI", async () => {
+  const all = [...Array.from({ length: 19 }, (_, i) => noteChunk(i)), { ...noteChunk(19), text: "Spare porch key lives upstairs" }];
+  resetStub({ bge: [0.5, ...Array(18).fill(0.3)], bgeIndexed: 19 });
+  const previous = process.env.B_MEMORY_EMBEDDING;
+  process.env.B_MEMORY_EMBEDDING = "bge";
+  try {
+    (await import("recall-test:bge" as string)).warm();
+    // One rare shared word: enough for OpenAI's keyword bar, so it must be enough under BGE too.
+    const { picked } = await matchNotes("where's the spare?", all, {
+      app: "slack",
+      signal: new AbortController().signal,
+      vectors: true,
+    });
+    assert.ok(picked.includes(all[19]!), "the unindexed note is recalled");
+    // Let the OpenAI comparison behind it finish, so it can't fill the next test's cache.
+    await settle(() => state.inserts.length > 0);
   } finally {
     if (previous === undefined) delete process.env.B_MEMORY_EMBEDDING;
     else process.env.B_MEMORY_EMBEDDING = previous;
