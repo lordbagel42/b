@@ -18,10 +18,10 @@ export function contextBudgetFromEnv(raw = process.env.B_CONTEXT_BUDGET_TOKENS):
   return Number.isFinite(n) && n >= 20_000 ? Math.floor(n) : DEFAULT_CONTEXT_BUDGET_TOKENS;
 }
 
-// The summary is written by a cheap, non-reasoning model instead of the turn's model, which otherwise
-// spends seconds and reasoning tokens on it and resets the prompt cache. B_COMPACTION_MODEL sets it
+// The summary is written by DeepSeek V4.1 Flash, which the Token Pass covers, instead of whatever
+// model the turn is on (ultrafast would bill Fireworks for it). B_COMPACTION_MODEL sets it
 // (default DEFAULT_COMPACTION_MODEL); "off" or "" omits the option, so eve picks the turn's model.
-export const DEFAULT_COMPACTION_MODEL = "meta/muse-ember-1.1";
+export const DEFAULT_COMPACTION_MODEL = "deepseek/deepseek-v4.1-flash";
 
 export function compactionModelFromEnv(raw = process.env.B_COMPACTION_MODEL): string | undefined {
   if (raw === undefined) return DEFAULT_COMPACTION_MODEL;

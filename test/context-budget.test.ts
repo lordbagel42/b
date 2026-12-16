@@ -6,8 +6,8 @@ import { test } from "node:test";
 import { compactionModelFromEnv, DEFAULT_COMPACTION_MODEL } from "../agent/lib/context-budget.ts";
 
 test("unset B_COMPACTION_MODEL uses the default summary model", () => {
-  assert.equal(compactionModelFromEnv(undefined), "meta/muse-ember-1.1");
-  assert.equal(DEFAULT_COMPACTION_MODEL, "meta/muse-ember-1.1");
+  assert.equal(compactionModelFromEnv(undefined), "deepseek/deepseek-v4.1-flash");
+  assert.equal(DEFAULT_COMPACTION_MODEL, "deepseek/deepseek-v4.1-flash");
 });
 
 test("a custom B_COMPACTION_MODEL is used as given, trimmed", () => {

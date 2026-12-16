@@ -11,7 +11,7 @@ import { z } from "zod";
 // channels/workers.ts).
 
 const FX_VERSION = "v0.0.20";
-const MODEL = process.env.B_CODE_MODEL ?? "meta/muse-ember-1.1";
+const MODEL = process.env.B_CODE_MODEL ?? "moonshotai/kimi-k3.1-pro";
 const CHECK_EVERY = "5m";
 const MAX_SECONDS = 4 * 60 * 60;
 const MAX_CHECKS = 50;

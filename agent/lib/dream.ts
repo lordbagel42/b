@@ -3,9 +3,9 @@
 //
 // The dream used to reach conversations through memory__read_conversations, which returns at most a
 // few hundred lines at a time — a keyhole, and a dream that can only see through a keyhole has to
-// guess at what it missed. Savant reads up to 4M tokens in one request, so a dream can take a whole
-// day (or several, on the deep pass) without summarizing it away first, and the notes then come from
-// the source rather than from a summary of the source.
+// guess at what it missed. The reader takes up to 1M tokens in one request, so a dream can take a
+// whole day without summarizing it away first, and the notes then come from the source rather than
+// from a summary of the source.
 //
 // This module reaches Postgres, so it must never be imported into a workflow's driver body: the dream
 // tool only touches it through a dynamic import inside a "use step" function. Importing it statically
@@ -16,11 +16,11 @@ import { between, type TranscriptHit } from "./transcripts.js";
 /** Four characters per token is close enough for sizing a prompt. */
 const CHARS_PER_TOKEN = 4;
 
-/** ~1.4M tokens: comfortably inside Savant's window and enough for a busy day. */
-export const DEFAULT_MAX_CHARS = 5_600_000;
+/** ~600K tokens: enough for a busy day, with room for the brief and the report in a 1M window. */
+export const DEFAULT_MAX_CHARS = 2_400_000;
 
-/** ~3.5M tokens, for the once-a-day deep pass. Still short of the 4M ceiling on purpose. */
-export const DEEP_MAX_CHARS = 14_000_000;
+/** ~900K tokens, for the once-a-day deep pass. Still short of the reader's 1M window on purpose. */
+export const DEEP_MAX_CHARS = 3_600_000;
 
 /** Lines per database page while walking the window. */
 const PAGE = 500;

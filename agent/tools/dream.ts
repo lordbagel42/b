@@ -8,8 +8,8 @@ import { isOwner } from "../lib/owner.js";
 
 // The dream reads through a separate model on purpose. Thinking about a conversation and reading a
 // week of conversations are different jobs: the first wants a fast chat model, the second wants the
-// longest context available. So the reading happens on SubQ Savant (4M tokens, and free on the AI
-// Gateway while that lasts) and the writing lands here, where memory's own tools live. b still talks
+// longest context available. So the reading happens on Kimi K3.1 Pro (1M tokens, covered by the Token
+// Pass) and the writing lands here, where memory's own tools live. b still talks
 // on its normal model; nothing about a conversation changes.
 //
 // lib/dream.ts imports pg, and this tool wraps a workflow: a static import of it would pull Node
@@ -37,7 +37,7 @@ function briefFor(window: TranscriptWindow, opts: { deep: boolean }) {
 const dream = defineWorkflowTool({
   description:
     "Read a long stretch of your own conversations and get back what belongs in long-term memory. Use it in the dream: " +
-    "it hands the whole window to a long-context reader (SubQ Savant) instead of paging through it a few hundred lines at a time. " +
+    "it hands the whole window to a long-context reader (Kimi K3.1 Pro) instead of paging through it a few hundred lines at a time. " +
     "Results come back as findings (new facts, likely corrections, contradictions, patterns), which you then apply with your memory tools. " +
     "Pass since as the last cursor and maxChars 0 for the default budget. Scheduled runs select the daily lookback automatically.",
   // All required: DeepSeek drops optional arguments. Empty string / 0 means "not given".
@@ -48,7 +48,7 @@ const dream = defineWorkflowTool({
       .number()
       .int()
       .min(0)
-      .describe("How much transcript to hand the reader. 0 uses the default (~1.4M tokens); the ceiling is ~3.5M."),
+      .describe("How much transcript to hand the reader. 0 uses the default (~600K tokens); the ceiling is ~900K."),
   }),
   availableInSubagents: false,
   label: { start: ({ since }) => `Dream: reading since ${since || "the beginning"}` },
@@ -86,7 +86,7 @@ async function gather(since: string, until: string, maxChars: number, callId: st
   const { startDream } = await import("../lib/dream-progress.js");
   const start = run ? await startDream(since, run) : { since, maxChars, lagAlert: null, deepDay: null };
   const pack = await readWindow({ since: start.since, until: run ? null : until.trim() || null, maxChars: start.maxChars });
-  const deep = run ? !!start.deepDay : maxChars >= DEEP_MAX_CHARS || pack.truncated || pack.tokens > 700_000;
+  const deep = run ? !!start.deepDay : maxChars >= DEEP_MAX_CHARS || pack.truncated || pack.tokens > 450_000;
   return { pack, lagAlert: start.lagAlert, run, deepDay: start.deepDay, deep };
 }
 
