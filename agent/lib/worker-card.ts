@@ -200,9 +200,11 @@ export async function refreshGroup(group: string, force = true, depth = 0) {
       [group, workerEnv, force],
     );
     if (!claim.rowCount) return;
-    // Taken before the jobs are read, so anything that changes while this edit is in flight is still
-    // dirty afterwards and gets one more pass.
-    const started = new Date();
+    // The database's clock at the claim, taken before the jobs are read, so anything that changes
+    // while this edit is in flight is still dirty afterwards and gets one more pass. Not this
+    // instance's clock: updated_at is written by Postgres, and a skewed instance would mark a final
+    // status change as already shown.
+    const started: string = claim.rows[0].snapshot;
     const members = await groupWorkers(group);
     if (!members.length) {
       await db.query(`update b_worker_card set lease=null where group_key=$1 and env=$2`, [group, workerEnv]);
@@ -211,8 +213,8 @@ export async function refreshGroup(group: string, force = true, depth = 0) {
     const body = renderGroup(await Promise.all(members.map(async (worker) => ({ worker, steps: await stepsFor(worker) }))));
     const ts = await publish(thread, claim.rows[0].ts, body);
     await db.query(
-      `update b_worker_card set ts=$2,synced=$3,lease=null where group_key=$1 and env=$5 and lease=$4::timestamptz+interval '30 seconds'`,
-      [group, ts, started, claim.rows[0].snapshot, workerEnv],
+      `update b_worker_card set ts=$2,synced=$3::timestamptz,lease=null where group_key=$1 and env=$4 and lease=$3::timestamptz+interval '30 seconds'`,
+      [group, ts, started, workerEnv],
     );
     if (!claim.rows[0].ts) {
       const { rememberPost } = await import("./slack-outbound.js");
@@ -223,7 +225,7 @@ export async function refreshGroup(group: string, force = true, depth = 0) {
         source: "worker progress",
       });
     }
-    const { rowCount } = await db.query(`select 1 from b_worker where env=$1 and card_group=$2 and updated_at>$3 limit 1`, [
+    const { rowCount } = await db.query(`select 1 from b_worker where env=$1 and card_group=$2 and updated_at>$3::timestamptz limit 1`, [
       workerEnv,
       group,
       started,
