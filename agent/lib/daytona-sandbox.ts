@@ -94,15 +94,6 @@ export interface DaytonaSandboxHandle {
   createSnapshot(name: string, timeout?: number): Promise<unknown>;
 }
 
-/** The bit of a sandbox session a prepare hook needs: one shell command, its output, its exit code. */
-export interface ShellRunner {
-  run(options: { readonly signal?: AbortSignal; readonly command: string }): PromiseLike<{
-    readonly exitCode?: number;
-    readonly stdout?: string;
-    readonly stderr?: string;
-  }>;
-}
-
 export interface DaytonaSandboxOptions {
   /** Base image the template snapshot is built from. Defaults to B_DAYTONA_IMAGE, then node:22-bookworm. */
   readonly image?: string;
@@ -117,11 +108,9 @@ export interface DaytonaSandboxOptions {
   /** Tests, and anything with its own client, pass one; production loads @daytona/sdk on first use. */
   readonly client?: () => Promise<DaytonaClient>;
   /**
-   * Runs inside the template, after the workspace and skills are in place, such as installing
-   * agent-browser and its Chromium.
+   * Goes into the template name, so a changed prepare (a new agent-browser) rebuilds the snapshot.
+   * The prepare itself never reaches this provider: eve keeps it and runs it inside ctx.populate.
    */
-  readonly prepare?: (session: ShellRunner) => Promise<void> | void;
-  /** Goes into the template name, so a changed prepare (a new agent-browser) rebuilds the snapshot. */
   readonly prepareKey?: string;
 }
 
@@ -198,10 +187,9 @@ export function daytonaEnvironment(options: DaytonaSandboxOptions = {}) {
       try {
         await ensureSudo(build);
         await ensureWorkspace(build, root);
-        // Seeding the workspace and skills, then the authored prepare, over one connection is what
-        // makes the snapshot something a session can start from.
+        // populate seeds the workspace and skills and then runs the authored prepare, over one
+        // connection, which is what makes the snapshot something a session can start from.
         await ctx.populate(connect(build, root));
-        if (options.prepare) await options.prepare(shellOf(build, root));
         await build.createSnapshot(template, 1800);
         return { snapshotId: template };
       } finally {
@@ -464,19 +452,6 @@ async function wake(sandbox: DaytonaSandboxHandle): Promise<void> {
   if (running(state)) return;
   if (state === "destroyed") throw new SandboxSessionGoneError(`Daytona sandbox ${sandbox.name ?? sandbox.id} is destroyed.`);
   await sandbox.start(180);
-}
-
-/**
- * A blocking shell for the prepare hook: `executeCommand` waits for the command and hands back the
- * combined output, which is all an install needs. Everything on the connection path streams instead.
- */
-function shellOf(sandbox: DaytonaSandboxHandle, root: string): ShellRunner {
-  return {
-    async run({ command }) {
-      const result = await sandbox.process.executeCommand(`cd ${q(root)}\nexec bash -lc ${q(command)} 2>&1`, undefined, undefined, 3600);
-      return { exitCode: result.exitCode ?? 0, stdout: result.result ?? "", stderr: "" };
-    },
-  };
 }
 
 // Daytona runs plain images such as node:22-bookworm as root without sudo, and agent-browser's install

@@ -199,25 +199,6 @@ test("prepare builds one template snapshot from the image and seeds it", async (
   assert.match(logs.join("\n"), /building Daytona template eve-tpl-deadbeef/);
 });
 
-test("prepare runs the authored prepare hook inside the template, before the snapshot", async () => {
-  const fake = fakeDaytona();
-  const { ctx } = prepareContext();
-  const ran: string[] = [];
-  const artifact = await provider(fake, {
-    prepare: async (session) => {
-      const result = await session.run({ command: "npm install -g agent-browser@0.45.0" });
-      ran.push(`${result.exitCode}:${result.stdout}`);
-    },
-  }).prepare(ctx);
-
-  const build = fake.sandboxes.get(String(fake.created[0].name))!;
-  // The hook runs in the workspace, as a login shell, so it sees the same PATH a session does.
-  assert.ok(build.record.commands.some((command) => command.includes("exec bash -lc 'npm install -g agent-browser@0.45.0' 2>&1")));
-  assert.deepEqual(ran, ["0:"]);
-  assert.deepEqual(build.record.snapshots, ["eve-tpl-deadbeef"]);
-  assert.deepEqual(artifact, { snapshotId: "eve-tpl-deadbeef" });
-});
-
 test("the prepare key belongs to the template name, so a new browser rebuilds it", async () => {
   const seen: Record<string, unknown>[] = [];
   await provider(fakeDaytona(), { prepareKey: "agent-browser@0.45.0" }).prepare(prepareContext("deadbeef", seen).ctx);
