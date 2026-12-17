@@ -49,8 +49,8 @@ const event_sources = defineTool({
         : `${{ create: "Connecting", update: "Updating", remove: "Removing", peek: "Peeking at", restart: "Restarting", rotate: "Rotating the token for" }[action]} ${name}`,
   },
   async execute(input) {
-    const store = await import("../lib/sources.js");
-    const listener = await import("../lib/source-listener.js");
+    const store = await import("../lib/satellites/sources.js");
+    const listener = await import("../lib/satellites/source-listener.js");
     const { action } = input;
     if (action === "list") return { sources: await store.listSources() };
 
@@ -72,7 +72,7 @@ const event_sources = defineTool({
       if (isListener && (!input.satellite || !input.language || !input.code.trim()))
         return { error: "A listener needs a satellite, a language, and its code. Test the code with satellite_exec first." };
       if (isListener) {
-        const { loadCredentials } = await import("../lib/credentials.js");
+        const { loadCredentials } = await import("../lib/atlas/credentials.js");
         try {
           await loadCredentials(input.credentials);
         } catch (error) {

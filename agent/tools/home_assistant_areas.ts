@@ -25,7 +25,7 @@ const home_assistant_areas = defineTool({
   availableInSubagents: false,
   label: { start: ({ action, target }) => (action === "list" ? "Reading Home Assistant rooms" : `Moving ${target}`) },
   async execute({ action, query, target, area }, ctx) {
-    const { withWs } = await import("../lib/home-assistant.js");
+    const { withWs } = await import("../lib/atlas/home-assistant.js");
     return withWs(async (call) => {
       const [areas, devices, entities] = (await Promise.all([
         call({ type: "config/area_registry/list" }),

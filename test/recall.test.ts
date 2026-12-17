@@ -97,8 +97,9 @@ registerHooks({
   },
 });
 
-const { gatherFor, matchNotes, recallTurn, renderRecall, skipRecall, recallBudget, recallDepth } = await import("../agent/lib/recall.ts");
-const { willDispatch } = await import("../agent/lib/dispatch.ts");
+const { gatherFor, matchNotes, recallTurn, renderRecall, skipRecall, recallBudget, recallDepth } =
+  await import("../agent/lib/memory/recall.ts");
+const { willDispatch } = await import("../agent/lib/abilities/dispatch.ts");
 const { messageText, turnText } = await import("../agent/lib/said.ts");
 const warmWorker = async () => (await import("recall-test:bge" as string)).warm();
 
@@ -253,7 +254,7 @@ test("a known command skips recall only on a turn dispatch will answer, and keep
 test("recall started ahead skips a known command only where the turn can dispatch it", async () => {
   resetStub({ phrases: [{ phrase: "lanterns", slug: "lights", args: {}, reply: "", disabled_at: null }] });
   state.notes = notes;
-  const { recallAhead } = await import("../agent/lib/recall-ahead.ts");
+  const { recallAhead } = await import("../agent/lib/memory/recall-ahead.ts");
   const lines = await captureLogs("memory_ahead", async () => {
     await recallAhead("voice", "lanterns", true);
     await recallAhead("slack", "lanterns", false);
@@ -272,8 +273,8 @@ test("recall started ahead skips a known command only where the turn can dispatc
 test("a run started ahead by one bundle copy of the module is the one another copy's turn takes", async () => {
   // The eve bundler emits a copy of a module per chunk: a channel's copy starts the run and the
   // memory provider's copy takes it, so the runs in flight can't live in either copy's own scope.
-  const channel = await import("../agent/lib/recall-ahead.ts?copy=channel" as string);
-  const provider = await import("../agent/lib/recall-ahead.ts?copy=provider" as string);
+  const channel = await import("../agent/lib/memory/recall-ahead.ts?copy=channel" as string);
+  const provider = await import("../agent/lib/memory/recall-ahead.ts?copy=provider" as string);
   assert.notEqual(channel.recallAhead, provider.recallAhead, "two copies of the module");
   const listing = Promise.withResolvers<void>();
   resetStub({ listing: listing.promise });

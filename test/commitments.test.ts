@@ -7,8 +7,8 @@ process.env.B_OWNER_SMS = "+12025550123";
 process.env.PBX_CALLS_URL = "https://pbx.invalid";
 process.env.PBX_CALLS_TOKEN = "fixture";
 process.env.VERCEL_ENV = "development";
-const { commitments, privateOwner } = await import("../agent/lib/commitments.ts");
-const { decision, setPreference, shouldNotify, remindOwner } = await import("../agent/lib/notifications.ts");
+const { commitments, privateOwner } = await import("../agent/lib/routines/commitments.ts");
+const { decision, setPreference, shouldNotify, remindOwner } = await import("../agent/lib/routines/notifications.ts");
 
 test("only the actual owner in a one-to-one conversation has access", () => {
   function allowed(id: string, type?: string, via?: string) {

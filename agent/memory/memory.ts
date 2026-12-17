@@ -3,13 +3,13 @@ import { isScheduleAuth } from "eve/schedules";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { appOf, trusted, who } from "../lib/caller.js";
-import { applyEdits, editInput } from "../lib/memory-edit.js";
-import * as repo from "../lib/memory-repo.js";
+import { applyEdits, editInput } from "../lib/memory/memory-edit.js";
+import * as repo from "../lib/memory/memory-repo.js";
 import { isOwner } from "../lib/owner.js";
 import { messageText, onlyText, saidIn, textOf, turnStart } from "../lib/said.js";
-import { MAX_CHARS, guardSql } from "../lib/sql-guard.js";
-import * as transcripts from "../lib/transcripts.js";
-import { mark } from "../lib/turn-clock.js";
+import { MAX_CHARS, guardSql } from "../lib/memory/sql-guard.js";
+import * as transcripts from "../lib/memory/transcripts.js";
+import { mark } from "../lib/models/turn-clock.js";
 
 type Message = { role: string; content: unknown; kind?: string; metadata?: Record<string, unknown> };
 
@@ -50,8 +50,8 @@ const provider = defineMemoryProvider({
             ? undefined
             : { heard: saidIn(ctx.turn.input), sender: caller.authenticator === "slack" ? caller.principalId : undefined };
         const app = appOf(caller);
-        const { recallBudget, recallTurn, voiceMessages } = await import("../lib/recall.js");
-        const { willDispatch } = await import("../lib/dispatch.js");
+        const { recallBudget, recallTurn, voiceMessages } = await import("../lib/memory/recall.js");
+        const { willDispatch } = await import("../lib/abilities/dispatch.js");
         const signal = AbortSignal.any([ctx.abortSignal, AbortSignal.timeout(recallBudget(app))]);
         // Someone's own message, not b's background work or a webhook: only these can skip recall.
         const live = !!caller && !isScheduleAuth(caller) && !["worker", "worker-report", "events", "routine"].includes(String(app));
@@ -112,11 +112,11 @@ const provider = defineMemoryProvider({
             ctx.abortSignal,
           ),
         "recall-use": async () => {
-          const { recordUsed } = await import("../lib/recall-use.js");
+          const { recordUsed } = await import("../lib/memory/recall-use.js");
           await recordUsed({ turnId: ctx.turn.id, sessionId: ctx.session.id, text: turnText(messages, ctx.turn) });
         },
-        "unsent-promise": async () => (await import("../lib/call-ends.js")).checkUnsentPromise(ctx),
-        learn: async () => (await import("../lib/learn-queue.js")).queueTurn(ctx),
+        "unsent-promise": async () => (await import("../lib/voice/call-ends.js")).checkUnsentPromise(ctx),
+        learn: async () => (await import("../lib/abilities/learn-queue.js")).queueTurn(ctx),
       };
       const names = Object.keys(jobs) as (keyof typeof jobs)[];
       const results = await Promise.allSettled(names.map((name) => jobs[name]()));
@@ -124,13 +124,13 @@ const provider = defineMemoryProvider({
         if (result.status === "rejected") console.warn(`memory_capture_failed ${names[i]}`, result.reason);
       });
     },
-    // Before a long session is summarized, keep what only its tool calls held (lib/journal.ts).
+    // Before a long session is summarized, keep what only its tool calls held (lib/memory/journal.ts).
     // Never throws: a failure here would fail the compaction.
     async "compaction.requested"(ctx) {
       const caller = ctx.session.auth.current;
       if (isScheduleAuth(caller) || caller?.attributes.via === "eval") return;
       try {
-        const { flush } = await import("../lib/journal.js");
+        const { flush } = await import("../lib/memory/journal.js");
         const saved = await flush(
           { id: ctx.session.id, who: who(ctx.session.auth) ?? "unknown" },
           ctx.messages as Message[],
@@ -147,7 +147,7 @@ const provider = defineMemoryProvider({
     const commitMessage = (why: string) => `${why.trim()}\n\nvia ${by}, session ${ctx.session.id}`;
 
     async function retire(input: { path: string; claim: string; why: string; replaced_by: string; sha?: string }, signal: AbortSignal) {
-      const { archivePathFor, planRetire } = await import("../lib/retire.js");
+      const { archivePathFor, planRetire } = await import("../lib/memory/retire.js");
       const path = repo.cleanPath(input.path);
       const file = await repo.readFile(path, signal);
       if (!file) throw new Error(`${path} doesn't exist.`);
@@ -192,7 +192,7 @@ const provider = defineMemoryProvider({
     }
 
     async function checkSize(path: string, content: string, signal: AbortSignal) {
-      const { sizeLimitError } = await import("../lib/memory-limits.js");
+      const { sizeLimitError } = await import("../lib/memory/memory-limits.js");
       const error = sizeLimitError(repo.cleanPath(path), content, await repo.listFiles(signal));
       if (error) throw new Error(error);
     }
@@ -206,7 +206,7 @@ const provider = defineMemoryProvider({
           const file = await repo.readFile(path, call.abortSignal);
           const text = file?.content.split("\n")[line - 1];
           if (!file || !text?.trim()) throw new Error("No claim there. Search notes again.");
-          const { citations } = await import("../lib/retire.js");
+          const { citations } = await import("../lib/memory/retire.js");
           return {
             path: file.path,
             sha: file.sha,
@@ -437,7 +437,7 @@ const provider = defineMemoryProvider({
           limit: z.number().int().min(1).max(50).default(10),
         }),
         async execute(input) {
-          const { stats } = await import("../lib/recall-use.js");
+          const { stats } = await import("../lib/memory/recall-use.js");
           const rows = await stats({ direction: input.direction, limit: input.limit });
           const header = input.direction === "top" ? "Recall use, most used first:" : "Recall use, least used first:";
           if (!rows.length) return `${header}\nNo recalled note lines have been injected at least twice yet.`;

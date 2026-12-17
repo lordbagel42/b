@@ -5,12 +5,12 @@ export default defineSchedule({
   cron: "*/30 * * * *",
   run({ waitUntil }) {
     waitUntil(
-      import("../lib/collectors/index.js")
+      import("../lib/atlas/collectors/index.js")
         .then(({ collectAll }) => collectAll())
         .then((results) => console.log("collectors", JSON.stringify(results))),
     );
     waitUntil(
-      import("../lib/home-events.js")
+      import("../lib/atlas/home-events.js")
         .then(({ indexEvents }) => indexEvents())
         .then((result) => console.log("home_events", JSON.stringify(result)))
         .catch((error) => console.error("home_events failed", error)),

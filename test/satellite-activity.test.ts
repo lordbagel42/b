@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import pg from "pg";
-import { activityName, activityResult } from "../agent/lib/satellite-card.ts";
-import { handleSatelliteRefresh, render } from "../agent/lib/satellite-live.ts";
+import { activityName, activityResult } from "../agent/lib/satellites/satellite-activity.ts";
+import { handleSatelliteRefresh, render } from "../agent/lib/satellites/satellite-live.ts";
 
 const helper = {
   call_id: "a",

@@ -5,8 +5,8 @@ import { offloadContent } from "eve/tools";
 import type { ApprovalContext } from "eve/tools/approval";
 
 import { isOwnRun } from "../lib/caller.js";
-import { mcpServers } from "../lib/mcp-servers";
-import { isOwner, ownerApproval, ownerSlackId } from "../lib/owner";
+import { mcpServers } from "../lib/mcp-servers.js";
+import { isOwner, ownerApproval, ownerSlackId } from "../lib/owner.js";
 
 // Vercel hosts b: its own logs, traces, and Agent Runs, plus full admin over the owner's Vercel account.
 // Owner-only; the owner signs in with their Vercel account the first time b calls it.

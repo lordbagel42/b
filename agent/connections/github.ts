@@ -1,6 +1,6 @@
 import { defineMcpClientConnection } from "eve/connections";
 
-import { mcpServers } from "../lib/mcp-servers";
+import { mcpServers } from "../lib/mcp-servers.js";
 
 // b's own GitHub account. The Vercel Connect API-key connector holds a b-the-agent token,
 // and /x/all turns on every toolset GitHub's MCP server has.

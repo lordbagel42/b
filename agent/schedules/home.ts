@@ -34,6 +34,6 @@ export default defineSchedule({
   cron: "40 10 * * *",
   timezone: "America/Boise",
   run({ to, waitUntil }) {
-    waitUntil(import("../lib/owner-run.js").then(({ startOwnerRun }) => startOwnerRun(to, "b:home", "Home check", task)));
+    waitUntil(import("../lib/routines/owner-run.js").then(({ startOwnerRun }) => startOwnerRun(to, "b:home", "Home check", task)));
   },
 });

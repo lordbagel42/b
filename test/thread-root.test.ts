@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ROOT_CHARS, clearThreadRootCache, clipRoot, threadRootText } from "../agent/lib/thread-root.ts";
+import { ROOT_CHARS, clearThreadRootCache, clipRoot, threadRootText } from "../agent/lib/slack/thread-root.ts";
 
 function fakeSlack(replies: Record<string, string>, calls: string[] = []) {
   return async (op: string, body: Record<string, string | number | boolean | undefined>) => {

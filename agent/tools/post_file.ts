@@ -1,8 +1,8 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { APPS } from "../lib/outbound";
-import { slackThreadTarget } from "../lib/slack-thread";
+import { APPS } from "../lib/outbound.js";
+import { slackThreadTarget } from "../lib/slack/slack-thread.js";
 
 const MAX_BYTES = 25 * 1024 * 1024;
 
@@ -29,7 +29,7 @@ const post_file = defineTool({
     let bytes: Buffer;
     let name: string;
     if (source === "satellite") {
-      const { callSatellite, getSatellite } = await import("../lib/satellites.js");
+      const { callSatellite, getSatellite } = await import("../lib/satellites/satellites.js");
       const sat = await getSatellite(satellite);
       if (!sat || sat.status !== "paired") return { posted: false, error: `There's no paired Satellite named ${satellite}.` };
       const res = await callSatellite(sat, "/v1/files/read", { body: { path: location }, signal: ctx.abortSignal });

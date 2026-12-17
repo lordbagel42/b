@@ -1,11 +1,11 @@
-	// Runs the call-end wake-up delivery bounded retry (agent/lib/call-ends.ts) against stub
+	// Runs the call-end wake-up delivery bounded retry (agent/lib/voice/call-ends.ts) against stub
 	// session deliveries: a wake-up that lands, one that fails once and is retried within the
 	// cap, and one that never lands and gives up after the cap — each failure logged with the
 	// session id. No real session service or database is touched.
 	import assert from "node:assert/strict";
 	import { test } from "node:test";
 
-	import { WAKE_ATTEMPTS, historyFromLines, wakeSession } from "../agent/lib/call-ends.ts";
+	import { WAKE_ATTEMPTS, historyFromLines, wakeSession } from "../agent/lib/voice/call-ends.ts";
 
 	const failed: { label: string; sessionId: string; error: unknown }[] = [];
 	const log = (label: string, sessionId: string, error: unknown) => failed.push({ label, sessionId, error });

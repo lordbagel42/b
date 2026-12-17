@@ -3,18 +3,18 @@ import { defineDynamic, type DynamicModelContext } from "eve/models";
 import { isScheduleAuth } from "eve/schedules";
 
 import { warmSoul } from "./instructions/soul.js";
-import { warmBge } from "./lib/bge.js";
-import { contextBudget } from "./lib/context-budget.js";
-import { fireworksCacheProviderOptions } from "./lib/fireworks-cache.js";
-import { ultrafastModel } from "./lib/model-fallback.js";
-import { selectTimer } from "./lib/model-select-log.js";
-import { decideUltrafast, rootSessionId } from "./lib/model-selection.js";
-import { DEEPSEEK_MODEL_ID, FIREWORKS_CONTEXT_WINDOW_TOKENS } from "./lib/models.js";
+import { warmBge } from "./lib/memory/bge.js";
+import { contextBudget } from "./lib/models/context-budget.js";
+import { fireworksCacheProviderOptions } from "./lib/models/fireworks-cache.js";
+import { ultrafastModel } from "./lib/models/model-fallback.js";
+import { selectTimer } from "./lib/models/model-select-log.js";
+import { decideUltrafast, rootSessionId } from "./lib/models/model-selection.js";
+import { DEEPSEEK_MODEL_ID, FIREWORKS_CONTEXT_WINDOW_TOKENS } from "./lib/models/models.js";
 import { isOwner } from "./lib/owner.js";
-import { isThanks } from "./lib/recall.js";
+import { isThanks } from "./lib/memory/recall.js";
 import { turnText } from "./lib/said.js";
 
-// eve's own compaction, which is the fallback when the budget in lib/context-budget.ts is off. That
+// eve's own compaction, which is the fallback when the budget in lib/models/context-budget.ts is off. That
 // budget compacts at an absolute measured size (B_CONTEXT_BUDGET_TOKENS, default 128K) before any
 // model call, workers' mid-turn calls included.
 //
@@ -57,11 +57,11 @@ export default defineAgent({
     // or an eve upgrade that changes the derivation, cannot quietly start deleting transcripts.
     workflow: { retention: "default" },
   },
-  // Runs before every model call. lib/model-selection.ts has the rules for which model a step gets.
+  // Runs before every model call. lib/models/model-selection.ts has the rules for which model a step gets.
   model: defineDynamic(async (ctx) => {
     const timer = selectTimer(ctx);
-    // A command they've said before, word for word, runs its ability with no model call (lib/dispatch.ts).
-    const { dispatchModel } = await import("./lib/dispatch.js");
+    // A command they've said before, word for word, runs its ability with no model call (lib/abilities/dispatch.ts).
+    const { dispatchModel } = await import("./lib/abilities/dispatch.js");
     timer.mark("import");
     const dispatched = await dispatchModel(ctx);
     timer.mark("dispatch");

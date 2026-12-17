@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { compactionModelFromEnv, DEFAULT_COMPACTION_MODEL } from "../agent/lib/context-budget.ts";
+import { compactionModelFromEnv, DEFAULT_COMPACTION_MODEL } from "../agent/lib/models/context-budget.ts";
 
 test("unset B_COMPACTION_MODEL uses the default summary model", () => {
   assert.equal(compactionModelFromEnv(undefined), "deepseek/deepseek-v4.1-flash");

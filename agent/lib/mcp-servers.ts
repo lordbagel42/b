@@ -44,7 +44,7 @@ export const mcpServers = {
     url: HOME_ASSISTANT_MCP,
     auth: {
       getToken: async () => {
-        const { connectionToken } = await import("./credentials.js");
+        const { connectionToken } = await import("./atlas/credentials.js");
         return connectionToken("HOME_ASSISTANT_TOKEN", HOME_ASSISTANT_MCP);
       },
     },

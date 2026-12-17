@@ -1,5 +1,5 @@
 import selfImprovement from "@eve/self-improvement";
-import { DEEPSEEK_MODEL_ID } from "../lib/models.js";
+import { DEEPSEEK_MODEL_ID } from "../lib/models/models.js";
 
 // b's one loop that turns what went wrong into code. Every morning its own app schedule reads Agent
 // Runs, its minimized tool observations and every open report_issue record (lib/reports.ts), reproduces

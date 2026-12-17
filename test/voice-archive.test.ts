@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import pg from "pg";
-import { createVoiceArchive } from "../agent/lib/voice-archive.ts";
+import { createVoiceArchive } from "../agent/lib/voice/voice-archive.ts";
 
 process.env.POSTGRES_URL = "postgres://fixture.invalid";
 process.env.B_BOARD_INSPECTOR_KEY = "fixture";

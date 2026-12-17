@@ -1,9 +1,9 @@
 import { defineChannel, POST } from "eve/channels";
 import { z } from "zod";
 
-import { isOwner } from "../lib/owner";
+import { isOwner } from "../lib/owner.js";
 
-// Events from sources b connected itself to (lib/sources.ts). Each registered source is one event in
+// Events from sources b connected itself to (lib/satellites/sources.ts). Each registered source is one event in
 // this channel's catalog, so `eve__subscribe({ source: "sources", event: "<source>", input: <filter> })`
 // works for a source b added a minute ago. eve only delivers to a subscription whose input equals the
 // emitted one, so subscribing records the filter, and ingest tests each batch against every recorded
@@ -36,7 +36,7 @@ let cached: { at: number; list: Promise<{ name: string; description: string; inp
 function catalog() {
   if (cached && Date.now() - cached.at < 30_000) return cached.list;
   const list = (async () => {
-    const { eventNames, listSources } = await import("../lib/sources.js");
+    const { eventNames, listSources } = await import("../lib/satellites/sources.js");
     const [sources, names] = await Promise.all([listSources(), eventNames()]);
     return sources.map((s) => {
       const seen = names.get(s.name)?.slice(0, 15);
@@ -78,7 +78,7 @@ export default defineChannel({
         // Not an event turn, a coding agent, or an eval acting as the owner: the owner, in person.
         const via = auth?.attributes.via;
         if (!isOwner(auth) || (via && via !== "voice")) throw new Error("Only your owner, directly, can subscribe to sources.");
-        const { recordFilter } = await import("../lib/sources.js");
+        const { recordFilter } = await import("../lib/satellites/sources.js");
         await recordFilter(subscription.event, subscription.input);
       },
       onEvent({ event, auth }) {
@@ -89,7 +89,7 @@ export default defineChannel({
   },
   routes: [
     POST("/eve/v1/sources/:name", async (request, { params, experimental }) => {
-      const store = await import("../lib/sources.js");
+      const store = await import("../lib/satellites/sources.js");
       const name = params.name!.toLowerCase();
       if (!store.SOURCE_NAME.test(name)) return new Response("not found", { status: 404 });
       const source = await store.getSource(name);

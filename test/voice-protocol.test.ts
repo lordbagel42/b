@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 process.env.B_VOICE_TOKEN = "offline";
-const { clientEvent, connection } = await import("../agent/lib/voice-protocol.ts");
+const { clientEvent, connection } = await import("../agent/lib/voice/voice-protocol.ts");
 
 const request = (query: string, headers: Record<string, string> = {}) =>
   connection(new Request(`https://example.org/eve/v1/voice/stream${query}`, { headers }));

@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { beginTurn, endTurn, workloadOf } from "../agent/lib/turn-clock.ts";
+import { beginTurn, endTurn, workloadOf } from "../agent/lib/models/turn-clock.ts";
 
 // Hermetic suite: the resolver reads `B_ULTRAFAST_OFF_UNTIL` from `process.env` on
 // every call, and on Vercel the build environment carries the project's production
@@ -237,7 +237,7 @@ type TimedCtxOptions = {
   messages?: unknown[];
   /** The turn's one text, the words an instant command is looked up for. */
   said?: string;
-  /** What the instant-command lookup returns (lib/dispatch.ts); only an owner's eval or routine turn asks. */
+  /** What the instant-command lookup returns (lib/abilities/dispatch.ts); only an owner's eval or routine turn asks. */
   phrase?: { slug: string; args: Record<string, unknown>; reply: string };
 };
 

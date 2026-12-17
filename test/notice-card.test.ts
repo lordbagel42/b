@@ -1,4 +1,4 @@
-// Every status message b posts on its own is a notice (agent/lib/notice-card.ts): the title bold in
+// Every status message b posts on its own is a notice (agent/lib/cards/notice-card.ts): the title bold in
 // a section so it wraps and shows in full, the metadata on a context line, the body as mrkdwn. The
 // first card to need this used a header block, which Slack draws huge and cuts at 150 characters,
 // and a plain_text body (2026-12-13).
@@ -7,13 +7,13 @@ import { test } from "node:test";
 
 import { cardToBlockKit } from "@chat-adapter/slack";
 
-import { abilityCard } from "../agent/lib/ability-card.ts";
-import { parse } from "../agent/lib/abilities.ts";
-import { noticeCard } from "../agent/lib/notice-card.ts";
-import type { Routine } from "../agent/lib/routine-control.ts";
-import { routineCard } from "../agent/lib/routine-card.ts";
-import { renderGroup, renderWorker } from "../agent/lib/worker-card.ts";
-import { workerRow } from "../agent/lib/workers.ts";
+import { abilityCard } from "../agent/lib/abilities/ability-card.ts";
+import { parse } from "../agent/lib/abilities/abilities.ts";
+import { noticeCard } from "../agent/lib/cards/notice-card.ts";
+import type { Routine } from "../agent/lib/routines/routine-control.ts";
+import { routineCard } from "../agent/lib/routines/routine-card.ts";
+import { renderGroup, renderWorker } from "../agent/lib/workers/worker-card.ts";
+import { workerRow } from "../agent/lib/workers/workers.ts";
 
 type Block = { type: string; text?: { type: string; text: string }; elements?: { type: string; text: string }[] };
 

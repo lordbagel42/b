@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import pg from "pg";
 import provider from "../agent/instrumentation/performance.ts";
-import { finishReply, markReply, type Sample } from "../agent/lib/performance.ts";
+import { finishReply, markReply, type Sample } from "../agent/lib/models/performance.ts";
 
 process.env.POSTGRES_URL = "postgres://fixture.invalid";
 process.env.B_BOARD_INSPECTOR_KEY = "fixture";

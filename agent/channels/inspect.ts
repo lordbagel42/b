@@ -1,7 +1,7 @@
 import { DELETE, GET, PATCH, POST, PUT, defineChannel } from "eve/channels";
 import { inspector } from "@vercel/board/inspect";
 
-import { team } from "../lib/board.js";
+import { team } from "../lib/mission-control/board.js";
 import { secretEquals } from "../lib/owner.js";
 
 // The Vercel Board inspector, served by b so the owner can open the team's board from any browser.
@@ -35,7 +35,7 @@ async function voice(request: Request, url: URL) {
   const missing = () => new Response(null, { status: 404, headers });
   const denied = (allow: string) => new Response(null, { status: 405, headers: { ...headers, allow } });
   try {
-    const archive = await import("../lib/voice-archive.js");
+    const archive = await import("../lib/voice/voice-archive.js");
     if (url.pathname === VOICE) {
       if (request.method !== "GET") return denied("GET");
       const recording = url.searchParams.get("recording");
@@ -92,8 +92,8 @@ async function handle(request: Request) {
   if (url.pathname === VOICE || url.pathname.startsWith(`${VOICE}/`)) return voice(request, url);
   if (url.pathname === `${BASE}/performance`) {
     if (request.method !== "GET") return new Response(null, { status: 405, headers: { allow: "GET" } });
-    const { performanceSummary } = await import("../lib/performance.js");
-    const { performancePage } = await import("../lib/performance-page.js");
+    const { performanceSummary } = await import("../lib/models/performance.js");
+    const { performancePage } = await import("../lib/models/performance-page.js");
     const summary = await performanceSummary().catch(() => null);
     return new Response(performancePage(summary), {
       status: summary ? 200 : 503,

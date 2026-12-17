@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { slackLinks, stableSlackText } from "../agent/lib/slack-markdown.ts";
+import { slackLinks, stableSlackText } from "../agent/lib/slack/slack-markdown.ts";
 
 const thread = "https://ampcode.com/threads/T-01a271ec-7db3-713c-b90f-f041e7c6615a";
 

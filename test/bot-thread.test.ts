@@ -1,4 +1,4 @@
-// Runs the bot-thread checks (agent/lib/bot-thread.ts) against a stubbed Slack request function:
+// Runs the bot-thread checks (agent/lib/slack/bot-thread.ts) against a stubbed Slack request function:
 // b's id comes from the env var when set and from one cached auth.test otherwise, a thread b
 // started or replied in is followed, and everything else is not. No network is touched.
 //
@@ -15,7 +15,7 @@ import {
   followsThread,
   rootPostedByBot,
   type SlackRequest,
-} from "../agent/lib/bot-thread.ts";
+} from "../agent/lib/slack/bot-thread.ts";
 import type { SlackMessage } from "eve/channels/slack";
 
 const BOT = "UBOT";

@@ -1,6 +1,6 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
-import { privateOwner } from "../lib/commitments.js";
+import { privateOwner } from "../lib/routines/commitments.js";
 
 const inbox = defineTool({
   description:
@@ -9,8 +9,8 @@ const inbox = defineTool({
   availableInSubagents: false,
   async execute({ limit }, ctx) {
     if (!privateOwner(ctx)) return { error: "Private owner chat only." };
-    const { commitments } = await import("../lib/commitments.js");
-    const { pendingNotices } = await import("../lib/notifications.js");
+    const { commitments } = await import("../lib/routines/commitments.js");
+    const { pendingNotices } = await import("../lib/routines/notifications.js");
     const [inbox, notices] = await Promise.all([commitments(limit), pendingNotices().catch(() => null)]);
     if (!notices) inbox.unavailable.push("notices");
     return { ...inbox, notices };

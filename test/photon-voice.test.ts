@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { audioNote, describeAudio, transcribeAudio } = await import("../agent/lib/photon-voice.ts");
-const { cleanTranscript } = await import("../agent/lib/voice-audio.ts");
+const { audioNote, describeAudio, transcribeAudio } = await import("../agent/lib/photon/photon-voice.ts");
+const { cleanTranscript } = await import("../agent/lib/voice/voice-audio.ts");
 
 const NOTE = "pho_att_01k2m3n4p5q6r7s8t9v0w1x2y";
 const bytes = new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02]);

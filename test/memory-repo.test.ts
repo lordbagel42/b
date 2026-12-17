@@ -46,7 +46,7 @@ globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier === "@vercel/connect") return { url: "memory-repo-test:connect", shortCircuit: true };
-    if (specifier === "./blob-store.js" && String(context.parentURL).includes("memory-repo")) {
+    if (specifier === "./note-cache.js" && String(context.parentURL).includes("memory-repo")) {
       return { url: "memory-repo-test:store", shortCircuit: true };
     }
     return next(specifier, context);
@@ -68,7 +68,7 @@ export const saveBlobs = async (entries) => { for (const entry of entries) globa
 (globalThis as { __stored?: Map<string, string> }).__stored = stored;
 (globalThis as { __saved?: { sha: string; text: string }[] }).__saved = saved;
 
-const { listFiles, prefetchFiles, readListed, writeFile } = await import("../agent/lib/memory-repo.ts");
+const { listFiles, prefetchFiles, readListed, writeFile } = await import("../agent/lib/memory/memory-repo.ts");
 // A few real turns, so the prefetch's own import and fetch settle without any await of it.
 const settle = async () => {
   for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));

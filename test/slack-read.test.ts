@@ -29,7 +29,7 @@ const calls: URL[] = [];
 globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
   const url = new URL(String(input));
   if (url.hostname === "api.vercel.com") return Response.json({ token: "xoxb-test", expiresAt: Date.now() + 3_600_000 });
-  // b's Slack calls are form-encoded POSTs (lib/slack-api.ts). Fold the form into the URL, so each
+  // b's Slack calls are form-encoded POSTs (lib/slack/slack-api.ts). Fold the form into the URL, so each
   // call's parameters read from one place below.
   for (const [key, value] of new URLSearchParams(String(init?.body ?? ""))) url.searchParams.set(key, value);
   calls.push(url);
@@ -135,7 +135,7 @@ test("user names map unknown IDs to null", async () => {
 });
 
 test("a rate limit is waited out once, and a refusal with an error status comes back as Slack's answer", async () => {
-  const { slackRequest } = await import("../agent/lib/slack-api.ts");
+  const { slackRequest } = await import("../agent/lib/slack/slack-api.ts");
   const stubbed = globalThis.fetch;
   const statuses = [429, 200, 429, 429, 503];
   let attempts = 0;

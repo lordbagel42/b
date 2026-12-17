@@ -3,10 +3,10 @@ import { test } from "node:test";
 import pg from "pg";
 
 import channel from "../agent/channels/pages.ts";
-import { detail, screenError, select, type Display } from "../agent/lib/live-display.ts";
-import { readDisplay } from "../agent/lib/pages.ts";
-import { appResponse } from "../agent/lib/page-app.ts";
-import { shortlist } from "../agent/lib/shortlist.ts";
+import { detail, screenError, select, type Display } from "../agent/lib/pages/live-display.ts";
+import { readDisplay } from "../agent/lib/pages/pages.ts";
+import { appResponse } from "../agent/lib/pages/page-app.ts";
+import { shortlist } from "../agent/lib/pages/shortlist.ts";
 import answer from "../agent/tools/answer_page.ts";
 import publish from "../agent/tools/publish_app.ts";
 import guide from "../agent/tools/publish_shortlist.ts";

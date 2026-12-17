@@ -7,7 +7,7 @@ import { test } from "node:test";
 process.env.B_TELNYX_HOOK = "test-hook-token-for-telnyx-hook-tests";
 delete process.env.TELNYX_PUBLIC_KEY;
 
-const { handleTelnyxHook, telnyxSummary } = await import("../agent/lib/telnyx-hook.ts");
+const { handleTelnyxHook, telnyxSummary } = await import("../agent/lib/voice/telnyx-hook.ts");
 
 const TOKEN = process.env.B_TELNYX_HOOK;
 

@@ -1,7 +1,7 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { nextCursor, slackRead, userNames } from "../lib/slack-read.js";
+import { nextCursor, slackRead, userNames } from "../lib/slack/slack-read.js";
 
 type Conversation = {
   id: string;

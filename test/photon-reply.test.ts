@@ -44,7 +44,7 @@ before(async () => {
 after(() => server.close());
 
 const { contentText, describeParent, isPhotonMessageId, quotedMessage, replyContext, replyToProblem, sendQuoted } = await import(
-  "../agent/lib/photon-reply.ts"
+  "../agent/lib/photon/photon-reply.ts"
 );
 
 test("only Photon's own message ids count", () => {

@@ -1,9 +1,9 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { postCardWithFallback } from "../lib/card-post";
-import { repairSpec, withoutImages, type CardSpec } from "../lib/card-spec";
-import { isOwner } from "../lib/owner";
+import { postCardWithFallback } from "../lib/cards/card-post.js";
+import { repairSpec, withoutImages, type CardSpec } from "../lib/cards/card-spec.js";
+import { isOwner } from "../lib/owner.js";
 
 const element = z.object({
   id: z.string().min(1).optional().describe("Unique id; required on any element a parent lists as a child."),
@@ -49,7 +49,7 @@ Text and Field content takes Slack markdown, so name a channel as <#C08T6CY7S10>
   availableInSubagents: false,
   label: { start: () => "Drawing a card" },
   async execute({ elements, channel, thread_ts }, ctx) {
-    const { slackBot, slackThreadId } = await import("../lib/slack-bot.js");
+    const { slackBot, slackThreadId } = await import("../lib/slack/slack-bot.js");
     const target = channel.trim();
     if (target && !isOwner(ctx.session.auth.current))
       return { posted: false, issues: ["Only your owner can have you post cards elsewhere."] };
@@ -90,7 +90,7 @@ Text and Field content takes Slack markdown, so name a channel as <#C08T6CY7S10>
     // The card posts through the Chat SDK exactly as built: the Slack adapter turns it into native
     // blocks, Table and Chart included. If Slack refuses the card, it is posted again without its
     // pictures (one unfetchable image must not cost the layout), and then as text if that fails too.
-    const { cardText, rememberPost } = await import("../lib/slack-outbound.js");
+    const { cardText, rememberPost } = await import("../lib/slack/slack-outbound.js");
     const strippedSpec = (): CardSpec => repairSpec(withoutImages(repairedSpec));
     const result = await postCardWithFallback({
       postCard: () => bot.thread(threadId).post(card),
@@ -101,7 +101,7 @@ Text and Field content takes Slack markdown, so name a channel as <#C08T6CY7S10>
     });
     if (!result.ok) return { posted: false, issues: [result.error] };
     // The card is its own message in the conversation, so the next turn over it has to know what it
-    // said. Its words go in the record, not its layout (lib/slack-outbound.ts).
+    // said. Its words go in the record, not its layout (lib/slack/slack-outbound.ts).
     const posted = result.imagesDropped ? strippedSpec() : repairedSpec;
     await rememberPost({ threadId, ts: result.id, text: cardText(posted), source: "a card you posted" });
     if (result.imagesDropped) return { posted: true, messageId: result.id, imagesDropped: true, issue: "Slack could not fetch a picture on this card, so it posted without any pictures. Use a raster URL (png, jpg, gif) instead of an .svg, or leave the image out." };

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { guardSql, jsonSql, outsideLog, runReadOnly, type Connector } from "../agent/lib/sql-guard.ts";
+import { guardSql, jsonSql, outsideLog, runReadOnly, type Connector } from "../agent/lib/memory/sql-guard.ts";
 
 test("writes, DDL, and multiple statements are rejected", () => {
   for (const sql of [

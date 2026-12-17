@@ -2,12 +2,12 @@ import { defineDynamicSchedules } from "eve/schedules";
 import { never } from "eve/tools/approval";
 import { z } from "zod";
 
-import routinesChannel from "../channels/routine-runs";
-import { isOwner } from "../lib/owner";
-import type { RoutinePayload } from "../lib/routines";
+import routinesChannel from "../channels/routine-runs.js";
+import { isOwner } from "../lib/owner.js";
+import type { RoutinePayload } from "../lib/routines/routines.js";
 
 // Routines: the owner asks b to do something on a schedule, from replaying a saved ability (no model
-// call: lib/dispatch.ts runs it) to a full turn that can do anything b can. Each routine is its own
+// call: lib/abilities/dispatch.ts runs it) to a full turn that can do anything b can. Each routine is its own
 // Vercel Schedule, so a new one needs no deploy. A fire starts a fresh turn on the routines channel
 // (agent/channels/routine-runs.ts). Nothing posts its final reply: it is only a log line, and the
 // task tells b what to send with send_message.
@@ -52,13 +52,13 @@ export default defineDynamicSchedules({
     if (payload.ability && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(payload.ability)) throw new Error(`${payload.ability} isn't an ability slug.`);
     if (!payload.ability && !payload.task.trim()) throw new Error("Give a task, or an ability to replay.");
     if (payload.ability) {
-      const { all } = await import("../lib/abilities.js");
+      const { all } = await import("../lib/abilities/abilities.js");
       const found = (await all(context.abortSignal)).find((a) => a.slug === payload.ability);
       if (!found?.run.length)
         throw new Error(`No saved ability ${payload.ability} with calls to replay. Grow it first, or use a task instead.`);
     }
     const prepared = { ...payload, task: payload.task.trim() };
-    const { remember } = await import("../lib/routines.js");
+    const { remember } = await import("../lib/routines/routines.js");
     await remember(context.name, prepared);
     return prepared;
   },
@@ -66,7 +66,7 @@ export default defineDynamicSchedules({
   auth: ({ principal }) => (isOwner(principal) ? { attributes: { role: "owner", user_id: principal.principalId, via: "routine" } } : null),
   async run({ payload, occurrence, schedule, to }) {
     const { failingStreak, paused, pauseNotified, remember, started, FAILURES_TO_PAUSE, ROUTINE_ABILITY } =
-      await import("../lib/routines.js");
+      await import("../lib/routines/routines.js");
     const display = occurrence.displayName ?? occurrence.name;
     const { retry, error: failing } = await failingStreak(occurrence.name, occurrence.executionId);
     if (retry && !failing) return;
@@ -75,7 +75,7 @@ export default defineDynamicSchedules({
         await schedule.disable();
         await paused(occurrence.name, occurrence.executionId, failing);
       }
-      const { shouldNotify } = await import("../lib/notifications.js");
+      const { shouldNotify } = await import("../lib/routines/notifications.js");
       if (
         !(await shouldNotify({
           source: "routine",

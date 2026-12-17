@@ -14,5 +14,5 @@ export function publicBase(): string {
   return deploymentBase() ?? "https://b.raygen.dev";
 }
 
-/** A published page (lib/pages.ts) by id. */
+/** A published page (lib/pages/pages.ts) by id. */
 export const pageUrl = (id: string) => `${publicBase()}/eve/v1/p/${id}`;

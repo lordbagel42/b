@@ -1,7 +1,7 @@
 import { defineAgent, defineDynamic } from "eve";
 
 import { isOwner } from "../../lib/owner.js";
-import { DEEPSEEK_MODEL_ID } from "../../lib/models.js";
+import { DEEPSEEK_MODEL_ID } from "../../lib/models/models.js";
 
 // Web research on DeepSeek V4.1 Flash, which the owner's Token Pass covers, so it costs no AI
 // Gateway credit. Owner-only, since it fetches pages from b's servers on their behalf.

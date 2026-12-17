@@ -9,22 +9,22 @@ import {
   type SlackMessage,
 } from "eve/channels/slack";
 import { SessionNotActiveError } from "eve/sessions";
-import { finishReply, markReply, type ReplyClock } from "../lib/performance";
+import { finishReply, markReply, type ReplyClock } from "../lib/models/performance.js";
 
-import { ownerSlackId as ownerId, slackAuth } from "../lib/owner";
-import { overCap, spendReport } from "../lib/quota";
-import { handleBugReaction } from "../lib/bug-reaction";
-import { handleSaveReaction, handleSaveShortcut } from "../lib/save-reaction";
-import { nameSatelliteField } from "../lib/approval-card";
-import { STALE_CARD_NOTE, staleCard } from "../lib/card-age";
-import { BOT_REPLY_CAP, botUserIdFor, followsThread, postedBySelf, slackSender, trailingBotMessages } from "../lib/bot-thread";
-import { NOTHING_OPEN } from "../lib/call-ends";
-import { db } from "../lib/db";
-import { CONTEXT_LINES, decideReply, replyGateEnabled, type ThreadLine } from "../lib/reply-gate";
-import { hasRealContent, headsUp } from "../lib/reply-text";
-import { slackLinks, stableSlackText } from "../lib/slack-markdown";
-import { personId, resolveMentions } from "../lib/slack-mentions";
-import { planMessage, satelliteJobStep, stepsEnabled, turnPlan } from "../lib/steps-card";
+import { ownerSlackId as ownerId, slackAuth } from "../lib/owner.js";
+import { overCap, spendReport } from "../lib/models/quota.js";
+import { handleBugReaction } from "../lib/slack/bug-reaction.js";
+import { handleSaveReaction, handleSaveShortcut } from "../lib/slack/save-reaction.js";
+import { nameSatelliteField } from "../lib/cards/approval-card.js";
+import { STALE_CARD_NOTE, staleCard } from "../lib/cards/card-age.js";
+import { BOT_REPLY_CAP, botUserIdFor, followsThread, postedBySelf, slackSender, trailingBotMessages } from "../lib/slack/bot-thread.js";
+import { NOTHING_OPEN } from "../lib/voice/call-ends.js";
+import { db } from "../lib/db.js";
+import { CONTEXT_LINES, decideReply, replyGateEnabled, type ThreadLine } from "../lib/slack/reply-gate.js";
+import { hasRealContent, headsUp } from "../lib/slack/reply-text.js";
+import { slackLinks, stableSlackText } from "../lib/slack/slack-markdown.js";
+import { personId, resolveMentions } from "../lib/slack/slack-mentions.js";
+import { planMessage, satelliteJobStep, stepsEnabled, turnPlan } from "../lib/cards/steps-card.js";
 import {
   appendReplyText,
   appendSteps,
@@ -34,13 +34,13 @@ import {
   startStepsStream,
   stopReplyStream,
   type StepsMode,
-} from "../lib/steps-stream";
-import { unreadTurns } from "../lib/slack-outbound";
-import { threadRootText } from "../lib/thread-root";
-import { wakeWorkers } from "../lib/worker-delivery";
+} from "../lib/cards/steps-stream.js";
+import { unreadTurns } from "../lib/slack/slack-outbound.js";
+import { threadRootText } from "../lib/slack/thread-root.js";
+import { wakeWorkers } from "../lib/workers/worker-delivery.js";
 
 const OVER_CAP = "sorry, you've hit today's limit for talking to b. it resets at midnight UTC.";
-// Owner-only: today's model spend per Slack user (lib/quota.ts).
+// Owner-only: today's model spend per Slack user (lib/models/quota.ts).
 const SPEND = /^\s*\/?spend(?:\s+today)?\s*[.?]?\s*$/i;
 const RESET = /^\s*\/?reset\s*$/i;
 // Owner-only bail-out: "leave", "leave thread", "leave this thread", "stop listening", with or
@@ -53,7 +53,7 @@ const PROFILE_TTL_MS = 6 * 60 * 60 * 1000;
 
 // Every name b has resolved to a user, lowercased: display name, real name and handle. A mention the
 // model writes with a name ("<hna>") is only a mention Slack can render once it is <@U0ABC123>, and
-// this is where the id comes from (lib/slack-mentions.ts).
+// this is where the id comes from (lib/slack/slack-mentions.ts).
 const idByName = new Map<string, string>();
 
 function rememberName(name: string | undefined, userId: string) {
@@ -116,14 +116,14 @@ function botSenderName(message: SlackMessage): string {
 
 // A reply in a thread whose root b posted itself (send_message, a routine, a report). No session
 // serves that thread yet, so without this only a mention would reach b. It resolves b's id itself
-// (lib/bot-thread.ts: the env var when set, otherwise a cached auth.test) instead of trusting
+// (lib/slack/bot-thread.ts: the env var when set, otherwise a cached auth.test) instead of trusting
 // B_SLACK_BOT_USER_ID, which may be unset or wrong; a thread b replied into counts too.
 async function followedThread(ctx: SlackInboundMessageContext, message: SlackMessage) {
   const request = (op: string, body: unknown) => ctx.slack.request(op, body);
   return followsThread(request, message);
 }
 
-// Reply gate (lib/reply-gate.ts, behind B_REPLY_GATE). Skipped messages never reach the session, so
+// Reply gate (lib/slack/reply-gate.ts, behind B_REPLY_GATE). Skipped messages never reach the session, so
 // they wait here, per thread and per instance, and ride along as context on the next turn b takes.
 const skippedByThread = new Map<string, { since: string; lines: string[] }>();
 // Ending an eve session doesn't remove b's posts from Slack. Keep the owner's decision across
@@ -219,7 +219,7 @@ export async function accept(ctx: SlackInboundMessageContext, message: SlackMess
   if (!sender) return null;
   const request = (op: string, body: unknown) => ctx.slack.request(op, body);
   const userId = sender.key;
-  // b never answers itself (lib/bot-thread.ts: postedBySelf compares the app id and the bot id, not
+  // b never answers itself (lib/slack/bot-thread.ts: postedBySelf compares the app id and the bot id, not
   // just the user id, so another app that reuses b's bot user is somebody else).
   if (sender.isBot && (await postedBySelf(request, sender))) return null;
   const mentioned = !ctx.edit && (kind === "mention" || ctx.isBotMentioned());
@@ -290,9 +290,9 @@ export async function accept(ctx: SlackInboundMessageContext, message: SlackMess
   const since = control?.since ?? "";
   if (!addressed && !ctx.edit && replyGateEnabled() && !(await gate(ctx, message, userId, key, since))) return null;
   if (!sender.isBot && userId === ownerId && message.text) {
-    // Start recall now, so the turn finds it done (lib/recall-ahead.ts).
+    // Start recall now, so the turn finds it done (lib/memory/recall-ahead.ts).
     waitUntil(
-      import("../lib/recall-ahead.js").then(({ recallAhead }) => recallAhead("slack", message.text, kind === "dm")).catch(() => {}),
+      import("../lib/memory/recall-ahead.js").then(({ recallAhead }) => recallAhead("slack", message.text, kind === "dm")).catch(() => {}),
     );
   }
   const held = skippedByThread.get(key);
@@ -331,7 +331,7 @@ type Stream = {
    * deltas only becomes a link once the piece that finishes it arrives. */
   raw?: string;
   /** The reply as Slack has to receive it this moment: `raw` with links in Slack's own form, cut
-   * where a link or code span is still being written (lib/slack-markdown.ts). */
+   * where a link or code span is still being written (lib/slack/slack-markdown.ts). */
   text: string;
   ts: string | null;
   sent: number;
@@ -377,7 +377,7 @@ function readyToStream(text: string) {
  * The event eve posts a reply from, with its text in Slack's own form. eve posts a reply itself when no
  * stream message is open (the workspace refused streaming, or an update was refused and the partial
  * deleted), and it sends the part's text as `markdown_text`, so that path gets the same conversion as
- * every other one (lib/slack-markdown.ts). Anything that isn't reply text passes through untouched.
+ * every other one (lib/slack/slack-markdown.ts). Anything that isn't reply text passes through untouched.
  */
 function forEve<T extends { data: { kind: string; value?: unknown } }>(event: T): T {
   const { value } = event.data;
@@ -385,7 +385,7 @@ function forEve<T extends { data: { kind: string; value?: unknown } }>(event: T)
   return { ...event, data: { ...event.data, value: slackLinks(mentioned(value)) } } as T;
 }
 
-// The turn's steps (lib/steps-card.ts), in the two shapes Slack takes them: `plan_update` and
+// The turn's steps (lib/cards/steps-card.ts), in the two shapes Slack takes them: `plan_update` and
 // `task_update` chunks for a stream that opened in chunks mode, and a plan block for a message that
 // is already finished. Both carry the same rows and the same collapsed line, so a turn looks the
 // same whichever path it took.
@@ -571,7 +571,7 @@ function eventTurnId(event: { data?: unknown; scope?: { turnId?: unknown } }, vi
 }
 
 export const nativeStreaming = defineSlackRenderer({
-  // Satellite helpers post their own live log (lib/satellite-live.ts), so a card of only helpers
+  // Satellite helpers post their own live log (lib/satellites/satellite-live.ts), so a card of only helpers
   // would just repeat their names.
   taskCard(card, next) {
     const tasks = card.calls.filter((call) => call.taskId !== undefined);
@@ -603,7 +603,7 @@ export const nativeStreaming = defineSlackRenderer({
     return { text: lines.join("\n"), blocks: [{ ...blocks[0], block_id: base?.blocks[0]?.block_id }, ...blocks.slice(1)] };
   },
   // eve prints a call's raw input on an approval card and renders an empty string as a literal "". A
-  // satellite field the model left empty means b itself, so name it (lib/approval-card.ts).
+  // satellite field the model left empty means b itself, so name it (lib/cards/approval-card.ts).
   interactionCard(card, next) {
     const parts = next(card);
     return { ...parts, controls: { ...parts.controls, blocks: nameSatelliteField(parts.controls.blocks) } };
@@ -982,8 +982,8 @@ export default slackChannel({
   // People answer approvals and questions under the same identity as their messages.
   onAnswers: (_ctx, submission) => ({ auth: slackAuth(submission.user.id) }),
   // Raw Events API callbacks no message hook handles. The owner's :bug: reaction on any message
-  // files it through report_issue's path (lib/bug-reaction.ts), and :b-save: sends the message or
-  // thread to b in their DM (lib/save-reaction.ts). eve has already verified the Slack signature and
+  // files it through report_issue's path (lib/slack/bug-reaction.ts), and :b-save: sends the message or
+  // thread to b in their DM (lib/slack/save-reaction.ts). eve has already verified the Slack signature and
   // answered Slack by the time this runs, so a slow handler never triggers a retry.
   async onEvent(ctx, event) {
     await handleBugReaction({ event, slack: ctx.slack });
@@ -995,7 +995,7 @@ export default slackChannel({
   },
   async onView(event, ctx) {
     if (event.type !== "submit" || event.callbackId !== "b_worker_input" || !ownerId || event.user.id !== ownerId) return;
-    const { cardWorker, queueInput, stopRequested } = await import("../lib/worker-card.js");
+    const { cardWorker, queueInput, stopRequested } = await import("../lib/workers/worker-card.js");
     const worker = await cardWorker(event.privateMetadata ?? "");
     const text = event.values.instruction?.trim();
     if (!worker || !["working", "waiting"].includes(worker.status))
@@ -1013,22 +1013,22 @@ export default slackChannel({
   },
   async onInteraction(action, ctx) {
     if (action.actionId.startsWith("routine_")) {
-      const { routineClick } = await import("../lib/routine-card.js");
+      const { routineClick } = await import("../lib/routines/routine-card.js");
       const message = routineClick(action);
       if (message && ctx.slack.channelId?.startsWith("D")) await ctx.send(message, { auth: slackAuth(action.user.id) });
       return;
     }
     if (action.actionId === "sat_refresh") {
-      const { handleSatelliteRefresh } = await import("../lib/satellite-live.js");
+      const { handleSatelliteRefresh } = await import("../lib/satellites/satellite-live.js");
       return handleSatelliteRefresh(action, ctx.slack);
     }
     if (["ability_inspect", "ability_stop", "ability_disable", "ability_undo"].includes(action.actionId)) {
-      const { handleAbilityInteraction } = await import("../lib/ability-card.js");
+      const { handleAbilityInteraction } = await import("../lib/abilities/ability-card.js");
       return handleAbilityInteraction(action, ctx.slack);
     }
     if (action.actionId.startsWith("b_worker_")) {
       if (!ownerId || action.user.id !== ownerId || !action.value || !action.triggerId) return;
-      const cards = await import("../lib/worker-card.js");
+      const cards = await import("../lib/workers/worker-card.js");
       const worker = await cards.cardWorker(action.value);
       if (!worker || worker.cardThread?.split(":")[1] !== ctx.slack.channelId) return;
       // A click on a card has to come from that card's own message, which for a job is its group's
@@ -1068,7 +1068,7 @@ async function pairingClick(
   slack: { channelId?: string | null; request: (op: string, body: unknown) => Promise<unknown> },
 ) {
   if (userId !== ownerId || !satelliteId) return;
-  const { approvePairing, getSatellite, setStatus } = await import("../lib/satellites.js");
+  const { approvePairing, getSatellite, setStatus } = await import("../lib/satellites/satellites.js");
   const edit = async (text: string) => {
     if (!messageTs || !slack.channelId) return;
     await slack.request("chat.update", { channel: slack.channelId, ts: messageTs, text, blocks: "[]" }).catch(() => undefined);

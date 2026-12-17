@@ -1,4 +1,4 @@
-// Tests the public homepage b serves at https://b.raygen.dev/ (agent/channels/home.ts + lib/home-page.ts).
+// Tests the public homepage b serves at https://b.raygen.dev/ (agent/channels/home.ts + lib/pages/home-page.ts).
 // Four things have to hold: the page shows the replay example, a mailto link, and a GitHub link, it previews
 // properly when shared, it claims only `/` and `/robots.txt` so the agent's /eve/v1 routes are never
 // shadowed, and it loads nothing from anywhere else.
@@ -14,7 +14,7 @@ import {
   headResponse,
   pageResponse,
   ROBOTS_TXT,
-} from "../agent/lib/home-page.ts";
+} from "../agent/lib/pages/home-page.ts";
 
 test("the page shows a request worked out once, then replayed with no model call, a contact link, and a GitHub link", () => {
   assert.match(HOME_HTML, /<h1>Ask once\. b remembers how\.<\/h1>/);

@@ -1,6 +1,6 @@
 import { defineDynamic, defineTool, type ToolContext } from "eve/tools";
 import { z } from "zod";
-import type { Ability, AbilityCall, AbilityParam } from "../lib/abilities.js";
+import type { Ability, AbilityCall, AbilityParam } from "../lib/abilities/abilities.js";
 import { mcpServers, type McpServerName } from "../lib/mcp-servers.js";
 import { isOwner } from "../lib/owner.js";
 
@@ -94,8 +94,8 @@ growing a duplicate.
       `${action === "list" ? "Checking" : action === "grow" ? "Saving" : action === "run" ? "Recording" : action === "prune" ? "Removing" : "Reading"} ${name ?? slug ?? ""}`.trim(),
   },
   async execute(input, ctx) {
-    const lib = await import("../lib/abilities.js");
-    const repo = await import("../lib/memory-repo.js");
+    const lib = await import("../lib/abilities/abilities.js");
+    const repo = await import("../lib/memory/memory-repo.js");
 
     if (input.action === "list") {
       const [abilities, counts] = await Promise.all([lib.all(), lib.stats()]);
@@ -220,7 +220,7 @@ async function sendService(call: AbilityCall, ctx: ToolContext): Promise<CallRes
   const { target, data } = call.input as { target?: string; data?: Record<string, unknown> };
   const [domain, service] = String(target).split(".");
   if (call.tool !== "service" || !domain || !service) return { isError: true, content: `Not a Home Assistant action: ${target}` };
-  const { rest } = await import("../lib/home-assistant.js");
+  const { rest } = await import("../lib/atlas/home-assistant.js");
   try {
     const changed = await rest<{ entity_id: string; state: string }[]>(`/api/services/${domain}/${service}`, {
       body: data ?? {},
@@ -235,10 +235,10 @@ async function sendService(call: AbilityCall, ctx: ToolContext): Promise<CallRes
 }
 
 async function replay(listed: Ability, args: Record<string, unknown>, ctx: ToolContext) {
-  const lib = await import("../lib/abilities.js");
+  const lib = await import("../lib/abilities/abilities.js");
   // The model chose the listed definition and supplied arguments for its schema.
   // Neither the cached calls nor a replacement are safe if that definition changed.
-  const { readFile } = await import("../lib/memory-repo.js");
+  const { readFile } = await import("../lib/memory/memory-repo.js");
   const file = await readFile(lib.path(listed.slug), ctx.abortSignal).catch(() => null);
   const a = file && lib.parse(listed.slug, file.content);
   if (!a || lib.canonical(a) !== lib.canonical(listed)) {
@@ -321,7 +321,7 @@ export default defineDynamic(async (ctx) => {
   if (!isOwner(ctx.session.auth.current)) return null;
   const runnable = await ctx
     .memo(["abilities", ctx.turn?.id ?? null], async () => {
-      const { all } = await import("../lib/abilities.js");
+      const { all } = await import("../lib/abilities/abilities.js");
       return (await all()).filter((a) => a.run.length && !a.retired);
     })
     // Memory being down shouldn't take the ability tool with it.

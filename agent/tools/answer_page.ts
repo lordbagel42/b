@@ -6,7 +6,7 @@ const answer = defineTool({
   inputSchema: z.object({ result: z.string().trim().min(1).max(4000) }),
   availableInSubagents: false,
   async execute({ result }, ctx) {
-    const { finishLookup } = await import("../lib/pages.js");
+    const { finishLookup } = await import("../lib/pages/pages.js");
     return { delivered: await finishLookup(ctx.session.auth.current!.principalId, result) };
   },
 });

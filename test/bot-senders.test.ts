@@ -1,5 +1,5 @@
 // Runs the bot-sender path through the Slack channel's `accept` (agent/channels/slack.ts) and the
-// helpers it calls (agent/lib/bot-thread.ts), against stubbed Slack and Postgres: another Slack app
+// helpers it calls (agent/lib/slack/bot-thread.ts), against stubbed Slack and Postgres: another Slack app
 // gets a turn only when it names b, b never answers itself, a run of bot messages stops the exchange,
 // and a bot is never the owner. No network, no Slack, no model.
 import assert from "node:assert/strict";
@@ -13,7 +13,7 @@ process.env.B_SLACK_BOT_ID = "B_BOT";
 process.env.HACKCLUB_AI_API_KEY = "offline";
 process.env.B_REPLY_GATE = "0";
 const { accept } = await import("../agent/channels/slack.ts");
-const { BOT_REPLY_CAP, postedBySelf, slackSender, trailingBotMessages } = await import("../agent/lib/bot-thread.ts");
+const { BOT_REPLY_CAP, postedBySelf, slackSender, trailingBotMessages } = await import("../agent/lib/slack/bot-thread.ts");
 
 const HAMMERTIME = "UB2";
 const HAMMERTIME_BOT = "B_HAM";

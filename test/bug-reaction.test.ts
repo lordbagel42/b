@@ -7,7 +7,7 @@ import { beforeEach, test } from "node:test";
 const OWNER = "U_OWNER";
 process.env.B_OWNER_SLACK_ID = OWNER;
 
-const { bugReactionTarget, dmNotice, handleBugReaction, reportDetails, reportTitle } = await import("../agent/lib/bug-reaction.ts");
+const { bugReactionTarget, dmNotice, handleBugReaction, reportDetails, reportTitle } = await import("../agent/lib/slack/bug-reaction.ts");
 
 type Call = { op: string; body: Record<string, unknown> };
 let calls: Call[] = [];

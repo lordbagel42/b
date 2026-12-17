@@ -1,6 +1,6 @@
 import { defineChannel, GET, POST } from "eve/channels";
 import { z } from "zod";
-import { checkSecret, getSatellite, requestPairing, setStatus, tunnelToken } from "../lib/satellites.js";
+import { checkSecret, getSatellite, requestPairing, setStatus, tunnelToken } from "../lib/satellites/satellites.js";
 
 const INSTALL_SCRIPT = "https://raw.githubusercontent.com/lordbagel42/b/main/satellite/install.sh";
 
@@ -34,8 +34,8 @@ export default defineChannel({
       if (sat === "taken") return Response.json({ error: `a Satellite named ${name} already exists` }, { status: 409 });
       if (!sat) return Response.json({ error: "too many pairing requests; try again later" }, { status: 429 });
 
-      const { slackBot } = await import("../lib/slack-bot.js");
-      const { noticeCard } = await import("../lib/notice-card.js");
+      const { slackBot } = await import("../lib/slack/slack-bot.js");
+      const { noticeCard } = await import("../lib/cards/notice-card.js");
       const bot = await slackBot();
       const dm = await bot.openDM(process.env.B_OWNER_SLACK_ID!);
       const sent = await dm.post(
@@ -57,8 +57,8 @@ export default defineChannel({
       );
       // The pairing card is a message b's account posts into the owner's DM, and the owner answers it
       // by tapping or by talking to b, so its words go into that conversation's own record
-      // (lib/slack-outbound.ts).
-      const { rememberPost } = await import("../lib/slack-outbound.js");
+      // (lib/slack/slack-outbound.ts).
+      const { rememberPost } = await import("../lib/slack/slack-outbound.js");
       await rememberPost({
         threadId: dm.id,
         ts: sent.id,

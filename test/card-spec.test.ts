@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { repairSpec, type CardSpec } from "../agent/lib/card-spec.ts";
+import { repairSpec, type CardSpec } from "../agent/lib/cards/card-spec.ts";
 
 const orphanSpec = (): CardSpec => ({
   root: "card",
@@ -207,7 +207,7 @@ test("body text written as a Card or Section prop renders as a Text block below 
 test("withoutImages drops the picture and keeps the rest of the card", async () => {
   const { toCard } = await import("@json-render/chat");
   const { cardToBlockKit } = await import("@chat-adapter/slack");
-  const { withoutImages } = await import("../agent/lib/card-spec.ts");
+  const { withoutImages } = await import("../agent/lib/cards/card-spec.ts");
   // The card Slack refused on 2026-12-13: an .svg banner it could not download.
   const spec: CardSpec = {
     root: "card",

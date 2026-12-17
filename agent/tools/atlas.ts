@@ -54,12 +54,12 @@ const atlas = defineTool({
             : "Looking through my notes",
   },
   async execute(input) {
-    const atlas = await import("../lib/atlas.js");
+    const atlas = await import("../lib/atlas/atlas.js");
     if (input.learned) {
       const thing = await atlas.learn(input.learned.id, input.learned.notes);
       return thing ? { noted: thing } : { error: `Nothing in the atlas has id ${input.learned.id}. Search first and use its id.` };
     }
-    const refreshed = input.refresh ? await (await import("../lib/collectors/index.js")).collectAll() : undefined;
+    const refreshed = input.refresh ? await (await import("../lib/atlas/collectors/index.js")).collectAll() : undefined;
     const result = input.changes
       ? { changes: await atlas.changes(input.hours ?? 24, input.limit ?? 50) }
       : {

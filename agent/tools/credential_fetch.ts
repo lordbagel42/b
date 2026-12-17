@@ -2,7 +2,7 @@ import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
 import { ownerApproval } from "../lib/owner.js";
-import { hostOf, machineName } from "../lib/satellite-name.js";
+import { hostOf, machineName } from "../lib/satellites/satellite-name.js";
 
 const MAX_BODY = 1_000_000;
 
@@ -27,7 +27,7 @@ const credential_fetch = defineTool({
       if (["GET", "HEAD"].includes(String(ctx.toolInput?.method))) return true;
       const input = JSON.stringify(ctx.toolInput ?? {});
       const names = [...input.matchAll(/\{\{credential:([A-Z0-9_]+)/g)].map((m) => m[1]!);
-      const { allApprovalFree } = await import("../lib/credentials.js");
+      const { allApprovalFree } = await import("../lib/atlas/credentials.js");
       return allApprovalFree(names).catch(() => false);
     }),
     // The label names the host; the card's fields are the model's raw input, so the title is the only
@@ -36,7 +36,7 @@ const credential_fetch = defineTool({
   },
   label: { start: ({ satellite, url }) => `Reaching ${hostOf(url)} from ${machineName(satellite)}` },
   async execute({ satellite, method, url, headers, body }, ctx) {
-    const store = await import("../lib/credentials.js");
+    const store = await import("../lib/atlas/credentials.js");
     const names = store.placeholderNames(url, body, ...Object.keys(headers), ...Object.values(headers));
     if (!names.length) return { error: "Put a {{credential:NAME}} placeholder where the credential goes." };
     let values;
@@ -80,7 +80,7 @@ const credential_fetch = defineTool({
     let result: { status: number; headers: Record<string, string>; body: string; truncated: boolean };
     try {
       if (satellite) {
-        const { callSatellite, getSatellite } = await import("../lib/satellites.js");
+        const { callSatellite, getSatellite } = await import("../lib/satellites/satellites.js");
         const sat = await getSatellite(satellite);
         if (!sat || sat.status !== "paired") return { error: `There's no paired Satellite named ${satellite}.` };
         const res = await callSatellite(sat, "/v1/fetch", { body: filled, signal: ctx.abortSignal });

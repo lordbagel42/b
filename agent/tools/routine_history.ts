@@ -1,8 +1,8 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { isOwner } from "../lib/owner";
-import routines from "../schedules/routines";
+import { isOwner } from "../lib/owner.js";
+import routines from "../schedules/routines.js";
 
 const routine_history = defineTool({
   description:
@@ -19,7 +19,7 @@ const routine_history = defineTool({
     const caller = ctx.session.auth.current;
     if (!isOwner(caller) || caller?.attributes.via) return { error: "Only the owner can manage routines directly." };
     const { schedules } = await import("eve/schedules");
-    const { listRoutines, control } = await import("../lib/routine-control.js");
+    const { listRoutines, control } = await import("../lib/routines/routine-control.js");
     const client = await schedules(routines);
     const matches = await listRoutines(client, display.trim());
     if (action === "inspect") return { routines: matches };
@@ -29,7 +29,7 @@ const routine_history = defineTool({
       const issues: string[] = [];
       if (!routine.task && !routine.ability) issues.push("No stored task or ability to preview.");
       if (routine.ability) {
-        const { all } = await import("../lib/abilities.js");
+        const { all } = await import("../lib/abilities/abilities.js");
         const ability = (await all(ctx.abortSignal)).find((a) => a.slug === routine.ability);
         if (!ability?.run.length) issues.push(`No replayable ability: ${routine.ability}.`);
       }
@@ -38,7 +38,7 @@ const routine_history = defineTool({
       return { previewOnly: true, issues, routine };
     }
     if (action === "card") {
-      const { sendRoutineCard } = await import("../lib/routine-card.js");
+      const { sendRoutineCard } = await import("../lib/routines/routine-card.js");
       await sendRoutineCard(routine);
       return { postedToOwnerDM: true };
     }

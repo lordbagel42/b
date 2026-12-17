@@ -1,7 +1,7 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { describeTarget, pbx, pbxConfigured, type Call } from "../lib/pbx.js";
+import { describeTarget, pbx, pbxConfigured, type Call } from "../lib/voice/pbx.js";
 
 const summarize = (call: Call) => ({ ...call, target: describeTarget(call.target) });
 

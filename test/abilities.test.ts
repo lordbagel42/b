@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import type { Turn } from "../agent/lib/learn.js";
+import type { Turn } from "../agent/lib/abilities/learn.js";
 
 // Exercise the real learner and dynamic do_ tools without a provider, GitHub, Postgres or devices.
 const state = {
@@ -39,7 +39,7 @@ const state = {
 Object.assign(globalThis, { abilityTest: state });
 globalThis.fetch = async (url, init) => {
   assert.equal(String(url), "https://slack.com/api/chat.postMessage");
-  // b posts form-encoded (lib/slack-api.ts).
+  // b posts form-encoded (lib/slack/slack-api.ts).
   const form = Object.fromEntries(new URLSearchParams(String(init?.body)));
   state.posts.push({ channel: form.channel, text: form.text });
   return Response.json({ ok: true, channel: "DDM", ts: "1.0" });
@@ -77,7 +77,7 @@ const stubs: Record<string, string> = {
 };
 registerHooks({
   resolve(specifier, context, next) {
-    const key = specifier.replace(/^.*\/lib\/|^\.\//, "");
+    const key = specifier.startsWith(".") ? specifier.replace(/^.*\//, "") : specifier;
     if (Object.hasOwn(stubs, key)) return { url: `ability-test:${key}`, shortCircuit: true };
     return next(specifier, context);
   },
@@ -87,8 +87,8 @@ registerHooks({
   },
 });
 
-const { learnFromTurn, rememberPhrase, turnOf } = await import("../agent/lib/learn.js");
-const { drain } = await import("../agent/lib/learn-queue.js");
+const { learnFromTurn, rememberPhrase, turnOf } = await import("../agent/lib/abilities/learn.js");
+const { drain } = await import("../agent/lib/abilities/learn-queue.js");
 const { default: tools } = await import("../agent/tools/ability.js");
 const said = "turn on lights and close blinds";
 function turn(...names: string[]) {
@@ -108,7 +108,7 @@ const compound = turn("home__lights", "home__blinds");
 const previous = { ...turn("do_lights"), said: "turn on lights" };
 
 test("confirmations neither teach shortcuts nor replay old ones", async () => {
-  const { findPhrase, phraseOf } = await import("../agent/lib/abilities.js");
+  const { findPhrase, phraseOf } = await import("../agent/lib/abilities/abilities.js");
   for (const said of ["Yes.", "Yes, please.", "Okay", "No", "Go ahead", "100%", "Turn it back off."]) {
     assert.equal(await rememberPhrase({ ...previous, said }), null, said);
     assert.equal(await findPhrase(phraseOf(said)!), null, said);
@@ -179,8 +179,8 @@ for (const fail of ["learn", "review", "phrase"]) {
 }
 
 test("ability controls stay in the owner's DM and a stale button cannot disable a replacement", async () => {
-  const { handleAbilityInteraction } = await import("../agent/lib/ability-card.js");
-  const { control } = await import("../agent/lib/abilities.js");
+  const { handleAbilityInteraction } = await import("../agent/lib/abilities/ability-card.js");
+  const { control } = await import("../agent/lib/abilities/abilities.js");
   const updates: string[] = [];
   const click = (user: string, channelId: string, revision: string) =>
     handleAbilityInteraction(
@@ -211,8 +211,8 @@ test("ability controls stay in the owner's DM and a stale button cannot disable 
 });
 
 test("only the corrected mapping gets an undo button; proof and saved inputs stay out of the card", async () => {
-  const { abilityCard } = await import("../agent/lib/ability-card.js");
-  const { parse } = await import("../agent/lib/abilities.js");
+  const { abilityCard } = await import("../agent/lib/abilities/ability-card.js");
+  const { parse } = await import("../agent/lib/abilities/abilities.js");
   const token = crypto.randomUUID();
   const view = {
     ability: {

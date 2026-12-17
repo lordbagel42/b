@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { STALE_CARD_MS, STALE_CARD_NOTE, cardAgeMs, staleCard, tsToMs } from "../agent/lib/card-age.ts";
+import { STALE_CARD_MS, STALE_CARD_NOTE, cardAgeMs, staleCard, tsToMs } from "../agent/lib/cards/card-age.ts";
 
 const MIN = 60_000;
 // A real Slack ts: epoch seconds with a microseconds fraction.

@@ -1,7 +1,7 @@
 import { defineSchedule } from "eve/schedules";
 
 // The auditor checks b's notes about its own machinery against the real system and retires the false
-// ones. It runs as the owner (lib/owner-run.ts) because the tools it checks claims with, such as
+// ones. It runs as the owner (lib/routines/owner-run.ts) because the tools it checks claims with, such as
 // slack_read, atlas, and the satellites, exist only for the owner.
 const task = `You are the auditor: b's third background agent, and the only one whose job is b's memory being true.
 Nobody is watching this run. You are not here to improve b in general,
@@ -131,6 +131,6 @@ export default defineSchedule({
   cron: "35 */4 * * *",
   timezone: "America/Boise",
   run({ to, waitUntil }) {
-    waitUntil(import("../lib/owner-run.js").then(({ startOwnerRun }) => startOwnerRun(to, "b:audit", "Memory audit", task)));
+    waitUntil(import("../lib/routines/owner-run.js").then(({ startOwnerRun }) => startOwnerRun(to, "b:audit", "Memory audit", task)));
   },
 });

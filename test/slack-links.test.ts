@@ -11,7 +11,7 @@ import {
   normalizeTs,
   parseRef,
   userMention,
-} from "../agent/lib/slack-links.ts";
+} from "../agent/lib/slack/slack-links.ts";
 
 const C = "C08T6CY7S10";
 const D = "D08T6CY7S10";

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { personId, rememberPersonName, resolveMentions } from "../agent/lib/slack-mentions.ts";
+import { personId, rememberPersonName, resolveMentions } from "../agent/lib/slack/slack-mentions.ts";
 
 const hna = "U081C6XT885";
 const names: Record<string, string> = { hna, hanabanana: hna, sahana: hna, b: "U0CQQVCHMPG" };

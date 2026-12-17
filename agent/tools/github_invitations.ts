@@ -1,7 +1,7 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { github } from "../lib/github-rest";
+import { github } from "../lib/github-rest.js";
 
 // GitHub's MCP server has no tool for repository invitations, so b-the-agent couldn't join repos
 // its owner invited it to.

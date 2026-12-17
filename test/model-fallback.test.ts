@@ -11,7 +11,7 @@ import {
   createUltrafastFallbackModel,
   withModelFallback,
   type FallbackInfo,
-} from "../agent/lib/model-fallback.ts";
+} from "../agent/lib/models/model-fallback.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const part = (text: string) => ({ type: "text-delta", text });

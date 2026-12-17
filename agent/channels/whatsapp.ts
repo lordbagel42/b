@@ -5,12 +5,12 @@ import { createPhotonAdapter, type PhotonMessage, type PhotonThreadId } from "@p
 import type { Adapter, Message, Thread } from "chat";
 import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
 
-import { delegateAuth, isPhotonOwner, photonAuth, type PhotonPlatform } from "../lib/owner";
-import { NOTHING_OPEN } from "../lib/call-ends";
-import { headsUp } from "../lib/reply-text";
-import { photon, platformOfAgent, rememberPlatform } from "../lib/photon";
-import { parentOf } from "../lib/photon-parent";
-import { isPhotonMessageId, replyContext, sendQuoted } from "../lib/photon-reply";
+import { delegateAuth, isPhotonOwner, photonAuth, type PhotonPlatform } from "../lib/owner.js";
+import { NOTHING_OPEN } from "../lib/voice/call-ends.js";
+import { headsUp } from "../lib/slack/reply-text.js";
+import { photon, platformOfAgent, rememberPlatform } from "../lib/photon/photon.js";
+import { parentOf } from "../lib/photon/photon-parent.js";
+import { isPhotonMessageId, replyContext, sendQuoted } from "../lib/photon/photon-reply.js";
 
 // Like Slack, only the owner gets a session; anyone else costs model tokens and adds nothing.
 const GATED_REPLY = "hey! b only replies to the owner these days. nothing personal, they're just expensive to poke 👋";
@@ -208,7 +208,7 @@ function fromOwner(platform: PhotonPlatform, message: Message) {
 async function noteChat(platform: PhotonPlatform, thread: Thread, message: Message) {
   // Only direct chats: send_message DMs people, it doesn't post into groups.
   if (!thread.id.endsWith(":direct")) return;
-  const { rememberChat } = await import("../lib/photon-chats.js");
+  const { rememberChat } = await import("../lib/photon/photon-chats.js");
   await rememberChat(platform, message.author.userName, thread.id).catch(() => undefined);
 }
 
@@ -262,7 +262,7 @@ async function nameAttachments(message: Message) {
 // own transcript when the sender's platform made one, and b's transcription (Fish Audio, free) when it
 // didn't. A note b can't read still arrives, described, rather than as an opaque file.
 async function audioContext(message: Message): Promise<string> {
-  const { MAX_BYTES, audioNote, describeAudio, transcribeAudio } = await import("../lib/photon-voice.js");
+  const { MAX_BYTES, audioNote, describeAudio, transcribeAudio } = await import("../lib/photon/photon-voice.js");
   const files = (message.attachments ?? []).map((attachment) => ({
     attachmentId: (attachment.fetchMetadata as { attachmentId?: string } | undefined)?.attachmentId,
     kind: "audio" as const,
@@ -294,10 +294,10 @@ async function handle(platform: PhotonPlatform, thread: Thread, message: Message
   const raw = message.raw as PhotonMessage;
   // What a real message looks like from Photon, so a reply b was never told about is visible here.
   console.log(`photon_inbound ${JSON.stringify({ id: raw.id, parent: raw.parentMessageId ?? null, type: raw.content?.type })}`);
-  // Only the owner reaches here. Start their turn's recall now (lib/recall-ahead.ts); a quote or a
+  // Only the owner reaches here. Start their turn's recall now (lib/memory/recall-ahead.ts); a quote or a
   // voice note changes the words, so recall starts again below for what is actually sent.
   const ahead = (said: string) =>
-    waitUntil(import("../lib/recall-ahead.js").then(({ recallAhead }) => recallAhead(platform, said, true)).catch(() => {}));
+    waitUntil(import("../lib/memory/recall-ahead.js").then(({ recallAhead }) => recallAhead(platform, said, true)).catch(() => {}));
   if (message.text && !message.attachments?.length) ahead(message.text);
   // The parent rides on the message when Photon sends one, and personal WhatsApp sends none, so the
   // store is asked instead. Started before the attachments, so that work covers the call's wait.
@@ -358,7 +358,7 @@ async function handleEmail(thread: Thread, message: Message, raw: EmailMessage) 
   const content = messageContentOf(message);
   if (typeof content === "string") {
     const said = `${header}\n\n${content}`;
-    waitUntil(import("../lib/recall-ahead.js").then(({ recallAhead }) => recallAhead("events", said, true)).catch(() => {}));
+    waitUntil(import("../lib/memory/recall-ahead.js").then(({ recallAhead }) => recallAhead("events", said, true)).catch(() => {}));
   }
   const auth = delegateAuth("events");
   await send(typeof content === "string" ? `${header}\n\n${content}` : [{ type: "text", text: header }, ...content], {
@@ -399,7 +399,7 @@ bot.onSubscribedMessage(async (thread, message) => {
 
 // A reaction isn't a message, so eve never sees one: the adapter routes them to the Chat SDK, and this
 // is the only place a tapback can mean anything. The owner's 🐛 files the message as a bug report, the
-// same thing their Slack :bug: reaction does (lib/bug-reaction.ts).
+// same thing their Slack :bug: reaction does (lib/slack/bug-reaction.ts).
 bot.onReaction(async (event) => {
   const raw = event.raw as PhotonMessage | undefined;
   let thread: PhotonThreadId;
@@ -408,7 +408,7 @@ bot.onReaction(async (event) => {
   } catch {
     return;
   }
-  const { handlePhotonBugReaction } = await import("../lib/photon-reactions.js");
+  const { handlePhotonBugReaction } = await import("../lib/photon/photon-reactions.js");
   const result = await handlePhotonBugReaction({
     event: {
       added: event.added,

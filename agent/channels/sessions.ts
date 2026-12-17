@@ -2,7 +2,7 @@ import { POST, defineChannel } from "eve/channels";
 import { sessions } from "eve/server";
 import { SessionNotActiveError } from "eve/sessions";
 
-import { bearerMatches, delegateAuth } from "../lib/owner";
+import { bearerMatches, delegateAuth } from "../lib/owner.js";
 
 // POST /eve/v1/sessions/end with `Authorization: Bearer <B_MCP_TOKEN>` and
 // `{"sessionIds": [...], "reason"?: "..."}` ends those sessions, whoever they belong to. eve's own

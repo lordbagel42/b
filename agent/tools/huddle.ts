@@ -11,7 +11,7 @@ const SLACK = process.env.B_SLACK_CLIENT_HOST ?? "hackclub.enterprise.slack.com"
 const BRIDGE = "http://127.0.0.1:8791";
 
 async function slackClient(method: string, fields: Record<string, string>, signal: AbortSignal) {
-  const { hostAllowed, loadCredentials } = await import("../lib/credentials.js");
+  const { hostAllowed, loadCredentials } = await import("../lib/atlas/credentials.js");
   const creds = await loadCredentials(["SLACK_XOXC", "SLACK_XOXD"]);
   for (const c of creds.values()) {
     if (!hostAllowed(SLACK, c.hosts)) throw new Error(`${c.name} isn't approved for ${SLACK}; it may only go to ${c.hosts.join(", ")}.`);
@@ -41,7 +41,7 @@ const huddle = defineTool({
   }),
   label: { start: ({ action, channel }) => (action === "status" ? "Checking huddles" : `${action === "join" ? "Joining" : "Leaving"} the huddle in ${channel}`) },
   async execute({ action, channel, satellite }, ctx) {
-    const { callSatellite, getSatellite } = await import("../lib/satellites.js");
+    const { callSatellite, getSatellite } = await import("../lib/satellites/satellites.js");
     const name = satellite.trim() || process.env.B_HUDDLE_SATELLITE || "nest";
     const sat = await getSatellite(name);
     if (!sat || sat.status !== "paired") return { error: `There's no paired Satellite named ${name}.` };

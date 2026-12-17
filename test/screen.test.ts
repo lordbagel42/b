@@ -1,10 +1,10 @@
-// Tests b's pure pre-flight checks for a canvas spec (agent/lib/screen.ts): the same
+// Tests b's pure pre-flight checks for a canvas spec (agent/lib/satellites/screen.ts): the same
 // cheap structural warnings the canvas server returns, so a bad spec can be flagged
 // to the model before it is sent to the Inspiron display. No I/O: hand-built specs.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { specWarnings } from "../agent/lib/screen.ts";
+import { specWarnings } from "../agent/lib/satellites/screen.ts";
 
 const validSpec = {
   theme: { accent: "#22d3ee" },

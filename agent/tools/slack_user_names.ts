@@ -1,7 +1,7 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { userNames } from "../lib/slack-read.js";
+import { userNames } from "../lib/slack/slack-read.js";
 
 const slack_user_names = defineTool({
   description:

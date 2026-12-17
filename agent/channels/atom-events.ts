@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { defineChannel, POST } from "eve/channels";
 import { z } from "zod";
 
-import { isOwner } from "../lib/owner";
+import { isOwner } from "../lib/owner.js";
 
 // Signed webhooks from Atom and Observe. Only conversations subscribed with eve__subscribe get them;
 // events nobody subscribed to are dropped, so Atom can keep sending everything.

@@ -70,7 +70,7 @@ const fixture = {
 Object.assign(globalThis, { voiceFixture: fixture });
 registerHooks({
   resolve(specifier, context, next) {
-    if (specifier === "./db.js") return { url: "data:text/javascript," + encodeURIComponent(database), shortCircuit: true };
+    if (specifier === "../db.js") return { url: "data:text/javascript," + encodeURIComponent(database), shortCircuit: true };
     if (specifier === "ai" && context.parentURL?.endsWith("/phone-chat.ts"))
       return {
         url:
@@ -105,7 +105,7 @@ registerHooks({
 });
 const { default: voice } = await import("../agent/channels/voice-stream.ts");
 const { onlyText, turnText } = await import("../agent/lib/said.ts");
-const { phraseOf } = await import("../agent/lib/abilities.ts");
+const { phraseOf } = await import("../agent/lib/abilities/abilities.ts");
 
 function connect(
   query: string,
@@ -188,7 +188,7 @@ test("phone overlaps Fish transcription with silence but cannot act before the e
 });
 
 test("only standalone social and general knowledge turns can take the short phone path", async () => {
-  const { phoneChat } = await import("../agent/lib/phone-chat.ts");
+  const { phoneChat } = await import("../agent/lib/voice/phone-chat.ts");
   for (const text of ["How are you?", "What's a transistor?", "How does an elevator work?", "What's 42 times 3?", "You're really quick!"]) {
     assert.ok(phoneChat(text), text);
   }
@@ -207,7 +207,7 @@ test("only standalone social and general knowledge turns can take the short phon
 });
 
 test("phone small talk speaks once at the endpoint and records that exact reply in Eve", async () => {
-  const { dispatchModel } = await import("../agent/lib/dispatch.ts");
+  const { dispatchModel } = await import("../agent/lib/abilities/dispatch.ts");
   const line = connect("", undefined, () => {
     throw Error("phone chat should not stream a second answer");
   });
@@ -840,7 +840,7 @@ test("numeric drafts get a full listen, including real numeric replies", async (
 
 test("voice dispatch uses Eve delivery parts and prepares only the confirmed reply, without late filler", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const { dispatchModel } = await import("../agent/lib/dispatch.ts");
+  const { dispatchModel } = await import("../agent/lib/abilities/dispatch.ts");
   for (const answer of ["Lights On.", "That didn't work."]) {
     const settled = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
@@ -894,7 +894,7 @@ test("voice dispatch uses Eve delivery parts and prepares only the confirmed rep
 });
 
 test("only direct owner commands can trigger a shortcut", async () => {
-  const { dispatchModel } = await import("../agent/lib/dispatch.ts");
+  const { dispatchModel } = await import("../agent/lib/abilities/dispatch.ts");
   const { slackAuth } = await import("../agent/lib/owner.ts");
   const select = (text: string, attributes: object, id = "UOFFLINE") =>
     dispatchModel({
@@ -924,7 +924,7 @@ test("only direct owner commands can trigger a shortcut", async () => {
 });
 
 test("singular light commands need matching saved targets in both directions and respect corrections", async () => {
-  const { findPhrase } = await import("../agent/lib/abilities.ts");
+  const { findPhrase } = await import("../agent/lib/abilities/abilities.ts");
   const original = fixture.phrases;
   const on = original[0]!;
   const off = { ...on, phrase: "turn off lights", args: { power: "off" }, reply: "Lights off." };

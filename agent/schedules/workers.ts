@@ -1,5 +1,5 @@
 import { defineSchedule } from "eve/schedules";
-import { wakeWorkers } from "../lib/worker-delivery";
+import { wakeWorkers } from "../lib/workers/worker-delivery.js";
 
 // Every minute: /workers/deliver retries worker reports whose delivery failed when the worker
 // finished, and sweeps the activity cards. The sweep is what keeps a running job's card honest,

@@ -3,7 +3,7 @@
 import { isScheduleAuth } from "eve/schedules";
 
 import { normalizeHandle } from "./handles.js";
-import { isOwner as isOwnerPrincipal, ownerSmsNumber } from "./owner";
+import { isOwner as isOwnerPrincipal, ownerSmsNumber } from "./owner.js";
 
 export type App = "slack" | "whatsapp" | "imessage" | "sms";
 // SMS through Telnyx is off unless its keys are set: carriers dropped its texts without 10DLC.
@@ -164,7 +164,7 @@ export async function resolve(caller: Caller, app: App | "current", to: string):
     if (!decision.ok) return { error: decision.error };
   }
   if (chosen === "slack") {
-    const { slackBot } = await import("./slack-bot.js");
+    const { slackBot } = await import("./slack/slack-bot.js");
     const bot = await slackBot();
     const threadId = /^[UW][A-Z0-9]+$/.test(target) ? (await bot.openDM(target)).id : `slack:${target}:`;
     return { app: chosen, threadId, to: target };
@@ -178,7 +178,7 @@ export async function resolve(caller: Caller, app: App | "current", to: string):
     }
     return { app: chosen, threadId: target, to: target };
   }
-  const { chatFor } = await import("./photon-chats.js");
+  const { chatFor } = await import("./photon/photon-chats.js");
   const threadId = await chatFor(chosen, target);
   if (!threadId) {
     return {
@@ -199,7 +199,7 @@ export async function currentChat(caller: Caller, metadata: unknown): Promise<{ 
   const photonApp = (["whatsapp", "imessage"] as const).find((a) => a === caller?.authenticator);
   if (meta?.adapterName === "photon" && meta.threadId && photonApp) return { app: photonApp, threadId: meta.threadId };
   if (caller?.authenticator === "sms" && caller.principalId) return { app: "sms", threadId: caller.principalId };
-  const { slackThreadId } = await import("./slack-bot.js");
+  const { slackThreadId } = await import("./slack/slack-bot.js");
   const threadId = await slackThreadId(metadata);
   return threadId ? { app: "slack", threadId } : null;
 }
@@ -208,27 +208,27 @@ export async function currentChat(caller: Caller, metadata: unknown): Promise<{ 
  * Posts text and files to a chat thread. Where the app refuses attachments, each file goes as a
  * download link b hosts for a week instead, so a file reaches every app. On a Photon chat, a
  * `replyTo` message id sends the text as a quoted reply to that message. `source` names what sent
- * it in the conversation's own record of b's Slack posts (lib/slack-outbound.ts).
+ * it in the conversation's own record of b's Slack posts (lib/slack/slack-outbound.ts).
  */
 export async function post(app: App, threadId: string, markdown: string, files: File[] = [], replyTo = "", source = "a message b sent") {
   if (app === "slack") {
-    const { slackBot } = await import("./slack-bot.js");
+    const { slackBot } = await import("./slack/slack-bot.js");
     // Slack shows `[text](url)` as typed under markdown_text instead of making it a link, so the
-    // message carries its own words wrapped around the URL, as `<url|text>` (lib/slack-markdown.ts).
-    const { slackLinks } = await import("./slack-markdown.js");
+    // message carries its own words wrapped around the URL, as `<url|text>` (lib/slack/slack-markdown.ts).
+    const { slackLinks } = await import("./slack/slack-markdown.js");
     const sent = await (await slackBot()).thread(threadId).post({ markdown: slackLinks(markdown), files });
     // eve records the reply a turn streams and nothing else, so this one goes into the
     // conversation's own record itself, after the send: a send that failed records nothing.
-    const { rememberPost } = await import("./slack-outbound.js");
+    const { rememberPost } = await import("./slack/slack-outbound.js");
     const withFiles = [markdown.trim(), ...files.map((file) => `[file: ${file.filename}]`)].filter(Boolean).join("\n");
     await rememberPost({ threadId, ts: sent.id, text: withFiles, source });
     return { messageId: sent.id, linked: false };
   }
   if (app === "sms") {
     // Files go as download links; MMS would need them public anyway.
-    const { hostFile } = await import("./hosted-files.js");
+    const { hostFile } = await import("./photon/hosted-files.js");
     for (const file of files) markdown = `${markdown ? `${markdown}\n` : ""}${file.filename}: ${await hostFile(file.data, file.filename)}`;
-    const { sendSms } = await import("./telnyx.js");
+    const { sendSms } = await import("./voice/telnyx.js");
     return { messageId: await sendSms(threadId, markdown), linked: files.length > 0 };
   }
   const { bot } = await import("../channels/whatsapp.js");
@@ -243,13 +243,13 @@ export async function post(app: App, threadId: string, markdown: string, files: 
 
 /**
  * Posts to the owner's Slack DM, opening it first so it works even if b has never written there, and
- * records the post like any other (lib/slack-outbound.ts). For what b says on its own outside a turn:
+ * records the post like any other (lib/slack/slack-outbound.ts). For what b says on its own outside a turn:
  * a finished job, a paused routine, a reminder.
  */
 export async function dmOwner(markdown: string, source = "a message b sent") {
   const owner = ownerHandle("slack");
   if (!owner) throw new Error("No Slack owner configured.");
-  const { slackBot } = await import("./slack-bot.js");
+  const { slackBot } = await import("./slack/slack-bot.js");
   const dm = await (await slackBot()).openDM(owner);
   return post("slack", dm.id, markdown, [], "", source);
 }
@@ -269,8 +269,8 @@ export async function postPhoton(
   // photon:<spaceId>:<agentUserId>:<spaceKind>, the adapter's own thread id.
   const [, spaceId = "", senderId = ""] = threadId.split(":");
   if (!files.length) return { messageId: markdown ? (await sendText(markdown, replyTo.trim())).id : undefined, linked: false };
-  const { deliverFiles } = await import("./photon-files.js");
-  const { platformOfAgent, stopTyping } = await import("./photon.js");
+  const { deliverFiles } = await import("./photon/photon-files.js");
+  const { platformOfAgent, stopTyping } = await import("./photon/photon.js");
   const platform = await platformOfAgent(senderId).catch(() => undefined);
   const delivery = await deliverFiles(spaceId, senderId, files, { platform });
   if (delivery.markdown) markdown = `${markdown ? `${markdown}\n` : ""}${delivery.markdown}`;

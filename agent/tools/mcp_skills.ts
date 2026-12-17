@@ -1,7 +1,7 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { mcpServers, withMcpClient, type McpServerName } from "../lib/mcp-servers";
+import { mcpServers, withMcpClient, type McpServerName } from "../lib/mcp-servers.js";
 
 // MCP servers can publish skills (the io.modelcontextprotocol/skills extension, SEP-2640):
 // workflow guides for their tools, read as skill:// resources. eve's connections only load

@@ -1,6 +1,6 @@
 import { defineDynamic, defineInstructions } from "eve/instructions";
 
-import { mark } from "../lib/turn-clock.js";
+import { mark } from "../lib/models/turn-clock.js";
 
 // b's soul: SOUL.md in its memory repo, loaded whole into every conversation as identity, apart from
 // the rest of its instructions, which are mostly constraints. b writes and edits it with its memory
@@ -21,7 +21,7 @@ export async function soul() {
   if (cached && fresh()) return cached.text;
   if (Date.now() - failedAt < RETRY_MS) throw new Error("SOUL.md couldn't be read a moment ago.");
   try {
-    const repo = await import("../lib/memory-repo.js");
+    const repo = await import("../lib/memory/memory-repo.js");
     const file = await repo.readFile("SOUL.md", AbortSignal.timeout(3_000));
     const text = file?.content.trim() || null;
     cached = { text, at: Date.now() };
@@ -45,7 +45,7 @@ export function warmSoul(): Promise<string | null> {
   return soul().catch(lastRead);
 }
 
-/** SOUL.md's "How I actually sound" section, for the reminder next to each owner message (lib/recall.ts voiceMessages). */
+/** SOUL.md's "How I actually sound" section, for the reminder next to each owner message (lib/memory/recall.ts voiceMessages). */
 export async function voice() {
   const text = await soul().catch(lastRead);
   const section = text?.match(/^##[^\n]*sound[^\n]*\n([\s\S]*?)(?=^##\s|$(?![\s\S]))/im)?.[1]?.trim();

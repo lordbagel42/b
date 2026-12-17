@@ -62,7 +62,7 @@ beforeEach(() => {
   send = () => ({ status: 202, body: { id: MESSAGE } });
 });
 
-const { deliverFiles, mediaType } = await import("../agent/lib/photon-files.ts");
+const { deliverFiles, mediaType } = await import("../agent/lib/photon/photon-files.ts");
 const { postPhoton } = await import("../agent/lib/outbound.ts");
 
 // What a chat's own text send does here: record the call in the same order as Photon's requests, so a

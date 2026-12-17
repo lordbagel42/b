@@ -8,8 +8,8 @@ export default defineSchedule({
   run({ waitUntil }) {
     waitUntil(
       (async () => {
-        const { closeExpiredPages, expiredNotices } = await import("../lib/pages.js");
-        const { resolveNotice } = await import("../lib/credential-notice.js");
+        const { closeExpiredPages, expiredNotices } = await import("../lib/pages/pages.js");
+        const { resolveNotice } = await import("../lib/cards/credential-notice.js");
         await closeExpiredPages();
         for (const { id, notice } of await expiredNotices()) await resolveNotice(id, "expired", notice);
       })().catch((error) => console.error("credential-pages sweep failed", error)),

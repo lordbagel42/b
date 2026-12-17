@@ -12,7 +12,7 @@ import {
   offsetMs,
   recallOffsets,
   turnMarks,
-} from "../agent/lib/turn-clock.ts";
+} from "../agent/lib/models/turn-clock.ts";
 
 test("offsetMs is undefined for an unknown turn", () => {
   assert.equal(offsetMs("clock-session-unknown", "clock-turn-unknown"), undefined);
@@ -163,8 +163,8 @@ test("the registry clears wholesale past 200 entries instead of growing without 
 // shared globalThis store. A query string makes Node/tsx load a distinct module record
 // from the same file, which simulates the dual-bundle-copy situation honestly.
 async function loadTurnClockCopy(copy: string) {
-  const specifier = new URL(`../agent/lib/turn-clock.ts?copy=${copy}`, import.meta.url).href;
-  return (await import(specifier)) as typeof import("../agent/lib/turn-clock.ts");
+  const specifier = new URL(`../agent/lib/models/turn-clock.ts?copy=${copy}`, import.meta.url).href;
+  return (await import(specifier)) as typeof import("../agent/lib/models/turn-clock.ts");
 }
 
 test("two module instances of turn-clock share one store, in both directions", async () => {

@@ -36,28 +36,28 @@ Keep real values out of tests, fixture traces and version control. Use separate 
 
 | Area | Configuration and owner |
 | --- | --- |
-| Data and models | `POSTGRES_URL` points to Postgres with pgvector for hybrid recall. `AI_GATEWAY_API_KEY` is for Gateway access outside managed authentication. `B_CONTEXT_BUDGET_TOKENS` controls compaction; `B_ULTRAFAST_OFF_UNTIL` temporarily disables the fast route. See [model selection](../agent/lib/model-selection.ts). |
+| Data and models | `POSTGRES_URL` points to Postgres with pgvector for hybrid recall. `AI_GATEWAY_API_KEY` is for Gateway access outside managed authentication. `B_CONTEXT_BUDGET_TOKENS` controls compaction; `B_ULTRAFAST_OFF_UNTIL` temporarily disables the fast route. See [model selection](../agent/lib/models/model-selection.ts). |
 | Slack and owner | [Slack](../agent/channels/slack.ts) uses Vercel Connect. `B_OWNER_SLACK_ID` identifies the owner, **not** the app's `B_SLACK_BOT_USER_ID`. [Owner identity](../agent/lib/owner.ts) also reads `B_OWNER_WHATSAPP`, `B_OWNER_IMESSAGE` and `B_OWNER_SMS`. |
 | Messaging | `PHOTON_PROJECT_ID`, `PHOTON_API_KEY` and optionally `PHOTON_API_URL` configure Photon. `B_OUTBOUND_ALLOWLIST` covers additional WhatsApp/iMessage recipients, not Slack or SMS. Telnyx uses `TELNYX_API_KEY`, `TELNYX_NUMBER`, `TELNYX_PUBLIC_KEY` and `B_TELNYX_HOOK`. |
-| Memory | `B_MEMORY_REPO` is the separate GitHub owner/repo; `B_MEMORY_BRANCH` defaults to `main`. [Memory files](../agent/lib/memory-repo.ts) use the project's GitHub app connection. Use a disposable repo for development. |
+| Memory | `B_MEMORY_REPO` is the separate GitHub owner/repo; `B_MEMORY_BRANCH` defaults to `main`. [Memory files](../agent/lib/memory/memory-repo.ts) use the project's GitHub app connection. Use a disposable repo for development. |
 | Voice | `B_VOICE_TOKEN` must match the voice client. Set `B_VOICE_URL` on the bridge or `B_SPEAKER_URL` on the speaker **before** starting them; defaults point to a live service. Outbound calls use `PBX_CALLS_URL` and `PBX_CALLS_TOKEN`. |
-| Paired machines and stored credentials | [Satellites](../agent/lib/satellites.ts) use Cloudflare settings (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID`, `CLOUDFLARE_API_TOKEN`, `B_ACCESS_POLICY_ID`, `B_ACCESS_CLIENT_ID`, `B_ACCESS_CLIENT_SECRET`). `B_SECRET_KEY` is the hex satellite encryption key; `B_CREDENTIALS_KEY` is a separate base64-encoded 32-byte key for [credentials](../agent/lib/credentials.ts). Replacing keys without migrating ciphertext loses access. |
+| Paired machines and stored credentials | [Satellites](../agent/lib/satellites/satellites.ts) use Cloudflare settings (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID`, `CLOUDFLARE_API_TOKEN`, `B_ACCESS_POLICY_ID`, `B_ACCESS_CLIENT_ID`, `B_ACCESS_CLIENT_SECRET`). `B_SECRET_KEY` is the hex satellite encryption key; `B_CREDENTIALS_KEY` is a separate base64-encoded 32-byte key for [credentials](../agent/lib/atlas/credentials.ts). Replacing keys without migrating ciphertext loses access. |
 
 Find additional feature-specific reads with `rg -o 'process\.env\.[A-Z0-9_]+' agent | sort -u`. This lists source references, not environment values.
 
 ## Who owns a table?
 
-Most modules bootstrap their own schema through [db.ts](../agent/lib/db.ts), once per schema key per process. [Transcripts](../agent/lib/transcripts.ts) initialize a separate pool and use an advisory lock. Change the owning module, not a reader. Keep DDL idempotent and compatible with older processes during a rollout: `create table if not exists` alone does not add a column to existing installations. Test migrations against a disposable Postgres instance, never the configured live database.
+Most modules bootstrap their own schema through [db.ts](../agent/lib/db.ts), once per schema key per process. [Transcripts](../agent/lib/memory/transcripts.ts) initialize a separate pool and use an advisory lock. Change the owning module, not a reader. Keep DDL idempotent and compatible with older processes during a rollout: `create table if not exists` alone does not add a column to existing installations. Test migrations against a disposable Postgres instance, never the configured live database.
 
 | State | Tables | Source under `agent/` |
 | --- | --- | --- |
-| Conversations and memory | `b_transcript`, `memory_bge_base_v15`, `journal_flush`, `b_dream_progress` | `lib/transcripts.ts`, `bge.ts`, `journal.ts`, `dream-progress.ts` |
-| Shortcuts and learning | `ability_phrase`, `ability_run`, `b_learn` | `lib/abilities.ts`, `learn-queue.ts`; procedures and notes themselves live in Git |
-| Async work | `b_worker`, `b_worker_step`, `b_worker_input`, `b_worker_report`; `b_routine`, `b_routine_run`, `b_routine_pause`, `b_routine_action` | `lib/workers.ts`, `routines.ts`; Eve owns sessions and schedule execution |
-| Calls | `b_call_end`, `b_unsent_promise`, `b_phone_opening` | `lib/call-ends.ts` |
-| Messaging | `b_message`, `photon_chat`, `b_slack_outbound`, `b_slack_thread_control`, `b_bug_reaction` | `lib/messages.ts`, `photon-chats.ts`, `slack-outbound.ts`, `channels/slack.ts`, `lib/bug-reaction.ts` |
-| Attention and follow-up | `b_notification_policy`, `b_notice`, `b_commitment_interaction` | `lib/notifications.ts`, `commitments.ts` |
-| Devices, atlas and credentials | `satellite`, `satellite_binding`, `satellite_activity`, `satellite_helper`, `satellite_trace`, `atlas_*`, `b_credential`, `b_connect_token` | `lib/satellites.ts`, `satellite-live.ts`, `atlas.ts`, `credentials.ts`, `connect-tokens.ts`; `lib/mc.ts` also bootstraps activity and message tables |
+| Conversations and memory | `b_transcript`, `memory_bge_base_v15`, `journal_flush`, `b_dream_progress` | `lib/memory/transcripts.ts`, `bge.ts`, `journal.ts`, `dream-progress.ts` |
+| Shortcuts and learning | `ability_phrase`, `ability_run`, `b_learn` | `lib/abilities/abilities.ts`, `learn-queue.ts`; procedures and notes themselves live in Git |
+| Async work | `b_worker`, `b_worker_step`, `b_worker_input`, `b_worker_report`; `b_routine`, `b_routine_run`, `b_routine_pause`, `b_routine_action` | `lib/workers/workers.ts`, `routines.ts`; Eve owns sessions and schedule execution |
+| Calls | `b_call_end`, `b_unsent_promise`, `b_phone_opening` | `lib/voice/call-ends.ts` |
+| Messaging | `b_message`, `photon_chat`, `b_slack_outbound`, `b_slack_thread_control`, `b_bug_reaction` | `lib/messages.ts`, `photon-chats.ts`, `slack-outbound.ts`, `channels/slack.ts`, `lib/slack/bug-reaction.ts` |
+| Attention and follow-up | `b_notification_policy`, `b_notice`, `b_commitment_interaction` | `lib/routines/notifications.ts`, `commitments.ts` |
+| Devices, atlas and credentials | `satellite`, `satellite_binding`, `satellite_activity`, `satellite_helper`, `satellite_trace`, `atlas_*`, `b_credential`, `b_connect_token` | `lib/satellites/satellites.ts`, `satellite-live.ts`, `atlas.ts`, `credentials.ts`, `connect-tokens.ts`; `lib/mission-control/mc.ts` also bootstraps activity and message tables |
 | Reports, files and operations | `b_report`, `b_self_improvement_report`, retired `b_repair`, `b_file`, `b_page`, `b_performance`, legacy `b_task` and `b_task_migrated` | `lib/reports.ts`, `hosted-files.ts`, `pages.ts`, `performance.ts`, `board.ts` |
 
 ## Eve patch inventory
@@ -70,7 +70,7 @@ Most modules bootstrap their own schema through [db.ts](../agent/lib/db.ts), onc
 | `execution/hitl/intake.js`, `harness/hitl/sign-ins.js` | Steering with another message can withdraw a pending sign-in without treating it as a refusal; a later attempt can prompt again. |
 | `execution/session/{entry,owner-boot,timeout-control,timeout,workflow-host}.js` | Direct personal chats have a three-hour idle limit and 24-hour absolute cap across handoffs. Other sessions retain the normal timeout. See [timer tests](../test/chat-session-timeout.test.ts). |
 | `public/channels/slack/{api,interactions,slackChannel}.js` | Top-level DMs share a conversation while threads stay separate, including proactive sends to a DM without a thread; status updates and interaction routing respect DM context. |
-| `public/channels/slack/{interactions,slackChannel}.js`, `slackChannel.d.ts` | `onShortcut` gets the same `send` as `onEvent`, which the "Send to b" shortcut uses ([save-reaction](../agent/lib/save-reaction.ts)). |
+| `public/channels/slack/{interactions,slackChannel}.js`, `slackChannel.d.ts` | `onShortcut` gets the same `send` as `onEvent`, which the "Send to b" shortcut uses ([save-reaction](../agent/lib/slack/save-reaction.ts)). |
 | `runtime/connections/authorization-callback-page.js` | The page a sign-in lands on is b's: dark, b's logo, and it says b confirms in the chat instead of asking the person to check. |
 | `public/channels/slack/{connections,defaults,sign-in-cancel}.js` | Deliver sign-ins privately, settle or remove prompts, and distinguish cancellation from failed authorization. |
 

@@ -2,12 +2,12 @@
 // refuses the whole append when a row goes over. That refusal is the `*_too_long` error that reached
 // `content.completed → appendSteps → updateLiveSteps`, and a refused append cost the live step list
 // for the rest of the session. A satellite row is the shape that trips it: a clipped input preview
-// plus a clipped result line, both far bigger than one chunk. agent/lib/steps-card.ts fits every row
+// plus a clipped result line, both far bigger than one chunk. agent/lib/cards/steps-card.ts fits every row
 // to the cap before Slack ever sees it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { planChunks, type Step, type StepChunk } from "../agent/lib/steps-card.ts";
+import { planChunks, type Step, type StepChunk } from "../agent/lib/cards/steps-card.ts";
 
 const chunkLength = (chunk: unknown) => JSON.stringify(chunk).length;
 

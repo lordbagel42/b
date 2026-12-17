@@ -12,7 +12,7 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const { speak, wavFromPcm } = await import("../agent/lib/voice-audio.ts");
+const { speak, wavFromPcm } = await import("../agent/lib/voice/voice-audio.ts");
 
 test("Fish playback shortens only excess trailing silence, retaining quiet endings and internal pauses", async () => {
   for (const rate of [8000, 16000]) {

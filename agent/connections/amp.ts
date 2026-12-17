@@ -1,7 +1,7 @@
 import { defineDynamic, defineMcpClientConnection } from "eve/connections";
 
-import { mcpServers } from "../lib/mcp-servers";
-import { isOwner, ownerSlackId } from "../lib/owner";
+import { mcpServers } from "../lib/mcp-servers.js";
+import { isOwner, ownerSlackId } from "../lib/owner.js";
 
 // Amp's Puck, the owner's Amp agent dispatcher. Owner-only: it acts as them in Amp.
 export default defineDynamic((ctx) => {

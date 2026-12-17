@@ -1,7 +1,7 @@
 import { defineDynamic, defineMcpClientConnection } from "eve/connections";
 
-import { mcpServers } from "../lib/mcp-servers";
-import { isOwner, ownerSlackId } from "../lib/owner";
+import { mcpServers } from "../lib/mcp-servers.js";
+import { isOwner, ownerSlackId } from "../lib/owner.js";
 
 // Executor holds the owner's accounts and secrets, so only the owner gets it.
 // The owner signs in with their own Executor account the first time b calls it.

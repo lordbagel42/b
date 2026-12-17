@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { BoardAccessError, boardReason, toTask } from "../agent/lib/board.ts";
+import { BoardAccessError, boardReason, toTask } from "../agent/lib/mission-control/board.ts";
 
 type View = Parameters<typeof toTask>[0];
 

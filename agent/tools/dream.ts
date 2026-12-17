@@ -2,8 +2,8 @@ import { isScheduleAuth } from "eve/schedules";
 import { defineDynamic, defineWorkflowTool } from "eve/tools";
 import { z } from "zod";
 
-import type { TranscriptWindow } from "../lib/dream.js";
-import { readDream } from "../lib/dream-reader.js";
+import type { TranscriptWindow } from "../lib/memory/dream.js";
+import { readDream } from "../lib/memory/dream-reader.js";
 import { isOwner } from "../lib/owner.js";
 
 // The dream reads through a separate model on purpose. Thinking about a conversation and reading a
@@ -12,7 +12,7 @@ import { isOwner } from "../lib/owner.js";
 // Pass) and the writing lands here, where memory's own tools live. b still talks
 // on its normal model; nothing about a conversation changes.
 //
-// lib/dream.ts imports pg, and this tool wraps a workflow: a static import of it would pull Node
+// lib/memory/dream.ts imports pg, and this tool wraps a workflow: a static import of it would pull Node
 // builtins into the workflow driver body and fail the build. So it is reached only through the
 // dynamic import inside gather, which is a step. Keep this file free of database imports.
 
@@ -82,8 +82,8 @@ const dream = defineWorkflowTool({
 async function gather(since: string, until: string, maxChars: number, callId: string, auth: Parameters<typeof isScheduleAuth>[0]) {
   "use step";
   const run = isScheduleAuth(auth) ? callId : null;
-  const { readWindow, DEEP_MAX_CHARS } = await import("../lib/dream.js");
-  const { startDream } = await import("../lib/dream-progress.js");
+  const { readWindow, DEEP_MAX_CHARS } = await import("../lib/memory/dream.js");
+  const { startDream } = await import("../lib/memory/dream-progress.js");
   const start = run ? await startDream(since, run) : { since, maxChars, lagAlert: null, deepDay: null };
   const pack = await readWindow({ since: start.since, until: run ? null : until.trim() || null, maxChars: start.maxChars });
   const deep = run ? !!start.deepDay : maxChars >= DEEP_MAX_CHARS || pack.truncated || pack.tokens > 450_000;
@@ -92,7 +92,7 @@ async function gather(since: string, until: string, maxChars: number, callId: st
 
 async function stage(run: string, status: string, through: string, deepDay: string | null) {
   "use step";
-  const { stageDream } = await import("../lib/dream-progress.js");
+  const { stageDream } = await import("../lib/memory/dream-progress.js");
   await stageDream(run, status, through, deepDay);
 }
 

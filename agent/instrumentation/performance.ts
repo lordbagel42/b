@@ -1,5 +1,5 @@
 import { defineInstrumentation } from "eve/instrumentation";
-import { saveSamples, type Sample } from "../lib/performance.js";
+import { saveSamples, type Sample } from "../lib/models/performance.js";
 
 // Don't add a database round trip to each step before the first reply. Eve flushes
 // before idle. A missed start still counts toward outcomes, never as zero latency.

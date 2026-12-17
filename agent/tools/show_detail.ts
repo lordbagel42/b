@@ -1,5 +1,5 @@
 import { defineDynamic, defineTool } from "eve/tools";
-import { detail } from "../lib/live-display.js";
+import { detail } from "../lib/pages/live-display.js";
 
 const showDetail = defineTool({
   description:
@@ -7,7 +7,7 @@ const showDetail = defineTool({
   inputSchema: detail,
   availableInSubagents: false,
   async execute(input, ctx) {
-    const { showDisplayDetail } = await import("../lib/pages.js");
+    const { showDisplayDetail } = await import("../lib/pages/pages.js");
     return (await showDisplayDetail(ctx.session.id, input)) ? { shown: true } : { error: "No active call page. Answer aloud instead." };
   },
 });

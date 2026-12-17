@@ -15,7 +15,7 @@ How it fits together:
   control xterm (ssh + `tmux attach -t mc` on 192.168.0.38) or the kiosk chromium. It
   fails safe to mission control when the server is unreachable, starts mission control
   at boot, and never touches `b-speaker.service` or the far-side tmux session.
-- `agent/lib/screen.ts` + `agent/tools/screen_show.ts` / `screen_reset.ts` are how b
+- `agent/lib/satellites/screen.ts` + `agent/tools/screen_show.ts` / `screen_reset.ts` are how b
   pushes a spec: b writes the JSON to the `pi` Satellite and curls the box from there
   (see "How b pushes a spec" in the repo), so the token never leaves the Satellite.
 

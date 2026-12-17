@@ -40,6 +40,8 @@ export default defineSchedule({
   cron: "17 9-21/3 * * *",
   timezone: "America/Boise",
   run({ to, waitUntil }) {
-    waitUntil(import("../lib/owner-run.js").then(({ startOwnerRun }) => startOwnerRun(to, "b:curiosity", "Curiosity", task, false)));
+    waitUntil(
+      import("../lib/routines/owner-run.js").then(({ startOwnerRun }) => startOwnerRun(to, "b:curiosity", "Curiosity", task, false)),
+    );
   },
 });

@@ -9,7 +9,7 @@ export default defineTool({
   }),
   availableInSubagents: false,
   async execute({ action, pageId }, ctx) {
-    const pages = await import("../lib/pages.js");
+    const pages = await import("../lib/pages/pages.js");
     if (action === "close") {
       return (await pages.closePage(pageId, ctx.session.id))
         ? { closed: pageId }

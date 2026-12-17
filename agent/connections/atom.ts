@@ -1,8 +1,8 @@
 import { defineDynamic, defineMcpClientConnection } from "eve/connections";
 import { offloadContent } from "eve/tools";
 
-import { mcpServers } from "../lib/mcp-servers";
-import { isOwner, ownerApproval } from "../lib/owner";
+import { mcpServers } from "../lib/mcp-servers.js";
+import { isOwner, ownerApproval } from "../lib/owner.js";
 
 // Atom, raygen's IoT device cloud. Owner-only: guests never see these tools.
 export default defineDynamic((ctx) => {

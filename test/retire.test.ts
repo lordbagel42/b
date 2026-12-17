@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { recallable } from "../agent/lib/recall.ts";
-import { ARCHIVE_HEADER, archivePathFor, citations, isArchived, planRetire } from "../agent/lib/retire.ts";
+import { recallable } from "../agent/lib/memory/recall.ts";
+import { ARCHIVE_HEADER, archivePathFor, citations, isArchived, planRetire } from "../agent/lib/memory/retire.ts";
 
 const at = "2026-12-11T07:41:00.000Z";
 

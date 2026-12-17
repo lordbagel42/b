@@ -89,8 +89,8 @@ async function turn(auth, content) {
   const model = selected.model ?? selected;
   report.model = model.modelId ?? model;
   if (report.model !== "dispatch") {
-    const { matchNotes } = await import("../agent/lib/recall.ts");
-    const { chunks } = await import("../agent/lib/relevant.ts");
+    const { matchNotes } = await import("../agent/lib/memory/recall.ts");
+    const { chunks } = await import("../agent/lib/memory/relevant.ts");
     const notes = chunks("home.md", "- Lights are grouped by room.\n- Morning briefing includes the calendar.");
     report.memories = (await matchNotes(saidIn(messages), notes, { signal: new AbortController().signal })).picked;
     report.stop = "Provider boundary; keyword recall only. No model request made.";
@@ -158,7 +158,7 @@ async function cancelFailed() {
 }
 
 async function missedOutbound() {
-  const { leaveOpening, takeOpening } = await import("../agent/lib/call-ends.ts");
+  const { leaveOpening, takeOpening } = await import("../agent/lib/voice/call-ends.ts");
   const call = { call_id: "demo", b_call_id: "1".repeat(32), flow: "b-voice", state: "ringing" };
   const snapshot = () => db.prepare("select count(*) as pending from b_phone_opening").get();
   await leaveOpening(call, "Your briefing is ready.", "offline", 30);

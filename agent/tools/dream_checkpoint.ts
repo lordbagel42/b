@@ -7,7 +7,7 @@ const checkpoint = defineTool({
     "Advance the dream cursor to the end of the processed report, only after all note writes succeed. Pass the run returned by dream.",
   inputSchema: z.object({ run: z.string().min(1) }),
   async execute({ run }) {
-    const { applyDream } = await import("../lib/dream-progress.js");
+    const { applyDream } = await import("../lib/memory/dream-progress.js");
     return applyDream(run);
   },
 });

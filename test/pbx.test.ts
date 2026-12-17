@@ -13,7 +13,7 @@ process.env.B_OWNER_IMESSAGE = "owner@example.com";
 const { default: getCall } = await import("../agent/tools/get_call.ts");
 const { default: hangUpCall } = await import("../agent/tools/hang_up_call.ts");
 const { default: startCall } = await import("../agent/tools/start_call.ts");
-const { parseTarget } = await import("../agent/lib/pbx.ts");
+const { parseTarget } = await import("../agent/lib/voice/pbx.ts");
 const { isOwnerNumber } = await import("../agent/lib/owner.ts");
 
 type Auth = { authenticator: string; principalId: string; attributes: Record<string, unknown> };

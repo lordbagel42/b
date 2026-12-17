@@ -1,5 +1,5 @@
 import { defineWorkflowTool } from "eve/tools";
-import { jobDescription, jobInput, runSatelliteJob } from "../../../lib/satellite-job.js";
+import { jobDescription, jobInput, runSatelliteJob } from "../../../lib/satellites/satellite-job.js";
 
 // The helper waits for the job durably, holding no compute, then carries on with its task.
 export default defineWorkflowTool({
