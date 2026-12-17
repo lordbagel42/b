@@ -1,4 +1,4 @@
-import { defineTool } from "eve/tools";
+import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 import { getSatellite, satellitesDb, slug } from "../lib/satellites.js";
 import { isOwner } from "../lib/owner.js";
@@ -8,7 +8,7 @@ import { isOwner } from "../lib/owner.js";
 // sat-<original-name>.raygen.dev) — so a rename can never strand the machine. Re-pair if you
 // want the tunnel hostname renamed too.
 
-export default defineTool({
+const rename_satellite = defineTool({
   description:
     "Rename one of your Satellites in the registry (the name used by on_satellite and the satellite list " +
     "in your instructions). Registry-only: the machine's tunnel hostname and Cloudflare config stay as " +
@@ -42,3 +42,6 @@ export default defineTool({
     };
   },
 });
+
+// Like the other Satellite tools, only the owner's own turns see it.
+export default defineDynamic((ctx) => (isOwner(ctx.session.auth.current) ? rename_satellite : null));
