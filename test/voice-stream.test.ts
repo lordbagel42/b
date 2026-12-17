@@ -795,7 +795,16 @@ test("a phone hang-up clears queued audio and closes without waiting for a previ
 });
 
 test("hang-up is phone-only and never fires on a prefix, negation, or request about another call", async () => {
-  for (const text of ["Don't hang up.", "Hang up the other call.", "Hang up after you send it.", "Hang up."]) {
+  for (const text of [
+    "Don't hang up.",
+    "Hang up the other call.",
+    "Hang up after you send it.",
+    "Don't hang up, what's the weather?",
+    "Remind me to hang up the phone when I get home.",
+    "Hang up the call when I say done.",
+    "Not yet. Hang up now.",
+    "Hang up.",
+  ]) {
     const speaker = text === "Hang up.";
     const line = connect(speaker ? "&device=speaker" : "");
     try {
@@ -810,6 +819,23 @@ test("hang-up is phone-only and never fires on a prefix, negation, or request ab
       await setImmediate();
       assert.deepEqual(line.closes, []);
       assert.equal(line.turns[0].options.answerText, text);
+    } finally {
+      fixture.partial = fixture.final = "";
+      line.close();
+    }
+  }
+});
+
+test("a hang-up request at the end of a longer phone line closes it without a turn", async () => {
+  for (const text of ["No, that's all. Can you hang up now?", "Okay. Hang up the call then."]) {
+    const line = connect("");
+    try {
+      fixture.partial = fixture.final = text;
+      line.pcm(6400);
+      line.pcm(11200, 0);
+      await setImmediate();
+      assert.deepEqual(line.closes, [1000]);
+      assert.deepEqual(line.turns, []);
     } finally {
       fixture.partial = fixture.final = "";
       line.close();

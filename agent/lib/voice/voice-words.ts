@@ -6,6 +6,13 @@
 export const HANG_UP =
   /^(?:(?:okay|ok|alright|all right|please|hey b)[,.! ]+)*(?:(?:can|could|would) you )?(?:hang up(?: (?:the|this) call)?|end (?:the|this) call)(?:,? (?:now|please|thanks|then))?[.!?]*$/i;
 
+/** The whole line, or its last sentence ("No, that's all. Can you hang up now?"), asks to hang up, and nothing in it says not to. */
+export function asksToHangUp(text: string) {
+  const words = text.trim();
+  const last = words.split(/(?<=[.!?])\s+/).at(-1) ?? "";
+  return (HANG_UP.test(words) || HANG_UP.test(last)) && !/\b(?:don['’]?t|do not|not yet|wait|never)\b/i.test(words);
+}
+
 // Drafts may lag the audio. Only a final transcript can trigger a turn.
 export function pauseMs(partial: string) {
   const words = partial.trim();

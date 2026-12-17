@@ -67,7 +67,9 @@ export default defineDynamic((ctx) => {
         "When they ask for something to happen by text or after the call, start it now with your tools " +
         '(send_message to channel "imessage" texts them) instead of only promising. They can talk over you to cut you off. ' +
         "Each thing they say comes with a header saying the call is live and how long it's been up. When the line closes you get " +
-        "one more turn saying so, and nobody hears it. A call you place with start_call is a separate call: only its call_id " +
+        "one more turn saying so, and nobody hears it. You can't end this call yourself and no tool does: if they ask you to " +
+        'hang up, tell them in a few words to just say "hang up". ' +
+        "A call you place with start_call is a separate call: only its call_id " +
         "and get_call say whether it rang or connected, so never claim a phone is ringing without them.",
     });
   }

@@ -11,7 +11,7 @@ import { cutOff, playing } from "./voice-playback.js";
 import { clear, tell } from "./voice-protocol.js";
 import { canChat, prepare, type Prediction } from "./voice-speculation.js";
 import { answer } from "./voice-turn.js";
-import { HANG_UP, isJustListening, isSpeech, pauseMs } from "./voice-words.js";
+import { asksToHangUp, isJustListening, isSpeech, pauseMs } from "./voice-words.js";
 
 /** Louder than this counts as speech. 8 kHz phone audio sits well above it. */
 const SPEECH_LEVEL = 0.012;
@@ -42,7 +42,7 @@ async function phoneDraft(clip: Buffer, rate: number, signal: AbortSignal) {
       ?.join(" ");
   const a = direction(words);
   const b = direction(check);
-  if ((a && b && a !== b) || negated.test(words) !== negated.test(check) || HANG_UP.test(words) !== HANG_UP.test(check)) return null;
+  if ((a && b && a !== b) || negated.test(words) !== negated.test(check) || asksToHangUp(words) !== asksToHangUp(check)) return null;
   // Don't split a hesitant "turn ... the lights on" if either reading is unfinished.
   if (pauseMs(check) === 1100) return check;
   return words;
@@ -220,7 +220,7 @@ export function flush(call: Call, peer: WebSocketPeer) {
   // A caller can disconnect even while the previous Eve turn is still running. Wait for
   // the endpoint (never a rolling transcript), but not for the answer queue or synthesis.
   const transcript = finalText.then((text) => {
-    if (call.device === "phone" && !call.closed && text && HANG_UP.test(text.trim())) {
+    if (call.device === "phone" && !call.closed && text && asksToHangUp(text)) {
       call.archive?.write("user", utterance, text, call.sessionId);
       close(call);
       clear(peer);
