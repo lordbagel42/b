@@ -5,16 +5,35 @@ import { mark } from "../lib/turn-clock.js";
 // b's soul: SOUL.md in its memory repo, loaded whole into every conversation as identity, apart from
 // the rest of its instructions, which are mostly constraints. b writes and edits it with its memory
 // tools. Cached for 5 minutes, so an edit shows up within that.
-let cached: { text: string | null; at: number } | null = null;
+const FRESH_MS = 5 * 60_000;
+// A failed read is not tried again for this long: eve builds instructions before every model call,
+// and each try can wait out the 3 s timeout.
+const RETRY_MS = 30_000;
 
+// Only a read that answered is kept: the text, or null when GitHub says there is no SOUL.md. A
+// failed read once went in here as null, and for 5 minutes b was told SOUL.md didn't exist.
+let cached: { text: string | null; at: number } | null = null;
+let failedAt = 0;
+const fresh = () => cached !== null && Date.now() - cached.at < FRESH_MS;
+
+/** SOUL.md's text, or null when the file doesn't exist. Throws when it can't be read. */
 export async function soul() {
-  if (cached && Date.now() - cached.at < 5 * 60_000) return cached.text;
-  const repo = await import("../lib/memory-repo.js");
-  const file = (await repo.readFile("SOUL.md", AbortSignal.timeout(3_000)).catch(() => null)) ?? null;
-  const text = file?.content.trim() || null;
-  cached = { text, at: Date.now() };
-  return text;
+  if (cached && fresh()) return cached.text;
+  if (Date.now() - failedAt < RETRY_MS) throw new Error("SOUL.md couldn't be read a moment ago.");
+  try {
+    const repo = await import("../lib/memory-repo.js");
+    const file = await repo.readFile("SOUL.md", AbortSignal.timeout(3_000));
+    const text = file?.content.trim() || null;
+    cached = { text, at: Date.now() };
+    return text;
+  } catch (error) {
+    failedAt = Date.now();
+    throw error;
+  }
 }
+
+// When SOUL.md can't be read, the last text that was: an old soul beats none.
+const lastRead = () => cached?.text ?? null;
 
 /**
  * Start the SOUL.md read now instead of when the instruction that needs it is built. The turn's
@@ -23,13 +42,12 @@ export async function soul() {
  * read at +1.9 s, after recall had finished). Warm turns return the cached text and touch nothing.
  */
 export function warmSoul(): Promise<string | null> {
-  if (cached && Date.now() - cached.at < 5 * 60_000) return Promise.resolve(cached.text);
-  return soul().catch(() => cached?.text ?? null);
+  return soul().catch(lastRead);
 }
 
-/** SOUL.md's "How I actually sound" section, for the reminder next to each owner message (memory.ts). */
+/** SOUL.md's "How I actually sound" section, for the reminder next to each owner message (lib/recall.ts voiceMessages). */
 export async function voice() {
-  const text = await soul().catch(() => cached?.text ?? null);
+  const text = await soul().catch(lastRead);
   const section = text?.match(/^##[^\n]*sound[^\n]*\n([\s\S]*?)(?=^##\s|$(?![\s\S]))/im)?.[1]?.trim();
   return section || null;
 }
@@ -37,14 +55,12 @@ export async function voice() {
 export default defineDynamic(async (ctx) => {
   // Marks which way this turn paid for SOUL.md: a warm process (cache hit, free) or a cold one
   // (one GitHub round trip). It is the only network read between recall and the first model call.
-  const warm = cached !== null && Date.now() - cached.at < 5 * 60_000;
-  const text = await soul().catch(() => cached?.text ?? null);
-  try {
-    const turn = (ctx as { turn?: { id?: string } }).turn?.id;
-    mark((ctx as { session?: { id?: string } }).session?.id, turn, warm ? "soulWarm" : "soulCold");
-  } catch {
-    // The timing mark is never worth breaking an instruction.
-  }
+  const warm = fresh();
+  // undefined: unreadable, and never read by this process, so whether it exists is unknown.
+  const text = await soul().catch(() => (cached ? cached.text : undefined));
+  mark(ctx.session.id, ctx.turn?.id, warm ? "soulWarm" : "soulCold");
+  // Saying nothing beats telling b to write a SOUL.md it already has.
+  if (text === undefined) return null;
   const head =
     "# Your soul\n\n" +
     "This is who you are, in your own words (SOUL.md in your memory repo; edit it with your memory tools when you learn something true about yourself). " +
