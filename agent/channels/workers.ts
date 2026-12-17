@@ -175,7 +175,7 @@ export default defineChannel<undefined, void, Target>({
   },
 
   routes: [
-    // Called when a worker's turn ends and every few minutes by the workers schedule. It needs no
+    // Called when a worker's turn ends and every minute by the workers schedule. It needs no
     // secret: it only sends reports this deployment stored, each once, so a stranger calling it
     // can at most make one arrive a little sooner.
     POST("/eve/v1/workers/deliver", async (_request, { attachSession, waitUntil }) => {
