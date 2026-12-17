@@ -24,7 +24,7 @@ export async function startOwnerRun(to: ScheduleToFn, name: string, display: str
     "",
     task,
   ].join("\n");
-  await to(routinesChannel, { routine: name, display, executionId, destination: null, postReply: true, header }).send(message, {
+  await to(routinesChannel, { routine: name, display, executionId, postReply: true, header }).send(message, {
     auth: { ...auth, attributes: { ...auth.attributes, via: "routine" } },
     idempotencyKey: `routine:${executionId}`,
     title: display,

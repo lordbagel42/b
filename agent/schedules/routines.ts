@@ -88,12 +88,8 @@ export default defineDynamicSchedules({
         await pauseNotified(occurrence.name, occurrence.executionId);
         return;
       }
-      const { post } = await import("../lib/outbound.js");
-      const text = `I paused the routine *${display}*: its last ${FAILURES_TO_PAUSE} runs failed. Latest error: ${failing}`;
-      const { ownerSlackId } = await import("../lib/owner.js");
-      const { slackBot } = await import("../lib/slack-bot.js");
-      const dm = await (await slackBot()).openDM(ownerSlackId!);
-      await post("slack", dm.id, text);
+      const { dmOwner } = await import("../lib/outbound.js");
+      await dmOwner(`I paused the routine *${display}*: its last ${FAILURES_TO_PAUSE} runs failed. Latest error: ${failing}`);
       await pauseNotified(occurrence.name, occurrence.executionId);
       return;
     }
@@ -127,7 +123,6 @@ export default defineDynamicSchedules({
       routine: occurrence.name,
       display: display,
       executionId: occurrence.executionId,
-      destination: null,
       postReply: false,
     }).send(message, { idempotencyKey: `routine:${occurrence.executionId}`, title: display });
   },

@@ -26,9 +26,7 @@ export function isOwnerHandle(app: App, target: string): boolean {
 }
 
 type Caller =
-  | { authenticator?: string; principalId?: string; principalType?: string; attributes?: Record<string, unknown> }
-  | null
-  | undefined;
+  { authenticator?: string; principalId?: string; principalType?: string; attributes?: Record<string, unknown> } | null | undefined;
 type File = { data: Buffer; filename: string };
 export type Destination = { app: App; threadId: string; to: string };
 
@@ -149,7 +147,9 @@ export async function resolve(caller: Caller, app: App | "current", to: string):
   if (chosen === "imessage" && appleId && target?.toLowerCase() === appleId) {
     const phone = ownerHandle("imessage");
     if (!phone || phone === process.env.B_OWNER_IMESSAGE) {
-      return { error: "Your owner's Mac iMessage chat is only for talking to you, and no phone number is set to text them at. Nothing was sent." };
+      return {
+        error: "Your owner's Mac iMessage chat is only for talking to you, and no phone number is set to text them at. Nothing was sent.",
+      };
     }
     target = phone;
   }
@@ -239,6 +239,19 @@ export async function post(app: App, threadId: string, markdown: string, files: 
     const sent = quote ? await thread.reply(quote, { markdown: text }) : await thread.post({ markdown: text });
     return { id: sent.id };
   });
+}
+
+/**
+ * Posts to the owner's Slack DM, opening it first so it works even if b has never written there, and
+ * records the post like any other (lib/slack-outbound.ts). For what b says on its own outside a turn:
+ * a finished job, a paused routine, a reminder.
+ */
+export async function dmOwner(markdown: string, source = "a message b sent") {
+  const owner = ownerHandle("slack");
+  if (!owner) throw new Error("No Slack owner configured.");
+  const { slackBot } = await import("./slack-bot.js");
+  const dm = await (await slackBot()).openDM(owner);
+  return post("slack", dm.id, markdown, [], "", source);
 }
 
 /**

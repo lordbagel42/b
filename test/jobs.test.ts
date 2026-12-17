@@ -9,12 +9,11 @@ const files: string[] = [];
 Object.assign(globalThis, { jobPosts: posts, jobFiles: files });
 const modules = new Map([
   ["eve/channels", "export const defineChannel = x => x, GET = () => {}, POST = () => {}; export class SessionStrandedError {}"],
-  ["eve/schedules", "export const defineDynamicSchedules = x => x"],
-  ["../lib/slack-bot.js", "export const slackBot = () => ({openDM: async () => ({id: 'owner'})})"],
+  ["eve/schedules", "export const defineDynamicSchedules = x => x, isScheduleAuth = () => false"],
   [
     "../lib/outbound.js",
-    `export async function post(app, thread, text) {
-    if (thread === 'unreachable' || (thread === 'owner' && globalThis.dmOffline)) throw Error('offline');
+    `export async function dmOwner(text) {
+    if (globalThis.dmOffline) throw Error('offline');
     globalThis.jobPosts.push(text);
   }`,
   ],
@@ -175,7 +174,6 @@ const reply = { kind: "text", phase: "reply", value: "Lights on" };
 test("an owner routine's final reply is saved as a log line and never posted", async () => {
   const run = (await fireRun("plain", false))!;
   assert.equal(run.target.postReply, false);
-  assert.equal(run.target.destination, null);
   await run.emit("content.completed", reply);
   await run.emit("turn.settled", { outcome: "completed" });
   assert.deepEqual(files, ["routines/lights/plain.md"]);

@@ -37,9 +37,6 @@ export function routineCard(r: Routine) {
       elements.push(button("run", "Run now", "This performs the real task once without changing its schedule."));
     elements.push(button("test", "Preview"));
   }
-  if (last?.execution === "completed" && last.delivery === "failed") {
-    elements.push(button("retry", "Retry delivery", "Resend the saved result to its original chat without rerunning the task."));
-  }
   elements.push(button("card", "Refresh"));
   const detail = [r.pauseReason, last?.error, last?.deliveryError].filter((s): s is string => !!s);
   const card = noticeMessage(
