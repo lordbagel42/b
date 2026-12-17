@@ -234,37 +234,6 @@ export async function refreshGroup(group: string, force = true, depth = 0) {
   }
 }
 
-async function refreshLegacyCard(id: string, force = true) {
-  try {
-    const db = await workerDb();
-    const claim = await db.query(
-      `update b_worker set card_lease=now()+interval '30 seconds'
-      where id=$1 and env=$2 and card_thread is not null and card_group is null and (card_lease is null or card_lease<now())
-      and ($3 or card_synced is null or card_synced < now()-interval '3 seconds') returning now()::text as snapshot`,
-      [id, workerEnv, force],
-    );
-    if (!claim.rowCount) return;
-    const worker = (await getWorker(id))!;
-    const ts = await publish(worker.cardThread!, worker.cardTs, renderWorker(worker, await stepsFor(worker)));
-    const result = await db.query(
-      `update b_worker set card_ts=$2,card_synced=$3,card_lease=null where id=$1 and card_lease=$3::timestamptz+interval '30 seconds' returning updated_at > $3 as dirty,status`,
-      [id, ts, claim.rows[0].snapshot],
-    );
-    if (result.rows[0]?.dirty && result.rows[0].status !== "working") await refreshLegacyCard(id);
-    if (!worker.cardTs) {
-      const { rememberPost } = await import("./slack-outbound.js");
-      await rememberPost({
-        threadId: worker.cardThread!,
-        ts,
-        text: `Worker ${id} activity card. Read the worker for current progress.`,
-        source: "worker progress",
-      });
-    }
-  } catch (error) {
-    console.error("worker card refresh failed", id, error);
-  }
-}
-
 /**
  * How long a running job's card may sit unchanged before it is rewritten for no reason but the
  * clock. One long call means no new step for minutes, and a card frozen at "Running · 40s" for
@@ -286,15 +255,13 @@ export function cardDue(
   return card.live && now - card.syncedAt.getTime() >= heartbeatMs;
 }
 
-/** Refresh whatever message shows this worker: its group's card, or its own. */
+/** Refresh the message that shows this worker: its group's card. A job started outside Slack has none. */
 export async function refreshCard(id: string, force = true) {
   const worker = await getWorker(id).catch((error) => {
     console.error("worker card refresh failed", id, error);
     return null;
   });
-  if (!worker) return;
-  if (worker.cardGroup) return refreshGroup(worker.cardGroup, force);
-  return refreshLegacyCard(id, force);
+  if (worker?.cardGroup) await refreshGroup(worker.cardGroup, force);
 }
 
 export async function sweepCards() {
@@ -306,16 +273,9 @@ export async function sweepCards() {
     [workerEnv],
   );
   const now = Date.now();
-  // Candidates, not the answer: cardDue decides, so the rule a card is refreshed by lives in one
+  // Candidates, not the answer: cardDue decides which groups changed since their message was last
+  // written, have no card yet, or are still running with a stale clock, so that rule lives in one
   // place and is covered by tests instead of being a SQL condition nobody can exercise.
-  const { rows: legacy } = await db.query<{ id: string; status: string; updated_at: Date; card_synced: Date | null }>(
-    `select id,status,updated_at,card_synced from b_worker where env=$1 and card_thread is not null and card_group is null
-    and (card_lease is null or card_lease<now()) order by updated_at desc limit 40`,
-    [workerEnv],
-  );
-  const stale = legacy.filter((w) => cardDue({ updatedAt: w.updated_at, syncedAt: w.card_synced, live: live(w) }, now));
-  // Every group with a job that changed since its message was last written, with no card at all yet,
-  // or still running with a clock that has gone stale.
   const { rows: groups } = await db.query<{ grp: string; updated_at: Date; live: boolean; synced: Date | null }>(
     `select w.card_group as grp, max(w.updated_at) as updated_at,
       bool_or(w.status in ('working','waiting','cancelling')) as live, max(c.synced) as synced
@@ -325,7 +285,7 @@ export async function sweepCards() {
     [workerEnv],
   );
   const due = groups.filter((g) => cardDue({ updatedAt: g.updated_at, syncedAt: g.synced, live: g.live }, now));
-  await Promise.all([...stale.map((w) => refreshLegacyCard(w.id)), ...due.map((g) => refreshGroup(g.grp))]);
+  await Promise.all(due.map((g) => refreshGroup(g.grp)));
 }
 
 export async function cardWorker(value: string) {
@@ -339,24 +299,6 @@ export async function cardWorker(value: string) {
   const worker = await getWorker(ref[0]);
   if (!worker || worker.turnKey !== ref[1]) return null;
   return (await cardMessageTs(worker)) ? worker : null;
-}
-
-export function inputView(value: string) {
-  return {
-    type: "modal",
-    callback_id: "b_worker_input",
-    private_metadata: value,
-    title: plain("Give input"),
-    submit: plain("Send"),
-    blocks: [
-      {
-        type: "input",
-        block_id: "guidance",
-        label: plain("What should change?"),
-        element: { type: "plain_text_input", action_id: "instruction", multiline: true, max_length: 2000 },
-      },
-    ],
-  };
 }
 
 /**
