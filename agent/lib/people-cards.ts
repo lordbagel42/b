@@ -11,17 +11,10 @@ const slackNames = new Map<string, { names: string[]; at: number }>();
 async function namesOf(id: string) {
   const hit = slackNames.get(id);
   if (hit && Date.now() - hit.at < 6 * 60 * 60 * 1000) return hit.names;
-  const { connectSlackAdapter } = await import("@vercel/connect/chat");
-  const { botToken } = connectSlackAdapter("slack/b");
-  const token = typeof botToken === "function" ? await botToken() : botToken;
-  const res = await fetch(`https://slack.com/api/users.info?user=${id}`, {
-    headers: { authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout(2_000),
-  });
-  const data = (await res.json()) as {
-    ok?: boolean;
+  const { slackRequest } = await import("./slack-api.js");
+  const data = await slackRequest<{
     user?: { name?: string; real_name?: string; profile?: { display_name?: string; real_name?: string } };
-  };
+  }>("users.info", { user: id }, { timeoutMs: 2_000 });
   const u = data.user;
   const real = u?.profile?.real_name || u?.real_name || "";
   const names = data.ok ? [u?.profile?.display_name, real, real.split(/\s+/)[0], u?.name].filter((n): n is string => !!n) : [];

@@ -8,17 +8,10 @@ async function ownerLine() {
   if (cached && Date.now() - cached.at < 6 * 60 * 60 * 1000) return cached.text;
   const { ownerSlackId } = await import("../lib/owner.js");
   if (!ownerSlackId) return null;
-  const { connectSlackAdapter } = await import("@vercel/connect/chat");
-  const { botToken } = connectSlackAdapter("slack/b");
-  const token = typeof botToken === "function" ? await botToken() : botToken;
-  const res = await fetch(`https://slack.com/api/users.info?user=${ownerSlackId}`, {
-    headers: { authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout(3_000),
-  });
-  const data = (await res.json()) as {
-    ok?: boolean;
+  const { slackRequest } = await import("../lib/slack-api.js");
+  const data = await slackRequest<{
     user?: { name?: string; profile?: { display_name?: string; real_name?: string; pronouns?: string } };
-  };
+  }>("users.info", { user: ownerSlackId }, { timeoutMs: 3_000 });
   if (!data.ok) return cached?.text ?? null;
   const p = data.user?.profile ?? {};
   const name = p.display_name || p.real_name || data.user?.name || ownerSlackId;
