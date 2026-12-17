@@ -132,6 +132,16 @@ for (const outcome of ["send error", "read error", "ignored", "refused", "failed
   });
 }
 
+test("a report no conversation can take is written for the owner, not as a prompt to b", async () => {
+  const { ownerText } = await import("../agent/channels/workers.ts");
+  const text = ownerText([
+    { worker: { id: "w-1", title: "Check the deploy" }, status: "done", text: "It is live." },
+    { worker: { id: "w-2", title: "Fix the cron" }, status: "error", text: "" },
+  ]);
+  assert.equal(text, "Background job *Check the deploy* (w-1) finished.\nIt is live.\n\nBackground job *Fix the cron* (w-2) failed.");
+  assert.doesNotMatch(text, /Not typed by your owner|Tell your owner/);
+});
+
 async function fireRun(executionId: string, quiet = true, payload: Record<string, unknown> = {}) {
   let target: object | undefined;
   let message: string | undefined;
