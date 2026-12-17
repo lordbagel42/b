@@ -39,6 +39,7 @@ let pendingError: unknown;
 let command: unknown;
 let failures: number;
 let finished: unknown[];
+const mirrored: string[] = [];
 (pg.Pool.prototype as any).query = async (sql: string, args: unknown[] = []) => {
   if (sql.startsWith("create table")) return {};
   if (sql.includes("b_notification_policy")) return { rows: [] };
@@ -77,6 +78,14 @@ let finished: unknown[];
     return {};
   }
   if (sql.startsWith("insert into b_routine_run")) return { rowCount: 1 };
+  if (sql.startsWith("insert into b_routine (display")) {
+    mirrored.push(String(args[0]));
+    return {};
+  }
+  if (sql.startsWith("delete from b_routine where display")) {
+    mirrored.push(`-${String(args[0])}`);
+    return {};
+  }
   if (sql.startsWith("update b_routine_run")) {
     finished = args;
     return {};
@@ -93,7 +102,7 @@ beforeEach(() => {
   command = pendingError = undefined;
   failures = 0;
   finished = [];
-  posts.length = files.length = 0;
+  posts.length = files.length = mirrored.length = 0;
 });
 
 for (const outcome of ["send error", "read error", "ignored", "refused", "failed", "applied"]) {
@@ -174,6 +183,9 @@ const reply = { kind: "text", phase: "reply", value: "Lights on" };
 test("an owner routine's final reply is saved as a log line and never posted", async () => {
   const run = (await fireRun("plain", false))!;
   assert.equal(run.target.postReply, false);
+  // The payload mirror is keyed by eve's unique name, so two routines with one label stay apart, and
+  // the row creation wrote under the label goes, so the routine isn't listed twice.
+  assert.deepEqual(mirrored, ["lights--unique", "-lights"]);
   await run.emit("content.completed", reply);
   await run.emit("turn.settled", { outcome: "completed" });
   assert.deepEqual(files, ["routines/lights/plain.md"]);

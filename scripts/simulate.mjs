@@ -37,6 +37,7 @@ db.exec(`
   create table ability_run (slug text, ok integer, kind text, note text, detail text);
   create table b_worker (id text, env text, status text, command_until integer, command_id text, updated_at integer, cancelling integer, turn_key text);
   insert into b_worker (id,env,status,cancelling) values ('w-demo','development','working',0);
+  create table b_routine (display text primary key, payload text, updated_at integer);
   create table b_routine_run (execution_id text primary key, routine text, display text);
   create table b_phone_opening (bridge_id text primary key, call_id text, text text, session_id text, expires_at_ms integer);
 `);
