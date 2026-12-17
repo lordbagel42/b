@@ -179,8 +179,9 @@ export default defineChannel<undefined, void, Target>({
     // secret: it only sends reports this deployment stored, each once, so a stranger calling it
     // can at most make one arrive a little sooner.
     POST("/eve/v1/workers/deliver", async (_request, { attachSession, waitUntil }) => {
-      const { claimReports, markDelivered } = await import("../lib/workers.js");
+      const { claimReports, expireStale, markDelivered } = await import("../lib/workers.js");
       const { applyInputs, sweepCards } = await import("../lib/worker-card.js");
+      await expireStale().catch((error) => console.error("worker expiry failed", error));
       waitUntil(sweepCards());
       await applyInputs(async (worker, guidance, id) => {
         if (!worker.sessionId) return false;

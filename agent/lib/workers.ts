@@ -225,6 +225,26 @@ export async function finishTurn(id: string, key: string, status: string, text: 
   return (r.rowCount ?? 0) > 0;
 }
 
+// A job whose session died never gets a turn.settled, so nothing ends it: it stays "working", its
+// card is rewritten every minute and the inbox lists it forever. A week with no step, reply or
+// command is longer than any real job goes quiet.
+const STALE = "7 days";
+
+/** Fails the jobs that have shown no activity for a week, each with a report, and returns how many. */
+export async function expireStale() {
+  const r = await (
+    await db()
+  ).query(
+    `with w as (update b_worker set status = 'failed', updated_at = now()
+       where env = $1 and status in ('working', 'waiting') and updated_at < now() - interval '${STALE}' returning id, turn_key)
+     insert into b_worker_report (worker_id, turn_id, status, text)
+       select id, coalesce(turn_key, 'none') || ':stale', 'failed', 'It showed no activity for ${STALE} and was closed without finishing.' from w
+     on conflict do nothing`,
+    [ENV],
+  );
+  return r.rowCount ?? 0;
+}
+
 export type Report = { worker: Worker; turnId: string; status: string; text: string; reportedAt: Date };
 
 /**
