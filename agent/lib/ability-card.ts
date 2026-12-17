@@ -68,15 +68,12 @@ export async function notifyAbility(slug: string, notice: string) {
     const view = await inspect(slug);
     if (!view) return;
     const card = abilityCard(view, notice);
-    const { getToken } = await import("@vercel/connect");
-    const token = await getToken("slack/b", { subject: { type: "app" } });
-    const response = await fetch("https://slack.com/api/chat.postMessage", {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json; charset=utf-8" },
-      body: JSON.stringify({ channel: ownerSlackId, ...card }),
-      signal: AbortSignal.timeout(4000),
-    });
-    const posted = (await response.json()) as { ok?: boolean; channel?: string; ts?: string };
+    const { slackRequest } = await import("./slack-api.js");
+    const posted = await slackRequest<{ channel?: string; ts?: string }>(
+      "chat.postMessage",
+      { channel: ownerSlackId, ...card },
+      { timeoutMs: 4000 },
+    );
     if (!posted.ok || !posted.channel?.startsWith("D") || !posted.ts) throw new Error("No DM confirmation");
     const { rememberPost } = await import("./slack-outbound.js");
     await rememberPost({ threadId: `slack:${posted.channel}:`, ts: posted.ts, text: card.text, source: "an ability update" });

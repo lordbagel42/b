@@ -38,8 +38,10 @@ const state = {
 };
 Object.assign(globalThis, { abilityTest: state });
 globalThis.fetch = async (url, init) => {
-  assert.equal(url, "https://slack.com/api/chat.postMessage");
-  state.posts.push(JSON.parse(String(init?.body)));
+  assert.equal(String(url), "https://slack.com/api/chat.postMessage");
+  // b posts form-encoded (lib/slack-api.ts).
+  const form = Object.fromEntries(new URLSearchParams(String(init?.body)));
+  state.posts.push({ channel: form.channel, text: form.text });
   return Response.json({ ok: true, channel: "DDM", ts: "1.0" });
 };
 const stubs: Record<string, string> = {

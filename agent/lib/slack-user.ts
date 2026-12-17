@@ -43,21 +43,12 @@ export async function ownerSlackToken(): Promise<string | undefined> {
   }
 }
 
-/** A Slack Web API client on a user token, shaped like eve's `ctx.slack`. Form-encoded, because some
- * read methods (conversations.history among them) don't take JSON bodies. */
+/** A Slack Web API client on a user token, shaped like eve's `ctx.slack`. */
 export function slackApiWithToken(token: string) {
   return {
     async request(operation: string, body: unknown) {
-      const form = new URLSearchParams();
-      for (const [key, value] of Object.entries((body ?? {}) as Record<string, unknown>)) {
-        if (value !== undefined) form.set(key, typeof value === "string" ? value : JSON.stringify(value));
-      }
-      const response = await fetch(`https://slack.com/api/${operation}`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/x-www-form-urlencoded" },
-        body: form,
-      });
-      return response.json();
+      const { slackRequest } = await import("./slack-api.js");
+      return slackRequest(operation, (body ?? {}) as Record<string, unknown>, { token });
     },
   };
 }

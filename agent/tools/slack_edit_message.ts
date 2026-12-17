@@ -13,27 +13,22 @@ const slack_edit_message = defineTool({
   // All required: DeepSeek drops optional arguments.
   inputSchema: z.object({
     action: z.enum(["edit", "delete"]),
-    channel: z.string().regex(/^[CDG][A-Z0-9]+$/, "a channel ID like C0123ABC").describe("Channel or DM ID."),
+    channel: z
+      .string()
+      .regex(/^[CDG][A-Z0-9]+$/, "a channel ID like C0123ABC")
+      .describe("Channel or DM ID."),
     ts: z.string().regex(/^\d+\.\d+$/, "a message ts like 1796971376.990829"),
     text: z.string().describe('The new text for edit, in Markdown. "" for delete.'),
   }),
   label: { start: ({ action, channel }) => `${action === "edit" ? "Editing" : "Deleting"} a message in ${channel}` },
   async execute({ action, channel, ts, text }, ctx) {
     if (action === "edit" && !text.trim()) return { error: "Give the new text, or use delete." };
-    const { connectSlackAdapter } = await import("@vercel/connect/chat");
-    const { botToken } = connectSlackAdapter("slack/b");
-    const token = typeof botToken === "function" ? await botToken() : botToken;
     const method = action === "edit" ? "chat.update" : "chat.delete";
     // The same conversion every other Slack post gets, so an edit's links work too.
     const { slackLinks } = await import("../lib/slack-markdown.js");
     const body = action === "edit" ? { channel, ts, markdown_text: slackLinks(text) } : { channel, ts };
-    const response = await fetch(`https://slack.com/api/${method}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json; charset=utf-8" },
-      body: JSON.stringify(body),
-      signal: ctx.abortSignal,
-    });
-    const data = (await response.json()) as { ok: boolean; error?: string };
+    const { slackRequest } = await import("../lib/slack-api.js");
+    const data = await slackRequest(method, body, { signal: ctx.abortSignal });
     if (data.ok) {
       // Keep the record of b's own posts in step with Slack, so the next turn in that conversation
       // reads what the message says now, or doesn't read one that is gone (lib/slack-outbound.ts).
@@ -45,7 +40,7 @@ const slack_edit_message = defineTool({
     if (data.error === "cant_update_message" || data.error === "cant_delete_message") {
       return { error: "That message isn't yours: you can only change messages you posted." };
     }
-    return { error: `Slack ${method} failed: ${data.error ?? `HTTP ${response.status}`}` };
+    return { error: `Slack ${method} failed: ${data.error ?? "unknown error"}` };
   },
 });
 
