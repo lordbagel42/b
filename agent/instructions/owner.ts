@@ -15,7 +15,10 @@ async function ownerLine() {
     headers: { authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(3_000),
   });
-  const data = (await res.json()) as { ok?: boolean; user?: { name?: string; profile?: { display_name?: string; real_name?: string; pronouns?: string } } };
+  const data = (await res.json()) as {
+    ok?: boolean;
+    user?: { name?: string; profile?: { display_name?: string; real_name?: string; pronouns?: string } };
+  };
   if (!data.ok) return cached?.text ?? null;
   const p = data.user?.profile ?? {};
   const name = p.display_name || p.real_name || data.user?.name || ownerSlackId;
@@ -42,7 +45,9 @@ const TOOLS = {
 };
 
 export default defineDynamic(async (ctx) => {
-  const text = await ownerLine().catch(() => cached?.text ?? null);
+  // Once per turn, a failed lookup included: eve runs this before every model call, and a Slack
+  // outage would otherwise add its 3 s timeout to each one.
+  const text = await ctx.memo(ctx.turn?.id ?? null, () => ownerLine().catch(() => cached?.text ?? null));
   const role = ctx.session.auth.current?.attributes.role;
   const tools = role === "owner" || role === "guest" ? TOOLS[role] : null;
   const content = [text, tools].filter(Boolean).join("\n\n");
