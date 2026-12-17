@@ -348,6 +348,38 @@ test("kill ends the session so the command's processes stop", async () => {
   assert.ok(sandbox.record.sessionsDeleted >= 1);
 });
 
+test("aborting the call's signal kills the command the same way", async () => {
+  const fake = fakeDaytona();
+  fake.snapshots.add("eve-tpl-deadbeef");
+  const { connection } = await provider(fake).start(sessionContext, undefined, { snapshotId: "eve-tpl-deadbeef" });
+  const sandbox = fake.sandboxes.get(sessionName("session-1"))!;
+  sandbox.control.hang = true;
+
+  const abort = new AbortController();
+  const process = await connection.spawn({ command: "sleep 1000", env: {}, workingDirectory: "/workspace", signal: abort.signal });
+  abort.abort();
+  assert.deepEqual(await process.wait(), { exitCode: 137 });
+  assert.ok(sandbox.record.sessionsDeleted >= 1);
+});
+
+test("cleanup that Daytona refuses is reported, and a sandbox already gone is not a failure", async () => {
+  const fake = fakeDaytona();
+  fake.snapshots.add("eve-tpl-deadbeef");
+  const env = provider(fake);
+  await env.start(sessionContext, undefined, { snapshotId: "eve-tpl-deadbeef" });
+  const sandbox = fake.sandboxes.get(sessionName("session-1"))!;
+  const state = { name: sessionName("session-1") };
+
+  sandbox.delete = async () => {
+    throw Object.assign(new Error("quota service unavailable"), { status: 503 });
+  };
+  await assert.rejects(env.onSessionEnd(sessionContext, state), /quota service unavailable/);
+  sandbox.delete = async () => {
+    throw Object.assign(new Error("sandbox not found"), { status: 404 });
+  };
+  await env.onSessionEnd(sessionContext, state);
+});
+
 test("readFile answers null only for a missing path", async () => {
   const fake = fakeDaytona();
   fake.snapshots.add("eve-tpl-deadbeef");

@@ -245,18 +245,20 @@ export function daytonaEnvironment(options: DaytonaSandboxOptions = {}) {
       return connect(sandbox, root);
     },
 
-    // Stop the compute, keep the disk. Never start or create anything here.
+    // Stop the compute, keep the disk. Never start or create anything here. A failure is thrown so
+    // eve logs it: a sandbox that silently keeps running is how the disk quota fills.
     async onSessionIdle(ctx: SandboxSessionContext, state: State | null): Promise<void> {
       const sandbox = await find(await client(), state?.name ?? nameFor(ctx.session.id));
       if (!sandbox || !running(await stateOf(sandbox))) return;
-      await sandbox.stop(120).catch(() => undefined);
+      await sandbox.stop(120).catch(unlessMissing);
     },
 
-    // Idempotent by contract: eve retries this, and the sandbox may never have existed.
+    // Idempotent by contract: the sandbox may never have existed, and one already gone is success.
+    // Any other failure is thrown, because eve only retries a cleanup it knows failed.
     async onSessionEnd(ctx: SandboxSessionContext, state: State | null): Promise<void> {
       const sandbox = await find(await client(), state?.name ?? nameFor(ctx.session.id));
       if (!sandbox) return;
-      await sandbox.delete(120, true).catch(() => undefined);
+      await sandbox.delete(120, true).catch(unlessMissing);
     },
   };
 }
@@ -299,9 +301,14 @@ function connect(sandbox: DaytonaSandboxHandle, root: string): SandboxConnection
       // code, so the log stream never closes and the call hangs.
       const script = [...prelude, `cd ${q(workingDirectory)} && bash -lc ${q(command)}`].join("\n");
 
-      let aborted = false;
-      signal?.addEventListener("abort", () => void (aborted = true), { once: true });
       const sessionId = `eve-${randomBytes(6).toString("hex")}`;
+      // A session owns its command's process tree, so deleting it is what kills the command.
+      let aborted = false;
+      const kill = async () => {
+        aborted = true;
+        await sandbox.process.deleteSession(sessionId).catch(() => undefined);
+      };
+      signal?.addEventListener("abort", () => void kill(), { once: true });
       const started = await execute(async () => {
         await sandbox.process.createSession(sessionId);
         // No timeout of its own: the command is bounded by the sandbox's life, not by this call.
@@ -342,6 +349,7 @@ function connect(sandbox: DaytonaSandboxHandle, root: string): SandboxConnection
           // Daytona reports a running command's exit code as missing or null.
           let done = await sandbox.process.getSessionCommand(sessionId, started.cmdId);
           for (let delay = 100; done.exitCode == null; delay = Math.min(delay * 1.5, 1000)) {
+            if (aborted) throw new Error("The command was cancelled.");
             await new Promise((resolve) => setTimeout(resolve, delay));
             done = await sandbox.process.getSessionCommand(sessionId, started.cmdId);
           }
@@ -378,11 +386,7 @@ function connect(sandbox: DaytonaSandboxHandle, root: string): SandboxConnection
             }
           : {}),
         wait: () => exit,
-        // A session owns its command's process tree, so deleting it is what kills the command.
-        kill: async () => {
-          aborted = true;
-          await sandbox.process.deleteSession(sessionId).catch(() => undefined);
-        },
+        kill,
       };
     },
     async readFile({ path }) {
@@ -494,6 +498,11 @@ function missing(error: unknown): boolean {
   const code = shaped?.status ?? shaped?.statusCode ?? shaped?.response?.status ?? shaped?.response?.statusCode;
   if (code === 404) return true;
   return /not found|does not exist|no such (file|directory|sandbox)|no sandbox|404/i.test(message(error));
+}
+
+/** For cleanup: a sandbox that is already gone is the outcome wanted, and anything else is a real failure. */
+function unlessMissing(error: unknown): void {
+  if (!missing(error)) throw error;
 }
 
 /** A command that lost its sandbox to the auto-stop backstop, which a wake and one retry fixes. */
