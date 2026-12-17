@@ -1,9 +1,9 @@
 // The live snapshot behind the mission-control TUI: who is in the fleet, what is on the board, and
 // what has actually happened lately. Fleet and activity come from Postgres, and the board from Vercel Board, so the TUI shows real state instead of a timeline typed into a script.
 
-import { db as open } from "./db.js";
 import { BoardAccessError, listTasks, recentTasks, type Task } from "./board.js";
-import { listSatellites, type Satellite } from "./satellites.js";
+import { messagesDb } from "./messages.js";
+import { listSatellites, satellitesDb, type Satellite } from "./satellites.js";
 import { listReports } from "./reports.js";
 import { workerDb, workerEnv } from "./workers.js";
 
@@ -63,19 +63,7 @@ function member(sat: Satellite): FleetMember {
  */
 async function attachActivity(fleet: FleetMember[]) {
   if (!fleet.length) return fleet;
-  const pool = await open(
-    "satellites",
-    `create table if not exists satellite_activity (
-      id bigserial primary key,
-      satellite_id text not null,
-      call_id text,
-      command text not null,
-      started_at timestamptz not null default now(),
-      finished_at timestamptz,
-      exit_code int,
-      output_tail text
-    );`,
-  );
+  const pool = await satellitesDb();
   const { rows } = await pool.query(
     `select distinct on (a.satellite_id) a.satellite_id, a.command, a.started_at, a.exit_code, s.name
        from satellite_activity a join satellite s on s.id = a.satellite_id
@@ -96,32 +84,9 @@ async function attachActivity(fleet: FleetMember[]) {
  * rather than a separate panel.
  */
 async function recentEvents(since: string | null, boardOk: boolean, limit = 60): Promise<McEvent[]> {
-  const pool = await open(
-    "satellites",
-    `create table if not exists satellite_activity (
-      id bigserial primary key,
-      satellite_id text not null,
-      call_id text,
-      command text not null,
-      started_at timestamptz not null default now(),
-      finished_at timestamptz,
-      exit_code int,
-      output_tail text
-    );`,
-  );
-  // b_message is created by lib/messages.ts the first time something is logged; a cold process may
-  // reach this query before that has ever run, so make sure it exists here too.
-  await open(
-    "messages",
-    `create table if not exists b_message (
-      id bigserial primary key,
-      at timestamptz not null default now(),
-      dir text not null,
-      channel text not null,
-      who text,
-      text text not null
-    );`,
-  );
+  const pool = await satellitesDb();
+  // The feed reads the message log too, which may not exist yet on a database nothing has logged to.
+  await messagesDb();
   const after = since ?? new Date(Date.now() - 30 * 60_000).toISOString();
   const { rows } = await pool.query(
     `with cmd as (

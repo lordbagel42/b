@@ -1,15 +1,12 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
-import pg from "pg";
-import { getSatellite, slug } from "../lib/satellites.js";
+import { getSatellite, satellitesDb, slug } from "../lib/satellites.js";
 import { isOwner } from "../lib/owner.js";
 
 // Registry-only rename for a paired Satellite. Deliberately does NOT touch the Cloudflare
 // tunnel, Access app, or DNS record (those were stamped at pairing time as
 // sat-<original-name>.raygen.dev) — so a rename can never strand the machine. Re-pair if you
 // want the tunnel hostname renamed too.
-
-let pool: pg.Pool | undefined;
 
 export default defineTool({
   description:
@@ -29,7 +26,7 @@ export default defineTool({
     if (newName === sat.name) {
       return { renamed: false, name: sat.name, hostname: sat.hostname, note: "already called that" };
     }
-    pool ??= new pg.Pool({ connectionString: process.env.POSTGRES_URL, max: 2 });
+    const pool = await satellitesDb();
     const clash = await pool.query(
       `select id from satellite where name = $1 and status in ('pending', 'pairing', 'paired') and id <> $2 limit 1`,
       [newName, sat.id],

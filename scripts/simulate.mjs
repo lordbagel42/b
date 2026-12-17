@@ -6,7 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import pg from "pg";
 
 assert.equal(process.permission.has("net"), false, "Use pnpm simulate (network access must be denied)");
-process.env = { B_OWNER_SLACK_ID: "UOFFLINE", PBX_CALLS_URL: "https://pbx.invalid" };
+// pg is stubbed below; the URL only satisfies lib/db.ts, and nothing can connect to it.
+process.env = { B_OWNER_SLACK_ID: "UOFFLINE", PBX_CALLS_URL: "https://pbx.invalid", POSTGRES_URL: "postgres://offline.invalid/simulator" };
 const now = Date.parse("2026-01-05T08:00:00Z");
 Date.now = () => now;
 // Native Node strips types without launching a compiler subprocess. Resolve the project's
