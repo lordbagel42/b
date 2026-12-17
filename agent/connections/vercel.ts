@@ -4,6 +4,7 @@ import { isScheduleAuth } from "eve/schedules";
 import { offloadContent } from "eve/tools";
 import type { ApprovalContext } from "eve/tools/approval";
 
+import { isOwnRun } from "../lib/caller.js";
 import { mcpServers } from "../lib/mcp-servers";
 import { isOwner, ownerApproval, ownerSlackId } from "../lib/owner";
 
@@ -35,8 +36,7 @@ const scheduleReadOnly = {
     if (hints?.readOnlyHint === true || hints?.destructiveHint === false) return "not-applicable" as const;
     return {
       type: "denied" as const,
-      reason:
-        "A scheduled run may only read Vercel. Put this change in a pull request or a message to your owner instead.",
+      reason: "A scheduled run may only read Vercel. Put this change in a pull request or a message to your owner instead.",
     };
   },
   response: () => ({ status: "rejected" as const, reason: "A scheduled run can't approve Vercel writes." }),
@@ -46,20 +46,23 @@ export default defineDynamic((ctx) => {
   const caller = ctx.session.auth.current;
   const scheduled = isScheduleAuth(caller);
   if (!isOwner(caller) && !scheduled) return null;
+  // b's own runs as the owner (the audit, curiosity, the home check) use the owner's sign-in but, like
+  // a schedule, only read: nobody is there to see what an unattended run would deploy or delete.
+  const readOnly = scheduled || isOwnRun(caller);
   return defineMcpClientConnection({
     ...mcpServers.vercel,
     description:
       "Vercel, where you run: your own runtime logs and errors, traces and span queries, Agent Runs with per-turn model " +
       "calls and token usage, deployments and build logs, plus full admin over your owner's Vercel account: create, " +
       "configure, deploy, and delete projects, domains, env vars, and more, and the Vercel docs." +
-      (scheduled ? " A scheduled run gets the read-only tools only; writes are denied." : ""),
+      (readOnly ? " A scheduled run gets the read-only tools only; writes are denied." : ""),
     auth: scheduled ? scheduleAuth : mcpServers.vercel.auth,
     // Keyed to the principal; a schedule session runs as the app, so it keys on that instead of
     // shipping `undefined` and losing the connection's token cache.
     instanceKey: caller?.principalId || "schedule",
     // Full admin at the owner's request (2026-12-10): every Vercel tool, no approval prompts, for them.
     // A scheduled run only ever reads (see scheduleReadOnly above).
-    approval: scheduled ? scheduleReadOnly : ownerApproval(() => true),
+    approval: readOnly ? scheduleReadOnly : ownerApproval(() => true),
     toolCall: { toModelOutput: offloadContent() },
   });
 });

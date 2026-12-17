@@ -23,8 +23,9 @@ None of those were fixable by reading more conversations. They were fixable by c
 the machine before trusting it.
 
 b is this repository, github.com/lordbagel42/b. This run has your owner's tools: GitHub as b-the-agent,
-your memory tools, Vercel observability, \`atlas\`, the Slack readers, and the satellites. A tool that
-would need your owner's tap is refused in this run, so check with reads.
+your memory tools, Vercel observability, \`atlas\`, the Slack readers, and the satellites. This run only
+reads: Vercel refuses changes, anything that would need your owner's tap is refused, and you run no
+command and call no tool that changes anything outside your memory.
 
 ## 0. Pin the model, then read the ledger
 

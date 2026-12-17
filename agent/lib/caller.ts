@@ -13,12 +13,18 @@ export function appOf(caller: Caller | null) {
   return typeof caller.attributes.via === "string" ? caller.attributes.via : caller.authenticator;
 }
 
+/** One of b's own scheduled runs as the owner (lib/routines/owner-run.ts): the audit, curiosity, the home check. */
+export function isOwnRun(caller: Caller | null | undefined) {
+  return !!caller && !isScheduleAuth(caller) && caller.attributes.ownRun === "yes";
+}
+
 export function who(auth: { current: Caller | null }) {
   const caller = auth.current;
   if (!caller || isScheduleAuth(caller)) return undefined;
   // b's own background jobs: its briefs to a worker and the worker's reports aren't the owner's words.
   if (caller.attributes.via === "worker") return "worker (b's own background job, not the owner)";
   if (caller.attributes.via === "worker-report") return "worker report (b's own background job, not the owner)";
+  if (isOwnRun(caller)) return "b's own scheduled run (a task b gave itself, not the owner)";
   // Keep the owner's phone number and email out of transcripts and the people notes the dream builds from them.
   if (caller.authenticator === "whatsapp" || caller.authenticator === "imessage" || caller.authenticator === "sms") {
     return `${caller.authenticator}:owner (owner)`;
