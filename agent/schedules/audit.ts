@@ -109,7 +109,7 @@ Rails. Leave these alone, and put them in \`watching:\` with one line to the own
 - safety and approval behaviour, secrets, credentials, billing, and model routing;
 - code. You open no pull requests and merge nothing. If a code bug is why a note is wrong, retire or
   keep the note by what is actually true today, say the bug is the cause in the ledger, and record it
-  once with \`report_issue\` so the daily self-improvement run can fix it.
+  once with \`report_issue\` so the Amp agent working your reports can fix it.
 
 At most three retirements per run, and only ones you checked.
 

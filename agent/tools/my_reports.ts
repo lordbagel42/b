@@ -3,7 +3,7 @@ import { z } from "zod";
 
 const my_reports = defineTool({
   description:
-    "List the bug reports and feature requests you filed with report_issue and where each stands: open, fixed (a draft PR is waiting for review), shipped (merged), wontfix (closed with a reason), needs-info, or duplicate. " +
+    "List the bug reports and feature requests you filed with report_issue and where each stands: open, fixed, shipped (live), wontfix, needs-info, or duplicate. " +
     "Check it before filing so you don't report the same thing twice, and when someone asks about something you reported.",
   inputSchema: z.object({ id: z.string().optional().describe("Exact report ID, including older reports outside the latest 30.") }),
   async execute({ id }) {

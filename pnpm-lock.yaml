@@ -125,9 +125,6 @@ importers:
       '@eve/agent-browser':
         specifier: ^0.4.0
         version: 0.4.0(eve@1.10.0(patch_hash=cad9380d0a308d75278e445a2332758f8db4e406c9cb8d9dc13b789e97a1f48e)(@opentelemetry/api@1.10.0)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2))
-      '@eve/self-improvement':
-        specifier: 0.3.0
-        version: 0.3.0(@vercel/blob@2.9.0)(eve@1.10.0(patch_hash=cad9380d0a308d75278e445a2332758f8db4e406c9cb8d9dc13b789e97a1f48e)(@opentelemetry/api@1.10.0)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2))(pg@8.23.1)
       '@huggingface/tokenizers':
         specifier: 0.2.0
         version: 0.2.0
@@ -567,19 +564,6 @@ packages:
     engines: {node: '>=24.0.0'}
     peerDependencies:
       eve: '>=1.0.0'
-
-  '@eve/self-improvement@0.3.0':
-    resolution: {integrity: sha512-Bh6O+HEjYJdAf6HDbmlKyh6jUbzaiHF0cliV5XrktPQV6cYrjWxe3giEnHiGok+bGrd1aDJ1Bwwia82VEYKbPQ==}
-    engines: {node: '>=24'}
-    peerDependencies:
-      '@vercel/blob': '*'
-      eve: '>=1.1.0'
-      pg: ^8.23.1
-    peerDependenciesMeta:
-      '@vercel/blob':
-        optional: true
-      pg:
-        optional: true
 
   '@grpc/grpc-js@1.14.7':
     resolution: {integrity: sha512-W4W/fcBMGRVtG6dW2c7cw2mnpS3hvbBd+oQXjh2iYFTZDk1JJmcNqkM5KSaPubQpamlUUurrlb7G1s9NJeERmQ==}
@@ -1233,10 +1217,6 @@ packages:
       eve:
         optional: true
 
-  '@vercel/detect-agent@1.2.5':
-    resolution: {integrity: sha512-0krENrjuitlW8s6TJu0MlqCevyCU7K7JK63jZAf7xZ6n17tx+vUEwzHT3sTxawtwZxaW21hu+oFUpoOrm49FsQ==}
-    engines: {node: '>=14'}
-
   '@vercel/functions@4.0.0':
     resolution: {integrity: sha512-83eeOMVx2yL9fPUzQljXuqYsU+tOwbfbyhFk1CsYL2Uq7L/oDgUz9IuHsrQtOoin+rkxdF4kSwkZaISPR8BQkg==}
     engines: {node: '>= 22'}
@@ -1264,9 +1244,6 @@ packages:
   '@vercel/oidc@6.0.0':
     resolution: {integrity: sha512-xO3ya5a7JiX5YxKbt36U1l5tEEvAEqTLjz6xwpugo17EBEU3lStln3BUG1+RYVIbGWgpS96nGLM+XGdAfcnDLw==}
     engines: {node: '>= 22'}
-
-  '@vercel/sandbox@3.6.1':
-    resolution: {integrity: sha512-U6dwyadp2SmW/M96W2Bb3UjIql6TOOYwu9McUIwob209pj0A3ks/wKrMv7lCE7INx50J5zOpqLhMOnFa+Yodlg==}
 
   '@workflow/serde@4.1.0':
     resolution: {integrity: sha512-pav4F2BoirECWR7Nf1TKt+2eETcBj7jj4cBefQ8VXQCA6NPkaKeLfj/zMgi+3zYV5ZIBT4GuUiphsj0/b9hPQQ==}
@@ -1308,24 +1285,8 @@ packages:
   axios@1.22.0:
     resolution: {integrity: sha512-lVasoE0YvI6ep7jo1dAsukB7lV6VO7uqQZv03ylIc4g7Y2Vamnl0Fim+EBPgp24gUPgqbDXRAMvynAW4KK119g==}
 
-  b4a@1.9.1:
-    resolution: {integrity: sha512-wQ4kgHP47WD4hWCOU8O5F+uqRpalCJLHxWmuY8KSjg2TttSIe7UP/MRvXHQi7jiV5B6N0aVWnMEZed0rDYtGdg==}
-    peerDependencies:
-      react-native-b4a: '*'
-    peerDependenciesMeta:
-      react-native-b4a:
-        optional: true
-
   bail@2.0.2:
     resolution: {integrity: sha512-0xO6mYd7JB2YesxDKplafRpsiOzPt9V02ddPCLbY1xYGPOX24NTyN50qnUxgCPcSoYMhKpAuBTjQoRZCAkUDRw==}
-
-  bare-events@2.10.3:
-    resolution: {integrity: sha512-FA6flBh37AHHzhKco3xneGIfGYaMiPw1D5mn7SlWkqV/QLLqi46ZOSzULnaiATntxshiB1OAdte+B1bHnIw38Q==}
-    peerDependencies:
-      bare-abort-controller: '*'
-    peerDependenciesMeta:
-      bare-abort-controller:
-        optional: true
 
   base64-js@1.5.1:
     resolution: {integrity: sha512-AKpaYlHn8t4SVbOHCy+b5+KKgvR4vrsD8vbvrbiQJps7fKDTkjkDry6ji0rUJjC0kzbNePLwzxq8iypo41qeWA==}
@@ -1578,9 +1539,6 @@ packages:
   eventemitter3@5.0.4:
     resolution: {integrity: sha512-mlsTRyGaPBjPedk6Bvw+aqbsXDtoAyAzm5MO7JgU+yVRyMQ5O8bD4Kcci7BS85f93veegeCPkL8R4GLClnjLFw==}
 
-  events-universal@1.0.1:
-    resolution: {integrity: sha512-LUd5euvbMLpwOF8m6ivPCbhQeSiYVNb8Vs0fQ8QjXo0JTkEHpz8pxdQf0gStltaPpw0Cca8b39KxvK9cfKRiAw==}
-
   events@3.3.0:
     resolution: {integrity: sha512-mQw+2fkQbALzQ7V0MY0IqdnXNOeTtP4r0lN9z7AAawCXgqea7bDii20AYrIBrFd/Hx0M2Ocz6S111CaFkUcb0Q==}
     engines: {node: '>=0.8.x'}
@@ -1607,9 +1565,6 @@ packages:
 
   extend@3.0.2:
     resolution: {integrity: sha512-fjquC59cD7CyW6urNXK0FBufkZcoiGG80wTuPujX590cB5Ttln20E2UB4S/WARVqhXffZl2LNgS+gQdPIIim/g==}
-
-  fast-fifo@1.3.2:
-    resolution: {integrity: sha512-/d9sfos4yxzpwkDkuN7k2SqFKtYNmCTzgfEpz82x34IM9/zc8KGxQoXg1liNC/izpRM/MBdt44Nmx41ZWqk+FQ==}
 
   fast-xml-builder@1.3.2:
     resolution: {integrity: sha512-OX91VSlShLPDgRZV7tk/YQ4l8tT75QziF5Ixg8g4PFbCVPjuTWwN+yQfAxLJ0dufJpprdOd6HlM74Jhd39TcBQ==}
@@ -1790,9 +1745,6 @@ packages:
   jose@5.10.0:
     resolution: {integrity: sha512-s+3Al/p9g32Iq+oqXxkW//7jk2Vig6FF1CFqzVXoTUXt2qz89YWbL+OwS17NFYEvxC35n0FKeGO2LGYSxeM2Gg==}
 
-  jose@6.2.3:
-    resolution: {integrity: sha512-YYVDInQKFJfR/xa3ojUTl8c2KoTwiL1R5Wg9YCydwH0x0B9grbzlg5HC7mMjCtUJjbQ/YnGEZIhI5tCgfTb4Hw==}
-
   jose@6.3.1:
     resolution: {integrity: sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg==}
 
@@ -1801,9 +1753,6 @@ packages:
 
   json-stringify-safe@5.0.1:
     resolution: {integrity: sha512-ZClg6AaYvamvYEE82d3Iyd3vSSIjQ+odgjaTzRuO3s7toCdFKczob2i0zCh7JE8kWn17yvAWhUVxvqGwUalsRA==}
-
-  jsonlines@0.1.1:
-    resolution: {integrity: sha512-ekDrAGso79Cvf+dtm+mL8OBI2bmAOt3gssYs833De/C9NmIpWDWyUO4zPgB5x2/OhY366dkhgfPMYfwZF7yOZA==}
 
   just-bash@3.6.2:
     resolution: {integrity: sha512-bZj0j7JjwOGYLDj5VwyNO7pjFgk93pVtrE7hJPUyDs/oO9rmihxbE1RvvaCsOUOfOH36j3p8JVcI2oiMauaGNg==}
@@ -1818,9 +1767,6 @@ packages:
 
   longest-streak@3.1.0:
     resolution: {integrity: sha512-9Ri+o0JYgehTaVBBDoMqIl8GXtbWg711O3srftcHhZ0dqnETqLaoIK0x17fUw9rFSlK/0NlsKe0Ahhyl5pXE2g==}
-
-  lru-cache@10.4.3:
-    resolution: {integrity: sha512-JNAzZcXrCt42VGLuYz0zfAzDfAvJWW6AfYlDBQyDV5DClI2m5sAmK+OIO7s59XfsRsWHp02jAJrRadPRGTt6SQ==}
 
   markdown-table@3.1.0:
     resolution: {integrity: sha512-xpeSCdM+B+6P3ncfgaB7FoDbtJ30xAe6Z18TGT7AgXJsHqCElCICZovQqdRMm7kHgpTyYv36EupqewoFFSB8vw==}
@@ -2118,9 +2064,6 @@ packages:
   pgpass@1.0.5:
     resolution: {integrity: sha512-FdW9r/jQZhSeohs1Z3sI1yxFQNFvMcnmfuj4WBMUTxOrAyLMaTcE1aAMBiTlbMNaXvBCQuVi0R7hd8udDSP7ug==}
 
-  picocolors@1.1.1:
-    resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
-
   picomatch@4.0.7:
     resolution: {integrity: sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA==}
     engines: {node: '>=12'}
@@ -2289,9 +2232,6 @@ packages:
     resolution: {integrity: sha512-Mcc5wHehp9aXz1ax6bZUyY5afg9u2rv5cqQI3mRrYkGC8rW2hM02jWuwjtL++LS5qinSyhj2QfLyNsuc+VsExg==}
     engines: {node: '>=10.0.0'}
 
-  streamx@2.28.1:
-    resolution: {integrity: sha512-zEzXb0s5Cds7tqMH6rhZ05lcJydCWiQPEwiNngVqzsxCc962vLY4Uw+mW7od8kDH258k2Uz/JrOkdIAAhSh9VA==}
-
   string-width@4.2.3:
     resolution: {integrity: sha512-wKyQRQpjJ0sIp62ErSZdGsjMJWsap5oRNihHhu6G7JVO/9jIB6UyevL+tXuOqrng8j/cxKTWyWUwvSTriiZz/g==}
     engines: {node: '>=8'}
@@ -2325,15 +2265,9 @@ packages:
     resolution: {integrity: sha512-ujeqbceABgwMZxEJnk2HDY2DlnUZ+9oEcb1KzTVfYHio0UE6dG71n60d8D2I4qNvleWrrXpmjpt7vZeF1LnMZQ==}
     engines: {node: '>=6'}
 
-  tar-stream@3.1.7:
-    resolution: {integrity: sha512-qJj60CXt7IU1Ffyc3NJMjh6EkuCFej46zUqJ4J7pqYlThyd9bO0XBTmcOIhSzZJVWfsLks0+nle/j538YAW9RQ==}
-
   tar@8.1.7:
     resolution: {integrity: sha512-3UV/00hTZUoslA2syKZQlFlQwxNwy40Qcy3YCKBV3dOCkhbseSsF3GtTRXoFAoJXFtfm7QrBM0nkfj0CQED+AQ==}
     engines: {node: '>=22'}
-
-  text-decoder@1.2.7:
-    resolution: {integrity: sha512-vlLytXkeP4xvEq2otHeJfSQIRyWxo/oZGEbXrtEEF9Hnmrdly59sUbzZ/QgyWuLYHctCHxFF4tRQZNQ9k60ExQ==}
 
   throttleit@2.1.0:
     resolution: {integrity: sha512-nt6AMGKW1p/70DF/hGBdJB57B8Tspmbp5gfJ8ilhLnt7kkr2ye7hzD6NVG8GGErk2HWF34igrL2CXmNIkzKqKw==}
@@ -2954,19 +2888,6 @@ snapshots:
       eve: 1.10.0(patch_hash=cad9380d0a308d75278e445a2332758f8db4e406c9cb8d9dc13b789e97a1f48e)(@opentelemetry/api@1.10.0)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2)
       zod: 4.6.7
 
-  '@eve/self-improvement@0.3.0(@vercel/blob@2.9.0)(eve@1.10.0(patch_hash=cad9380d0a308d75278e445a2332758f8db4e406c9cb8d9dc13b789e97a1f48e)(@opentelemetry/api@1.10.0)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2))(pg@8.23.1)':
-    dependencies:
-      '@vercel/oidc': 4.0.9
-      '@vercel/sandbox': 3.6.1
-      eve: 1.10.0(patch_hash=cad9380d0a308d75278e445a2332758f8db4e406c9cb8d9dc13b789e97a1f48e)(@opentelemetry/api@1.10.0)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2)
-      zod: 4.6.7
-    optionalDependencies:
-      '@vercel/blob': 2.9.0
-      pg: 8.23.1
-    transitivePeerDependencies:
-      - bare-abort-controller
-      - react-native-b4a
-
   '@grpc/grpc-js@1.14.7':
     dependencies:
       '@grpc/proto-loader': 0.8.1
@@ -3571,8 +3492,6 @@ snapshots:
       ai: 7.1.1(zod@4.6.7)
       eve: 1.10.0(patch_hash=cad9380d0a308d75278e445a2332758f8db4e406c9cb8d9dc13b789e97a1f48e)(@opentelemetry/api@1.10.0)(ai@7.1.1(zod@4.6.7))(chat@4.45.0(ai@7.1.1(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.2)
 
-  '@vercel/detect-agent@1.2.5': {}
-
   '@vercel/functions@4.0.0(@aws-sdk/credential-provider-web-identity@3.972.94)(ws@8.23.1)':
     dependencies:
       '@vercel/oidc': 6.0.0
@@ -3598,25 +3517,6 @@ snapshots:
     dependencies:
       '@vercel/cli-config': 0.5.1
       '@vercel/cli-exec': 2.0.0
-
-  '@vercel/sandbox@3.6.1':
-    dependencies:
-      '@vercel/detect-agent': 1.2.5
-      '@vercel/oidc': 3.2.0
-      '@workflow/serde': 4.1.0-beta.2
-      async-retry: 1.3.3
-      jose: 6.2.3
-      jsonlines: 0.1.1
-      lru-cache: 10.4.3
-      ms: 2.1.3
-      picocolors: 1.1.1
-      tar-stream: 3.1.7
-      undici: 7.30.1
-      xdg-app-paths: 5.1.0
-      zod: 4.6.7
-    transitivePeerDependencies:
-      - bare-abort-controller
-      - react-native-b4a
 
   '@workflow/serde@4.1.0': {}
 
@@ -3661,11 +3561,7 @@ snapshots:
       - debug
       - supports-color
 
-  b4a@1.9.1: {}
-
   bail@2.0.2: {}
-
-  bare-events@2.10.3: {}
 
   base64-js@1.5.1: {}
 
@@ -3899,12 +3795,6 @@ snapshots:
 
   eventemitter3@5.0.4: {}
 
-  events-universal@1.0.1:
-    dependencies:
-      bare-events: 2.10.3
-    transitivePeerDependencies:
-      - bare-abort-controller
-
   events@3.3.0: {}
 
   eventsource-parser@3.1.1: {}
@@ -3933,8 +3823,6 @@ snapshots:
       homedir-polyfill: 1.0.3
 
   extend@3.0.2: {}
-
-  fast-fifo@1.3.2: {}
 
   fast-xml-builder@1.3.2:
     dependencies:
@@ -4112,15 +4000,11 @@ snapshots:
 
   jose@5.10.0: {}
 
-  jose@6.2.3: {}
-
   jose@6.3.1: {}
 
   json-schema@0.4.0: {}
 
   json-stringify-safe@5.0.1: {}
-
-  jsonlines@0.1.1: {}
 
   just-bash@3.6.2:
     dependencies:
@@ -4152,8 +4036,6 @@ snapshots:
   long@5.3.2: {}
 
   longest-streak@3.1.0: {}
-
-  lru-cache@10.4.3: {}
 
   markdown-table@3.1.0: {}
 
@@ -4617,8 +4499,6 @@ snapshots:
     dependencies:
       split2: 4.2.0
 
-  picocolors@1.1.1: {}
-
   picomatch@4.0.7: {}
 
   pkce-challenge@5.0.2: {}
@@ -4835,15 +4715,6 @@ snapshots:
 
   streamsearch@1.1.0: {}
 
-  streamx@2.28.1:
-    dependencies:
-      events-universal: 1.0.1
-      fast-fifo: 1.3.2
-      text-decoder: 1.2.7
-    transitivePeerDependencies:
-      - bare-abort-controller
-      - react-native-b4a
-
   string-width@4.2.3:
     dependencies:
       emoji-regex: 8.0.0
@@ -4890,22 +4761,7 @@ snapshots:
       readable-stream: 3.6.2
     optional: true
 
-  tar-stream@3.1.7:
-    dependencies:
-      b4a: 1.9.1
-      fast-fifo: 1.3.2
-      streamx: 2.28.1
-    transitivePeerDependencies:
-      - bare-abort-controller
-      - react-native-b4a
-
   tar@8.1.7: {}
-
-  text-decoder@1.2.7:
-    dependencies:
-      b4a: 1.9.1
-    transitivePeerDependencies:
-      - react-native-b4a
 
   throttleit@2.1.0: {}
 
@@ -4976,7 +4832,8 @@ snapshots:
 
   undici@6.29.2: {}
 
-  undici@7.30.1: {}
+  undici@7.30.1:
+    optional: true
 
   undici@8.12.4: {}
 

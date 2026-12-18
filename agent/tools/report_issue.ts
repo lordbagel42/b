@@ -3,9 +3,8 @@ import { z } from "zod";
 
 export default defineTool({
   description:
-    "Record a bug or requested feature of yours. Use it when something of yours breaks, a tool fails in a way that looks like your bug, " +
-    "or someone asks for something you can't do yet and wants it. Your daily self-improvement run reads every open report, reproduces it, " +
-    "and opens a draft PR for your owner to merge when it can. Include expected behavior, reproduction steps and acceptance criteria. " +
+    "File a bug or requested feature with the engineer who fixes you (an Amp coding agent). Use it when something of yours breaks, a tool fails in a way that looks like your bug, " +
+    "or someone asks for something you can't do yet and wants it. Include expected behavior, reproduction steps and acceptance criteria. " +
     "Omit secrets, private transcripts and identifiers. Filing does not mean it shipped. " +
     "Check my_reports first so you don't file something that's already open.",
   inputSchema: z.object({
@@ -28,7 +27,7 @@ export default defineTool({
       signal: ctx.abortSignal,
     });
     const next =
-      "Recorded. The next daily self-improvement run picks it up; my_reports shows its draft PR, merge, or the reason it was closed. Don't fix it yourself or file it again.";
+      "An Amp agent is fixing this and will set its status; you'll hear about it in this conversation. Don't fix it yourself or file it again.";
     if (caller?.attributes.role !== "owner") return { reported: true, id: filed.id, next };
     const stillOpen = (await reports.listReports(30))
       .filter((r) => r.status === "open" && r.id !== filed.id)
