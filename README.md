@@ -4,7 +4,7 @@ b is a personal assistant built on [eve](https://eve.dev). You can start work in
 
 ## Verify a checkout without live accounts
 
-Use Node 26 and pnpm 12.0.0, matching [CI](.github/actions/setup/action.yml). In a clean shell:
+Use Node 24 and pnpm 12.0.0, matching [CI](.github/actions/setup/action.yml). In a clean shell:
 
 ```bash
 pnpm install --frozen-lockfile

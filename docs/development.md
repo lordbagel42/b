@@ -2,7 +2,7 @@
 
 ## Checks
 
-After `pnpm install --frozen-lockfile`, run `pnpm verify` in a clean POSIX shell for the TypeScript, unit test and Eve build checks. The [offline examples](../README.md#simulate-a-turn-offline) need only installed dependencies and Node 26. The fixture database exercises the selected queries, not Postgres schema creation, concurrency or pgvector.
+After `pnpm install --frozen-lockfile`, run `pnpm verify` in a clean POSIX shell for the TypeScript, unit test and Eve build checks. The [offline examples](../README.md#simulate-a-turn-offline) need only installed dependencies and Node 24. The fixture database exercises the selected queries, not Postgres schema creation, concurrency or pgvector.
 
 ```sh
 pnpm exec tsx --test test/simulate.test.ts

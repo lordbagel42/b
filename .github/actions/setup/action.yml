@@ -1,5 +1,5 @@
 name: setup
-description: Install pnpm 12, Node 26, and the locked dependencies.
+description: Install pnpm 12, Node 24, and the locked dependencies.
 runs:
   using: composite
   steps:
@@ -9,7 +9,7 @@ runs:
         run_install: false
     - uses: actions/setup-node@v7
       with:
-        node-version: 26.x
+        node-version: 24.x
         cache: pnpm
     - name: install (lockfile must be in sync)
       shell: bash
