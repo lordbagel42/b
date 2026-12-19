@@ -13,7 +13,7 @@ export function textOf(message: Message) {
     .join("\n");
 }
 
-function unwrapped(text: string) {
+export function unwrapped(text: string) {
   return text.match(/<content>\n?([\s\S]*?)\n?<\/content>/)?.[1] ?? text;
 }
 

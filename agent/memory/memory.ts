@@ -68,6 +68,7 @@ const provider = defineMemoryProvider({
           plain: live ? onlyText(ctx.turn.input) : null,
           // A known command needs no recall only when dispatch will answer it without a model.
           command: live && willDispatch(caller, text) ? text : null,
+          midway: ctx.messages.some((m) => m.role === "assistant"),
         });
         if (!messages) return { messages: cleared("Recall skipped for this turn.") };
         // The voice reminder rides with each message b answers to its owner. A worker report counts:

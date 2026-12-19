@@ -17,6 +17,7 @@ import { localScores, warmBge } from "./bge.js";
 import type { Listing } from "./memory-repo.js";
 import type { Chunk } from "./relevant.js";
 import { isArchived } from "./retire.js";
+import { unwrapped } from "../said.js";
 import type { TranscriptHit } from "./transcripts.js";
 import { markRecallEnd, markRecallStart } from "../models/turn-clock.js";
 
@@ -382,16 +383,31 @@ export async function spoken(
   return { notes, elsewhere: carried, version };
 }
 
-/** What spoken() found, written for one session: that session's own lines leave the past and the other conversation. */
-function written(found: Spoken, sessionId: string) {
+// Words that point at another conversation without naming its subject.
+const POINTS_BACK =
+  /\b(earlier|before|last time|left off|where were we|continue|you (said|asked|mentioned)|we (were|talked|discussed)|slack|imessage|whatsapp|dms?)\b/i;
+
+/**
+ * What spoken() found, written for one session: that session's own lines leave the past and the other conversation.
+ * `midway` is whether this conversation already has its own back-and-forth: then the other one loads only when
+ * `said` points back to it, so a quick "hell yeah" on a call can't answer a question left open in a DM.
+ */
+async function written(found: Spoken, sessionId: string, said: string, midway: boolean) {
+  const { terms } = await import("./relevant.js");
   const relevant = "error" in found.notes ? `Matching notes couldn't load: ${found.notes.error}` : renderRecall(found.notes, sessionId);
   const lines = found.elsewhere && found.elsewhere.filter((line) => line.sessionId !== sessionId);
+  const heard = new Set(terms(said));
+  const pointsBack = (other: TranscriptHit[]) =>
+    POINTS_BACK.test(said) || other.some((line) => terms(unwrapped(line.text)).some((word) => heard.has(word)));
   const carried =
     found.elsewhere === null
       ? "No other recent conversation with your owner carried into this one."
-      : lines && lines.length
-        ? carriedText(lines)
-        : "No other recent conversation with your owner.";
+      : !lines || !lines.length
+        ? "No other recent conversation with your owner."
+        : !midway || pointsBack(lines)
+          ? carriedText(lines)
+          : `Your owner also talked with you on ${lines.find((l) => l.app)?.app ?? "another app"} until ${lines.at(-1)!.at.slice(11, 16)} UTC. ` +
+            "This message doesn't refer to it, so it isn't loaded; read it with memory__read_conversations only if they bring it up.";
   return { relevant, carried, picked: "error" in found.notes ? [] : found.notes.picked };
 }
 
@@ -406,11 +422,14 @@ async function elsewhere(excludeSession: string, currentApp: string, signal: Abo
 function carriedText(lines: TranscriptHit[]) {
   const app = lines.find((l) => l.app)?.app ?? "another app";
   const body = lines
-    .map((l) => `[${l.at.slice(11, 16)} UTC] ${l.role === "user" ? "owner" : "you"}: ${l.text.replace(/\s+/g, " ").slice(0, 400)}`)
+    .map(
+      (l) => `[${l.at.slice(11, 16)} UTC] ${l.role === "user" ? "owner" : "you"}: ${unwrapped(l.text).replace(/\s+/g, " ").slice(0, 400)}`,
+    )
     .join("\n");
   return (
     `Your owner's latest conversation with you on ${app} (another app), last active ${lines.at(-1)!.at.slice(0, 16).replace("T", " ")} UTC. ` +
-    "Use this background only when the current message points back to it.\n" +
+    "Use this background only when the current message points back to it. " +
+    `If they ask how you know something from it, say it was from your ${app} chat with them.\n` +
     `<conversation app="${app}">\n${body.replaceAll("</conversation>", "<\\/conversation>")}\n</conversation>`
   );
 }
@@ -441,8 +460,10 @@ export async function recallTurn(opts: {
   plain?: string | null;
   /** The turn's words (said.ts messageText), only when dispatch can fire for it (lib/abilities/dispatch.ts willDispatch). */
   command?: string | null;
+  /** Whether b has already replied in this conversation: then another app's conversation carries in only when the owner points back to it. */
+  midway?: boolean;
 }) {
-  const { signal, said, sessionId, guest, turnId, app, plain, command } = opts;
+  const { signal, said, sessionId, guest, turnId, app, plain, command, midway = false } = opts;
   const privateApp = opts.oneOnOne ? app : undefined;
   const startedAt = Date.now();
   const phases: RecallPhases = {};
@@ -477,17 +498,17 @@ export async function recallTurn(opts: {
           ...(own ? [own.then((result) => ({ result, early: false }))] : []),
           ahead.found.then((result) => (result ? { result, early: true } : (own ?? fresh()).then((r) => ({ result: r, early: false })))),
         ]).then(async ({ result, early }) => {
-          if (!early) return written(result, sessionId);
+          if (!early) return written(result, sessionId, said, midway);
           // A note written since the early run, such as by the turn just before, makes it stale.
           if (result.version !== (await notesVersion(await filesPromise))) {
             phases.aheadStale = 1;
-            return written(await (own ?? fresh()), sessionId);
+            return written(await (own ?? fresh()), sessionId, said, midway);
           }
           phases.ahead = 1;
-          return written(result, sessionId);
+          return written(result, sessionId, said, midway);
         })
       : said
-        ? fresh().then((result) => written(result, sessionId))
+        ? fresh().then((result) => written(result, sessionId, said, midway))
         : Promise.resolve({
             relevant: "No matching notes for this message.",
             carried: "No other recent conversation with your owner carried into this one.",
