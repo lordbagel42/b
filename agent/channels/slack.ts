@@ -40,6 +40,7 @@ import { threadRootText } from "../lib/slack/thread-root.js";
 import { wakeWorkers } from "../lib/workers/worker-delivery.js";
 
 const OVER_CAP = "sorry, you've hit today's limit for talking to b. it resets at midnight UTC.";
+const MASS_PING = 10;
 // Owner-only: today's model spend per Slack user (lib/models/quota.ts).
 const SPEND = /^\s*\/?spend(?:\s+today)?\s*[.?]?\s*$/i;
 const RESET = /^\s*\/?reset\s*$/i;
@@ -238,6 +239,26 @@ export async function accept(ctx: SlackInboundMessageContext, message: SlackMess
   }
   const addressed = kind !== "reply" || mentioned;
   if (!addressed && !(await ctx.isSubscribed()) && !(await followedThread(ctx, message))) return null;
+  const key = `${message.channelId}:${message.threadTs || message.ts}`;
+  if (kind !== "dm") {
+    const text = typeof message.raw?.text === "string" ? message.raw.text : message.text;
+    const targets = new Set(Array.from(text.matchAll(/<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g), (match) => match[1]));
+    if (targets.size >= MASS_PING) {
+      if (!mentioned) return null;
+      // Our refusal would otherwise make b follow every reply to the mass ping.
+      if (!message.threadTs || message.threadTs === message.ts) {
+        const result = await (
+          await threadControls()
+        ).query("insert into b_slack_thread_control (thread, since, muted) values ($1, $2, true) on conflict do nothing", [
+          key,
+          message.ts,
+        ]);
+        if (!result.rowCount) return null;
+      }
+      await ctx.thread.post(`you pinged ${targets.size} accounts. i'm sitting this one out rather than wasting tokens on a mass ping.`);
+      return null;
+    }
+  }
   if (await overCap(userId)) {
     if (addressed && !ctx.edit) await ctx.thread.post(OVER_CAP);
     return null;
@@ -246,7 +267,6 @@ export async function accept(ctx: SlackInboundMessageContext, message: SlackMess
     await ctx.thread.post(await spendReport());
     return null;
   }
-  const key = `${message.channelId}:${message.threadTs || message.ts}`;
   const control =
     message.threadTs && message.threadTs !== message.ts
       ? (

@@ -61,6 +61,40 @@ test("leave survives the bot's own departure post and only a fresh mention resum
   assert.equal((await send("new question", "mention"))!.context, undefined);
 });
 
+test("a mass ping gets one static refusal and the refusal doesn't invite ambient turns", async (t) => {
+  const muted = new Set<string>();
+  t.mock.method(pg.Pool.prototype, "query", async (sql: string, [key] = []) => {
+    if (sql.startsWith("insert into b_slack_thread_control")) {
+      const fresh = !muted.has(key);
+      muted.add(key);
+      return { rowCount: Number(fresh) };
+    }
+    return { rows: muted.has(key) ? [{ muted: true, since: "1" }] : [] };
+  });
+  const posts: string[] = [];
+  const send = (text: string, kind: "mention" | "reply" | "dm", ts = "1", edit = false) => {
+    const ctx = {
+      edit,
+      isSubscribed: async () => true,
+      isBotMentioned: () => false,
+      thread: { post: async (text: string) => posts.push(text) },
+      slack: { request: async () => ({ messages: [] }) },
+    } as unknown as SlackInboundMessageContext;
+    return accept(ctx, { channelId: "C2", author: { userId: "U2" }, text, ts, threadTs: "1" } as SlackMessage, kind);
+  };
+  const group = "<@UBOT> " + Array.from({ length: 8 }, (_, i) => `<@U000000${i}>`).join(" ");
+  assert.ok(await send(`${group} <@UBOT|b>`, "mention"));
+  const mass = `${group} <@W1234567|another>`;
+  assert.ok(await send(mass, "dm"));
+  assert.equal(await send(mass, "mention"), null);
+  assert.equal(await send(mass, "mention"), null);
+  assert.equal(await send(mass, "mention", "1", true), null);
+  assert.equal(await send("any updates?", "reply", "2"), null);
+  assert.equal(await send(mass, "reply", "3"), null);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], /10 accounts.*wasting tokens/);
+});
+
 test("guests over the daily spend cap get a refusal; the owner is exempt and can see today's spend", async (t) => {
   process.env.B_SLACK_DAILY_CAP_USD = "0.5";
   const spent: Record<string, number> = { U1: 9, U2: 0.6, U3: 0.1 };
