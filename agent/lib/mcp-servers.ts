@@ -34,7 +34,7 @@ export const mcpServers = {
     auth: connect({ connector: "github/cyclamen-island", principalType: "app" }),
   },
   observe: {
-    url: "https://atom-observe-mcp--raygen.onamp.dev/mcp",
+    url: "https://observe-mcp.raygen.dev/mcp",
     auth: envToken("OBSERVE_MCP_TOKEN", "Observe"),
     protocolVersionDiscovery: false,
   },
