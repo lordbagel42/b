@@ -248,7 +248,7 @@ class MissionControl(App):
                     yield Static("", id="res")
                 yield Static("", id="voice", classes="col")
             with Static(id="center"):
-                yield RichLog(markup=True, id="mlog", classes="col")
+                yield RichLog(markup=True, max_lines=1000, id="mlog", classes="col")
             with Static(id="right"):
                 yield Static("", id="fleet", classes="col")
                 yield Static("", id="todo", classes="col")
