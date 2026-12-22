@@ -1,9 +1,9 @@
 import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 
-// raygen's Vercel feedback inbox on the toolbox Box (feedback/ in this repo). Reports land as drafts
+// raygen's Vercel feedback inbox on the homelab toolbox (feedback/ in this repo). Reports land as drafts
 // he reviews before any of them reach Vercel.
-const URL_BASE = process.env.VERCEL_FEEDBACK_URL ?? "https://vercel-feedback--raygen.onamp.dev";
+const URL_BASE = process.env.VERCEL_FEEDBACK_URL ?? "https://vercel-feedback.raygen.dev";
 
 const vercel_feedback = defineTool({
   description:
