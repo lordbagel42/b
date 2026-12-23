@@ -1,0 +1,23 @@
+# ServerOS deploys this on every push to main; see AGENTS.md.
+services:
+  web:
+    build: .
+    restart: unless-stopped
+    environment:
+      PORT: "3008"
+      AMP_DEPLOYMENT_URL: https://vercel-feedback.raygen.dev/
+      AMP_DEPLOYMENT_DATA_DIRECTORY: /data
+      AMP_OAUTH_CLIENT_ID: client_01M9Y6ZWGE101774WNNRB566PY
+      APP_ALLOWED_USER_IDS: user_01K5CCAHGP28MF0JT7W38VY9Z2
+      AMP_OAUTH_CLIENT_SECRET: ${FEEDBACK_OAUTH_CLIENT_SECRET:?}
+      APP_SESSION_SECRET: ${FEEDBACK_SESSION_SECRET:?}
+      FEEDBACK_BUG_WEBHOOK_URL: ${FEEDBACK_BUG_WEBHOOK_URL:-}
+      FEEDBACK_TOKEN_AMP: ${FEEDBACK_TOKEN_AMP:?}
+      FEEDBACK_TOKEN_B: ${FEEDBACK_TOKEN_B:?}
+    volumes:
+      - data:/data
+    ports:
+      - "3008:3008"
+
+volumes:
+  data:
